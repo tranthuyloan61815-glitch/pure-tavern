@@ -395,6 +395,15 @@ export class SessionProjectionCache extends Service {
     await this.requireTable().put(id, { identity, rows: detached as CheckpointRecord['rows'] })
   }
 
+  /**
+   * 清理指定会话的已持久化检查点缓存（在物理截断或回滚重建前调用），防止旧高位序列污染重放。
+   */
+  async invalidate(id: SessionId): Promise<void> {
+    const table = this.table
+    if (table === undefined) return
+    await table.delete(id)
+  }
+
   private requireTable(): KvTable<SessionId, CheckpointRecord> {
     /* v8 ignore next -- Service.init assigns the table before the service becomes injectable */
     if (this.table === undefined) throw new Error('session projection cache is not initialized')

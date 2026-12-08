@@ -63,6 +63,18 @@ export const KNOWN_SESSION_EVENT_TYPES: ReadonlySet<string> = new Set([
   'subagent/descriptor',
   'subagent/model-selection-policy',
   'system/message',
+  'tavern/background-status',
+  'tavern/candidates-ready',
+  'tavern/card-bound',
+  'tavern/greeting',
+  'tavern/guide-updated',
+  'tavern/message-edited',
+  'tavern/player-updated',
+  'tavern/posture-updated',
+  'tavern/settings-updated',
+  'tavern/state-committed',
+  'tavern/swipe-added',
+  'tavern/swipe-selected',
   'team/member',
   'team/message/delivered',
   'team/message/queued',
@@ -88,4 +100,7 @@ export const KNOWN_SESSION_EVENT_TYPES: ReadonlySet<string> = new Set([
 /** Event types whose model-visible effects require an explicit pure interpreter. */
 export const MESSAGE_PROJECTION_EVENT_TYPES: ReadonlySet<string> = new Set([
   'image/offload',
+  'tavern/message-edited',
+  'tavern/swipe-added',
+  'tavern/swipe-selected',
 ])

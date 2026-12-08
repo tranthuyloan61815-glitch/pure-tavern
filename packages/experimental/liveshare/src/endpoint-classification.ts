@@ -248,6 +248,14 @@ export const VIEWER_ENDPOINT_CLASSES = {
   'liveshareShares/testPublish': 'owner-only',
   'liveshareShares/testRelay': 'owner-only',
   'liveshareShares/updatePermissions': 'owner-only',
+  'session/bindCard': 'owner-only',
+  'session/selectSwipe': 'owner-only',
+  'session/regenerateSwipe': 'owner-only',
+  'session/continueMessage': 'owner-only',
+  'session/editMessage': 'owner-only',
+  'session/truncateToFloor': 'owner-only',
+  'session/forkAtSwipe': 'owner-only',
+  'session/importClassicChat': 'owner-only',
 } as const satisfies Readonly<Record<string, ViewerEndpointClass>>
 
 /**

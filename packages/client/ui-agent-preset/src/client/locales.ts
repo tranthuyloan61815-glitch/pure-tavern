@@ -15,6 +15,8 @@ export type AgentPresetSettingsKey =
   | 'view'
   | 'presetStandardName'
   | 'presetStandardDescription'
+  | 'presetScenarioCreatorName'
+  | 'presetScenarioCreatorDescription'
   | 'presetPtcName'
   | 'presetPtcDescription'
   | 'presetMinimalName'
@@ -50,6 +52,9 @@ export const en: Record<AgentPresetSettingsKey, string> = {
   presetStandardName: 'Standard mode',
   presetStandardDescription:
     'Work with code, files, and information. Suitable for most tasks, with search, editing, terminal commands, and other tools available as needed.',
+  presetScenarioCreatorName: 'Scenario Creator',
+  presetScenarioCreatorDescription:
+    'Co-create playable Pure Tavern scenarios through conversation: generate or adapt character cards, World Info, MVU variables, regex stylers, and publish directly to the sidebar.',
   presetPtcName: 'PTC mode',
   presetPtcDescription:
     'Includes all Standard mode capabilities. Better suited to tasks that call tools in batches and then filter, organize, deduplicate, count, or summarize the results.',
@@ -94,6 +99,8 @@ export const zh: Record<AgentPresetSettingsKey, string> = {
 
   presetStandardName: '标准模式',
   presetStandardDescription: '处理代码、文件和资料，适合大多数任务。Agent 会按需使用检索、编辑和终端等工具。',
+  presetScenarioCreatorName: '剧本制作模式',
+  presetScenarioCreatorDescription: '通过对话共创纯酒馆剧本：直接读入参考小说或旧卡，并自动生成角色卡、世界书、MVU 状态机、正则美化及独立游玩剧本。',
   presetPtcName: 'PTC 模式',
   presetPtcDescription: '包含标准模式的所有能力，更适合批量调用工具，并对结果进行筛选、整理、去重、统计或汇总的任务。',
   presetMinimalName: '极简模式',
@@ -139,6 +146,8 @@ export const ja = {
   'view': '設定を表示',
   'presetStandardName': '標準モード',
   'presetStandardDescription': 'コード、ファイル、情報を扱います。検索、編集、ターミナルコマンドなどのツールを必要に応じて利用でき、ほとんどのタスクに適しています。',
+  'presetScenarioCreatorName': 'シナリオ作成モード',
+  'presetScenarioCreatorDescription': '対話を通じて Pure Tavern のシナリオを共同制作します。キャラクターカード、ワールドブック、MVU、正規表現を生成し、すぐに遊べるシナリオを公開できます。',
   'presetPtcName': 'PTC モード',
   'presetPtcDescription': '標準モードのすべての機能を含みます。ツールを一括で呼び出し、その結果を絞り込み、整理、重複排除、集計、要約するタスクに適しています。',
   'presetMinimalName': '最小モード',
@@ -175,6 +184,9 @@ export const es = {
   presetStandardName: 'Modo estándar',
   presetStandardDescription:
     'Trabaje con código, archivos e información. Adecuado para la mayoría de las tareas, con búsqueda, edición, comandos de terminal y otras herramientas disponibles según sea necesario.',
+  presetScenarioCreatorName: 'Modo creador de escenarios',
+  presetScenarioCreatorDescription:
+    'Crea escenarios de Pure Tavern conversando: genera tarjetas de personaje, World Info, variables MVU, reglas regex y publícalos en la barra lateral.',
   presetPtcName: 'Modo PTC',
   presetPtcDescription:
     'Incluye todas las capacidades del modo Estándar. Más adecuado para tareas que llaman a herramientas en lotes y luego filtran, organizan, deduplican, cuentan o resumen los resultados.',
@@ -220,6 +232,9 @@ export const fr = {
   presetStandardName: 'Mode standard',
   presetStandardDescription:
     'Travaillez avec du code, des fichiers et des informations. Convient à la plupart des tâches, avec recherche, édition, commandes de terminal et autres outils disponibles selon les besoins.',
+  presetScenarioCreatorName: 'Créateur de scénarios',
+  presetScenarioCreatorDescription:
+    'Créez des scénarios Pure Tavern par la conversation : fiches de personnage, World Info, variables MVU, regex et publication directe dans la barre latérale.',
   presetPtcName: 'Mode PTC',
   presetPtcDescription:
     'Inclut toutes les fonctionnalités du mode Standard. Mieux adapté aux tâches qui appellent des outils par lots, puis filtrent, organisent, dédupliquent, comptent ou résument les résultats.',
@@ -265,6 +280,9 @@ export const de = {
   presetStandardName: 'Standardmodus',
   presetStandardDescription:
     'Arbeiten Sie mit Code, Dateien und Informationen. Geeignet für die meisten Aufgaben, da bei Bedarf Suche, Bearbeitung, Terminalbefehle und andere Tools verfügbar sind.',
+  presetScenarioCreatorName: 'Szenario-Ersteller',
+  presetScenarioCreatorDescription:
+    'Erstellen Sie Pure Tavern-Szenarien im Gespräch: Charakterkarten, World Info, MVU-Variablen, Regex-Regeln generieren und direkt veröffentlichen.',
   presetPtcName: 'PTC-Modus',
   presetPtcDescription:
     'Beinhaltet alle Funktionen des Standardmodus. Besser geeignet für Aufgaben, bei denen Tools stapelweise aufgerufen und die Ergebnisse dann gefiltert, organisiert, dedupliziert, gezählt oder zusammengefasst werden.',
@@ -310,6 +328,9 @@ export const ru = {
   presetStandardName: 'Стандартный режим',
   presetStandardDescription:
     'Работайте с кодом, файлами и информацией. Подходит для большинства задач, с поиском, редактированием, командами терминала и другими инструментами, доступными по мере необходимости.',
+  presetScenarioCreatorName: 'Создание сценариев',
+  presetScenarioCreatorDescription:
+    'Создавайте сценарии Pure Tavern в диалоге: генерируйте карточки персонажей, World Info, переменные MVU, regex и сразу публикуйте их в боковую панель.',
   presetPtcName: 'Режим PTC',
   presetPtcDescription:
     'Включает все возможности стандартного режима. Лучше подходит для задач, которые вызывают инструменты в пакетном режиме, а затем фильтруют, организуют, дедуплицируют, подсчитывают или суммируют результаты.',
@@ -355,6 +376,9 @@ export const pt = {
   presetStandardName: 'Modo padrão',
   presetStandardDescription:
     'Trabalhe com código, arquivos e informações. Adequado para a maioria das tarefas, com pesquisa, edição, comandos de terminal e outras ferramentas disponíveis conforme necessário.',
+  presetScenarioCreatorName: 'Criador de Cenários',
+  presetScenarioCreatorDescription:
+    'Crie cenários do Pure Tavern conversando: gere fichas de personagem, World Info, variáveis MVU, regex e publique direto na barra lateral.',
   presetPtcName: 'modo PTC',
   presetPtcDescription:
     'Inclui todos os recursos do modo Padrão. Mais adequado para tarefas que chamam ferramentas em lotes e depois filtram, organizam, desduplicam, contam ou resumem os resultados.',

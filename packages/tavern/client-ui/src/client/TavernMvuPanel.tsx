@@ -1,0 +1,455 @@
+import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import type { TavernScriptRecord } from '@deepseek-ai/dsh-tavern-asset-library/types'
+import type {
+  TavernBackgroundView,
+  TavernSessionGuideItem,
+  TavernSessionMvuProjection,
+} from '@deepseek-ai/dsh-tavern-domain-engine/types'
+import { tavernApi } from './api.ts'
+import type { TAVERN_UI_NS } from './locales.ts'
+import css from './tavern-ui.module.css'
+
+/** 右栏「酒馆状态 / MVU」面板宿主注入属性。 */
+export interface TavernMvuInjected {
+  readonly sessionId: SessionId
+  readonly onDebugSession?: ((sessionId: SessionId) => void) | undefined
+}
+
+type TavernMvuProps = PropsRuntime<'sidebar.right.pane.tab'>
+  & InjectFace<TavernMvuInjected>
+  & PropsLocale<typeof TAVERN_UI_NS>
+
+function flattenVariables(obj: Record<string, unknown>, prefix = '$'): Array<{ path: string; value: string }> {
+  const rows: Array<{ path: string; value: string }> = []
+  for (const [k, v] of Object.entries(obj)) {
+    const nextPath = `${prefix}.${k}`
+    if (v !== null && typeof v === 'object' && !Array.isArray(v)) {
+      rows.push(...flattenVariables(v as Record<string, unknown>, nextPath))
+    } else {
+      rows.push({ path: nextPath, value: JSON.stringify(v) })
+    }
+  }
+  return rows
+}
+
+function readSessionNavParam(params: unknown): SessionId | undefined {
+  if (params === null || typeof params !== 'object' || !('sessionId' in params)) return undefined
+  const val = (params as { readonly sessionId?: SessionId | undefined }).sessionId
+  return typeof val === 'string' ? val : undefined
+}
+
+/** 面向玩家的「酒馆状态」主面板：称呼、持续 Guide、人物姿势、MVU 状态/回执与重试、剧本进度及折叠调试区。 */
+export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, t }: TavernMvuProps): ReactNode {
+  const { tab } = useTabInfo()
+  const activeSessionId = readSessionNavParam(tab.navigation.params) ?? sessionId
+
+  const [projection, setProjection] = useState<TavernSessionMvuProjection | null>(null)
+  const [background, setBackground] = useState<TavernBackgroundView | null>(null)
+  const [guides, setGuides] = useState<TavernSessionGuideItem[]>([])
+  const [guideInput, setGuideInput] = useState('')
+  const [playerName, setPlayerName] = useState('Traveler')
+  const [scripts, setScripts] = useState<TavernScriptRecord[]>([])
+  const [scriptInput, setScriptInput] = useState('')
+  const [slashInput, setSlashInput] = useState('/roll 1d20')
+  const [slashOutput, setSlashOutput] = useState<string | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [errorText, setErrorText] = useState<string | null>(null)
+
+  const reload = useCallback(async () => {
+    setLoading(true)
+    setErrorText(null)
+    try {
+      const [nextMvu, nextBg, nextGuides, nextName, nextScripts] = await Promise.all([
+        tavernApi.getMvu(activeSessionId),
+        tavernApi.getBackground(activeSessionId).catch(() => null),
+        tavernApi.getGuides(activeSessionId).catch(() => []),
+        tavernApi.getPlayerName(activeSessionId).catch(() => 'Traveler'),
+        tavernApi.listScripts().catch(() => []),
+      ])
+      setProjection(nextMvu)
+      setBackground(nextBg !== null && typeof nextBg === 'object' && 'settings' in nextBg ? nextBg : null)
+      setGuides(Array.isArray(nextGuides) ? nextGuides : [])
+      setPlayerName(typeof nextName === 'string' && nextName ? nextName : 'Traveler')
+      setScripts(Array.isArray(nextScripts) ? nextScripts : [])
+    } catch (error: unknown) {
+      setErrorText(error instanceof Error ? error.message : String(error))
+    } finally {
+      setLoading(false)
+    }
+  }, [activeSessionId])
+
+  useEffect(() => {
+    void reload()
+  }, [reload])
+
+  const saveName = async () => {
+    if (!playerName.trim()) return
+    setLoading(true)
+    setErrorText(null)
+    try {
+      const saved = await tavernApi.setPlayerName(activeSessionId, playerName.trim())
+      setPlayerName(saved)
+    } catch (error: unknown) {
+      setErrorText(error instanceof Error ? error.message : String(error))
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const addGuide = async () => {
+    const text = guideInput.trim()
+    if (!text) return
+    setLoading(true)
+    setErrorText(null)
+    try {
+      const next = [
+        ...guides,
+        { id: `guide-${Date.now()}`, text, enabled: true, createdAt: Date.now() },
+      ]
+      const saved = await tavernApi.saveGuides(activeSessionId, next)
+      setGuides(saved)
+      setGuideInput('')
+    } catch (error: unknown) {
+      setErrorText(error instanceof Error ? error.message : String(error))
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const toggleGuide = async (id: string) => {
+    const next = guides.map(g => g.id === id ? { ...g, enabled: !g.enabled } : g)
+    const saved = await tavernApi.saveGuides(activeSessionId, next).catch(() => next)
+    setGuides(saved)
+  }
+
+  const removeGuide = async (id: string) => {
+    const next = guides.filter(g => g.id !== id)
+    const saved = await tavernApi.saveGuides(activeSessionId, next).catch(() => next)
+    setGuides(saved)
+  }
+
+  const applyMutation = useCallback(async () => {
+    if (!scriptInput.trim()) return
+    setLoading(true)
+    setErrorText(null)
+    try {
+      await tavernApi.commitMvuScript(activeSessionId, scriptInput)
+      setScriptInput('')
+      await reload()
+    } catch (error: unknown) {
+      setErrorText(error instanceof Error ? error.message : String(error))
+    } finally {
+      setLoading(false)
+    }
+  }, [activeSessionId, reload, scriptInput])
+
+  const runSlash = useCallback(async () => {
+    if (!slashInput.trim()) return
+    setLoading(true)
+    setErrorText(null)
+    try {
+      const res = await tavernApi.executeSlash(slashInput, activeSessionId)
+      setSlashOutput(res.output || (res.handled ? 'OK' : 'Unhandled'))
+      if (res.varOps.length > 0) await reload()
+    } catch (error: unknown) {
+      setErrorText(error instanceof Error ? error.message : String(error))
+    } finally {
+      setLoading(false)
+    }
+  }, [activeSessionId, reload, slashInput])
+
+  const flatRows = projection?.variables ? flattenVariables(projection.variables) : []
+  const settings = background?.settings
+  const settlementStatus = background?.statuses.settlement
+  const activeScript = Array.isArray(scripts) ? scripts[0] : undefined
+
+  return (
+    <div className={css.panel}>
+      <div className={css.tabBar}>
+        <span className={css.sectionTitle}>{t('tab.mvu.title')}</span>
+        <button type="button" className={css.btn} onClick={() => { void reload() }} disabled={loading}>
+          {t('mvu.refresh')}
+        </button>
+      </div>
+      <div className={css.scrollBody}>
+        {errorText !== null && <div className={css.errorLine}>{errorText}</div>}
+
+        {/* 1. 本局称呼与行为开关 */}
+        <div className={css.section}>
+          <div className={css.sectionTitle}>{t('status.playerTitle')}</div>
+          <div className={css.row}>
+            <input
+              type="text"
+              className={css.input}
+              value={playerName}
+              onChange={(e) => { setPlayerName(e.target.value) }}
+            />
+            <button type="button" className={css.btn} disabled={loading} onClick={() => { void saveName() }}>
+              {t('status.playerSave')}
+            </button>
+          </div>
+          {settings !== undefined && (
+            <>
+              <label className={css.row}>
+                <input
+                  type="checkbox"
+                  checked={settings.autoCandidates}
+                  onChange={(e) => {
+                    void tavernApi.updateSettings(activeSessionId, { autoCandidates: e.target.checked })
+                      .then((next) => { setBackground(prev => prev === null ? null : { ...prev, settings: next }) })
+                  }}
+                />
+                <span>{t('status.autoCandidates')}</span>
+              </label>
+              <label className={css.row}>
+                <input
+                  type="checkbox"
+                  checked={settings.mvuInjectMode === 'display-only'}
+                  onChange={(e) => {
+                    void tavernApi.updateSettings(activeSessionId, {
+                      mvuInjectMode: e.target.checked ? 'display-only' : 'summary',
+                    }).then((next) => { setBackground(prev => prev === null ? null : { ...prev, settings: next }) })
+                  }}
+                />
+                <span>{t('status.mvuDisplayOnly')}</span>
+              </label>
+              <label className={css.row} style={{ justifyContent: 'space-between' }}>
+                <span>{t('status.promptModeLabel')}</span>
+                <select
+                  className={css.input}
+                  value={settings.promptMode}
+                  onChange={(e) => {
+                    const mode = e.target.value as 'full' | 'high-freedom' | 'minimal'
+                    void tavernApi.updateSettings(activeSessionId, { promptMode: mode })
+                      .then((next) => { setBackground(prev => prev === null ? null : { ...prev, settings: next }) })
+                  }}
+                >
+                  <option value="full">{t('status.promptModeFull')}</option>
+                  <option value="high-freedom">{t('status.promptModeHighFreedom')}</option>
+                  <option value="minimal">{t('status.promptModeMinimal')}</option>
+                </select>
+              </label>
+              {settings.promptMode !== 'minimal' && (
+                <details className={css.section}>
+                  <summary className={css.sectionTitle}>{t('status.fineInjectTitle')}</summary>
+                  <div className={css.column}>
+                    {(
+                      [
+                        ['injectWorldInfo', 'status.injectWorldInfo'],
+                        ['injectPreset', 'status.injectPreset'],
+                        ['injectPosture', 'status.injectPosture'],
+                        ['injectGuides', 'status.injectGuides'],
+                      ] as const
+                    ).map(([key, labelKey]) => (
+                      <label key={key} className={css.row}>
+                        <input
+                          type="checkbox"
+                          checked={settings[key]}
+                          onChange={(e) => {
+                            void tavernApi.updateSettings(activeSessionId, { [key]: e.target.checked })
+                              .then((next) => { setBackground(prev => prev === null ? null : { ...prev, settings: next }) })
+                          }}
+                        />
+                        <span>{t(labelKey)}</span>
+                      </label>
+                    ))}
+                  </div>
+                </details>
+              )}
+            </>
+          )}
+        </div>
+
+        {/* 2. 持续 Guide */}
+        <div className={css.section}>
+          <div className={css.sectionTitle}>{t('status.guideTitle')}</div>
+          <div className={css.row}>
+            <input
+              type="text"
+              className={css.input}
+              value={guideInput}
+              onChange={(e) => { setGuideInput(e.target.value) }}
+              placeholder={t('status.guidePlaceholder')}
+            />
+            <button type="button" className={`${css.btn} ${css.btnPrimary}`} disabled={loading} onClick={() => { void addGuide() }}>
+              {t('status.guideAdd')}
+            </button>
+          </div>
+          {guides.map(g => (
+            <div key={g.id} className={css.cardRow}>
+              <label className={css.row} style={{ flex: 1 }}>
+                <input type="checkbox" checked={g.enabled} onChange={() => { void toggleGuide(g.id) }} />
+                <span className={css.cardPreview} style={{ opacity: g.enabled ? 1 : 0.5 }}>{g.text}</span>
+              </label>
+              <button type="button" className={`${css.btn} ${css.btnDanger}`} onClick={() => { void removeGuide(g.id) }}>×</button>
+            </div>
+          ))}
+        </div>
+
+        {/* 3. 人物姿势 */}
+        <div className={css.section}>
+          <div className={css.sectionTitle}>{t('status.postureTitle')}</div>
+          {background?.posture === null || background?.posture === undefined
+            ? <div className={css.statusLine}>{t('status.postureEmpty')}</div>
+            : (
+              <>
+                <div className={css.cardPreview}>{background.posture.summary}</div>
+                {background.posture.characters.map(c => (
+                  <div key={c.name} className={css.cardRow}>
+                    <div className={css.cardInfo}>
+                      <div className={css.cardName}>{c.name}{c.location ? ` · ${c.location}` : ''}</div>
+                      <div className={css.cardPreview}>{c.posture}{c.outfit ? ` (${c.outfit})` : ''}</div>
+                    </div>
+                  </div>
+                ))}
+              </>
+            )}
+        </div>
+
+        {/* 4. 变量状态与本轮回执（含单独重试结算） */}
+        <div className={css.section}>
+          <div className={css.fieldHeaderRow}>
+            <span className={css.sectionTitle}>{t('mvu.varsTitle')}</span>
+            <button
+              type="button"
+              className={css.btn}
+              disabled={loading}
+              onClick={() => { void tavernApi.retrySettlement(activeSessionId).then(() => reload()) }}
+            >
+              {t('status.retrySettlement')}
+            </button>
+          </div>
+          {settlementStatus !== undefined && (
+            <div className={css.statusLine}>
+              {settlementStatus.status}{settlementStatus.error ? `: ${settlementStatus.error}` : ''}
+            </div>
+          )}
+          {projection?.summary !== undefined && projection.summary !== '' && (
+            <div className={css.statusLine}>{t('status.receiptTitle')}: {projection.summary}</div>
+          )}
+          {flatRows.length === 0
+            ? <div className={css.statusLine}>{t('mvu.empty')}</div>
+            : (
+              <table className={css.varTable}>
+                <thead>
+                  <tr>
+                    <th>{t('mvu.colPath')}</th>
+                    <th>{t('mvu.colValue')}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {flatRows.map(row => (
+                    <tr key={row.path}>
+                      <td className={css.varKey}>{row.path}</td>
+                      <td className={css.varVal}>{row.value}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+        </div>
+
+        {/* 5. 剧本进度 */}
+        {activeScript !== undefined && (
+          <div className={css.section}>
+            <div className={css.fieldHeaderRow}>
+              <span className={css.sectionTitle}>{t('status.scriptTitle')}: {activeScript.title}</span>
+              <span className={css.fieldLabel}>{activeScript.cursorIndex + 1} / {activeScript.chunkCount}</span>
+            </div>
+            <div className={css.row}>
+              <button
+                type="button"
+                className={css.btn}
+                disabled={loading || activeScript.cursorIndex <= 0}
+                onClick={() => { void tavernApi.updateScriptCursor(activeScript.id, activeScript.cursorIndex - 1).then(() => reload()) }}
+              >
+                {t('story.prevChunk')}
+              </button>
+              <button
+                type="button"
+                className={css.btn}
+                disabled={loading || activeScript.cursorIndex + 1 >= activeScript.chunkCount}
+                onClick={() => { void tavernApi.updateScriptCursor(activeScript.id, activeScript.cursorIndex + 1).then(() => reload()) }}
+              >
+                {t('story.nextChunk')}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* 6. 故事导出与问题交给工作台 Agent 调试 */}
+        <div className={css.section}>
+          <div className={css.row}>
+            <button
+              type="button"
+              className={css.btn}
+              disabled={loading}
+              onClick={() => {
+                void tavernApi.exportStory(activeSessionId)
+                  .then(({ filename, markdown }) => {
+                    const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' })
+                    const url = URL.createObjectURL(blob)
+                    const a = document.createElement('a')
+                    a.href = url
+                    a.download = filename
+                    a.click()
+                    URL.revokeObjectURL(url)
+                  })
+                  .catch((e: unknown) => { setErrorText(e instanceof Error ? e.message : String(e)) })
+              }}
+            >
+              {t('status.exportStory')}
+            </button>
+            {onDebugSession !== undefined && (
+              <button
+                type="button"
+                className={css.btn}
+                disabled={loading}
+                onClick={() => { onDebugSession(activeSessionId) }}
+              >
+                {t('status.debugWithAgent')}
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* 7. 开发者手动脚本与 STscript 调试区 */}
+        <details className={css.section}>
+          <summary className={css.sectionTitle}>{t('status.devTools')}</summary>
+          <div className={css.section}>
+            <div className={css.sectionTitle}>{t('mvu.scriptLabel')}</div>
+            <textarea
+              className={css.textarea}
+              value={scriptInput}
+              onChange={(e) => { setScriptInput(e.target.value) }}
+              placeholder={t('mvu.scriptPlaceholder')}
+            />
+            <div className={css.row}>
+              <button type="button" className={`${css.btn} ${css.btnPrimary}`} onClick={() => { void applyMutation() }} disabled={loading}>
+                {t('mvu.applyScript')}
+              </button>
+            </div>
+          </div>
+          <div className={css.section}>
+            <div className={css.sectionTitle}>{t('mvu.stscriptTitle')}</div>
+            <div className={css.row}>
+              <input
+                type="text"
+                className={css.input}
+                value={slashInput}
+                onChange={(e) => { setSlashInput(e.target.value) }}
+                placeholder={t('mvu.slashPlaceholder')}
+              />
+              <button type="button" className={css.btn} onClick={() => { void runSlash() }} disabled={loading}>
+                {t('mvu.runSlash')}
+              </button>
+            </div>
+            {slashOutput !== null && <div className={css.statusLine}>{slashOutput}</div>}
+          </div>
+        </details>
+      </div>
+    </div>
+  )
+}

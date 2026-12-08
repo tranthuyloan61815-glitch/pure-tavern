@@ -5,11 +5,26 @@ import { SessionSeq, type SessionId, type SessionSeqCursor } from '@deepseek-ai/
 import type { SessionProjectionMap, SessionProjectionViewValues } from '@deepseek-ai/dsh-session-projection/types'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
 import type {
+  SessionBindCardRequest,
+  SessionBindCardValue,
+  SessionContinueMessageRequest,
+  SessionContinueMessageValue,
   SessionControlBaseline,
   SessionControlFrame,
+  SessionEditMessageRequest,
+  SessionEditMessageValue,
+  SessionForkAtSwipeRequest,
+  SessionImportClassicChatRequest,
+  SessionImportClassicChatValue,
   SessionProjectionHints,
+  SessionRegenerateSwipeRequest,
+  SessionRegenerateSwipeValue,
   SessionRenameValue,
+  SessionSelectSwipeRequest,
+  SessionSelectSwipeValue,
   SessionSummary,
+  SessionTruncateToFloorRequest,
+  SessionTruncateToFloorValue,
 } from '../../types.ts'
 import { mergeOrderedBaseline } from '../ordered-baseline.ts'
 import { isRemoteFailure } from '@deepseek-ai/dsh-api-gateway/client'
@@ -104,6 +119,7 @@ export class SessionManager {
    *  is instantiated (list rows read the 'title' key), and an instantiated Session adopts the
    *  same store so history-baseline seeding and frames converge on one row set. */
   private readonly projectionStores = new Map<SessionId, ProjectionValueStore>()
+  private readonly watchedProjectionStores = new WeakSet<ProjectionValueStore>()
   private summaries: SessionSummary[] = []
   private listState: 'idle' | 'loading' | 'error' = 'idle'
   /** Arrival phase; the pending → ready edge fires on the first successful pull (see SessionListPhase). */
@@ -318,15 +334,18 @@ export class SessionManager {
   private projectionStore(sessionId: SessionId): ProjectionValueStore {
     let store = this.projectionStores.get(sessionId)
     if (store === undefined) {
-      store = new ProjectionValueStore()
-      const projections = store
-      store.subscribeAny(() => {
-        // Newer history or control metadata corrects a resident Session's stale list hint.
-        if (projections.values().sessionListMetadata?.blank === false) {
-          this.sessions.get(sessionId)?.handleBlank(false)
-        }
-        this.notifier.markDirty()
-      })
+      store = this.sessions.get(sessionId)?.projections ?? new ProjectionValueStore()
+      if (!this.watchedProjectionStores.has(store)) {
+        this.watchedProjectionStores.add(store)
+        const projections = store
+        store.subscribeAny(() => {
+          // Newer history or control metadata corrects a resident Session's stale list hint.
+          if (projections.values().sessionListMetadata?.blank === false) {
+            this.sessions.get(sessionId)?.handleBlank(false)
+          }
+          this.notifier.markDirty()
+        })
+      }
       this.projectionStores.set(sessionId, store)
     }
     return store
@@ -428,6 +447,7 @@ export class SessionManager {
           for (const s of this.summaries) {
             const session = this.sessions.get(s.sessionId)
             if (session === undefined) continue
+            if (!removedSincePull.has(s.sessionId)) session.handleRestored()
             session.handleBlank(this.effectiveBlank(s))
             session.handleRunning(s.running)
           }
@@ -570,6 +590,98 @@ export class SessionManager {
     return result
   }
 
+  /** Reopen an active session's journal stream cleanly (e.g., after physical truncation). */
+  async refreshSessionHistory(sessionId: SessionId): Promise<void> {
+    await this.sessions.get(sessionId)?.resync()
+  }
+
+  /** Bind a SillyTavern character card onto an idle/blank session and surface it immediately. */
+  async bindCard(request: SessionBindCardRequest): Promise<RemoteResult<SessionBindCardValue>> {
+    const result = await this.remote.session.bindCard(request)
+    if (result.ok) {
+      this.engagedSessions.add(request.sessionId)
+      this.recordMutation({ kind: 'engaged', sessionId: request.sessionId })
+      this.sessions.get(request.sessionId)?.handleBlank(false)
+    }
+    return result
+  }
+
+  /** Switch active swipe branch on a greeting or assistant floor. */
+  selectSwipe(request: SessionSelectSwipeRequest): Promise<RemoteResult<SessionSelectSwipeValue>> {
+    return this.remote.session.selectSwipe(request)
+  }
+
+  /** Generate an additional swipe candidate at the same floor position. */
+  regenerateSwipe(request: SessionRegenerateSwipeRequest): Promise<RemoteResult<SessionRegenerateSwipeValue>> {
+    return this.remote.session.regenerateSwipe(request)
+  }
+
+  /** Continue in-place or trigger an assistant follow-up turn without fake user message injection. */
+  continueMessage(request: SessionContinueMessageRequest): Promise<RemoteResult<SessionContinueMessageValue>> {
+    return this.remote.session.continueMessage(request)
+  }
+
+  /** Edit an existing message floor cleanly in place. */
+  editMessage(request: SessionEditMessageRequest): Promise<RemoteResult<SessionEditMessageValue>> {
+    return this.remote.session.editMessage(request)
+  }
+
+  /** Atomically truncate session log to `retainedCount` and resync any open stream. */
+  async truncateToFloor(request: SessionTruncateToFloorRequest): Promise<RemoteResult<SessionTruncateToFloorValue>> {
+    const result = await this.remote.session.truncateToFloor(request)
+    if (result.ok) {
+      // 物理截断后序列水位会回退，先清空旧高低水位与移除标记再重开历史流，防止旧快照继续压制新基线
+      this.projectionStores.get(request.sessionId)?.clear()
+      const resident = this.sessions.get(request.sessionId)
+      resident?.projections.clear()
+      resident?.handleRestored()
+      await this.refreshSessionHistory(request.sessionId)
+      void this.refreshList()
+    }
+    return result
+  }
+
+  /** Fork a child session preserving a specific swipe selection. */
+  async forkAtSwipe(request: SessionForkAtSwipeRequest): Promise<RemoteResult<{ sessionId: SessionId }>> {
+    const source = this.summaries.find(s => s.sessionId === request.sessionId)
+    const result = await this.remote.session.forkAtSwipe(request)
+    if (result.ok) {
+      this.recordMutation({
+        kind: 'placeholder',
+        summary: {
+          agentAvailable: true,
+          sessionId: result.value.sessionId,
+          updatedAt: Date.now(),
+          running: false,
+          blank: false,
+          ...(source?.cwd !== undefined ? { cwd: source.cwd } : {}),
+        },
+      })
+    }
+    return result
+  }
+
+  /** Import classic SillyTavern JSONL/JSON history into a native DSH session. */
+  async importClassicChat(request: SessionImportClassicChatRequest): Promise<RemoteResult<SessionImportClassicChatValue>> {
+    const result = await this.remote.session.importClassicChat(request)
+    if (result.ok) {
+      this.engagedSessions.add(result.value.sessionId)
+      this.recordMutation({
+        kind: 'placeholder',
+        summary: {
+          agentAvailable: true,
+          sessionId: result.value.sessionId,
+          updatedAt: Date.now(),
+          running: false,
+          blank: false,
+          ...(request.cwd !== undefined ? { cwd: request.cwd } : {}),
+        },
+      })
+      void this.refreshList()
+    }
+    return result
+  }
+
   /**
    * Merge a Host summary, replacing live state and filling missing metadata.
    * Local create/fork placeholders only fill metadata on an existing row.
@@ -649,7 +761,9 @@ export class SessionManager {
   handleSessionAdded(summary: SessionSummary): void {
     this.mergeSummary(summary)
     if (!this.disposed && summary.running) this.engagedSessions.add(summary.sessionId)
-    this.sessions.get(summary.sessionId)?.handleBlank(this.effectiveBlank(summary))
+    const session = this.sessions.get(summary.sessionId)
+    session?.handleRestored()
+    session?.handleBlank(this.effectiveBlank(summary))
     if (summary.projections !== undefined) this.applyListBlock(summary.sessionId, summary.projections)
   }
 
@@ -691,6 +805,7 @@ export class SessionManager {
     else this.sessions.get(sessionId)?.handleRemoved()
     const catalog = this.projectionStores.get(sessionId)?.values().subagentCatalog
     if (!durableSubagent && (catalog === undefined || catalog.length === 0)) {
+      this.projectionStores.get(sessionId)?.clear()
       this.projectionStores.delete(sessionId)
     }
     this.pruneEngagement(sessionId, this.retainedIds(this.summaries))

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Interface de cliente da taverna",
+    "description": "Interface de navegador com modais de cenários, painel de estúdio, barra de respostas rápidas e inspetor MVU."
+  }
+}

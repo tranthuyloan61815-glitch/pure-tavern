@@ -22,6 +22,8 @@ export type {
   SessionHandleFlushOptions,
   SessionHandleReadOptions,
   SessionHandleReadResult,
+  SessionHandleTruncateOptions,
+  SessionHandleTruncateResult,
 } from './handle.ts'
 export {
   SessionAlreadyExistsError,
@@ -32,6 +34,7 @@ export {
   SessionPersistenceCorruptionError,
   SessionPersistenceNotFoundError,
   SessionReadOnlyError,
+  SessionTruncationConflictError,
   sessionFormatVersionRefusal,
 } from './errors.ts'
 export type { SessionLocation } from './errors.ts'

@@ -32,6 +32,10 @@
       "types": "./lib/types/surface.d.ts",
       "default": "./lib/types/surface.js"
     },
+    "./tavern-projections": {
+      "types": "./lib/types/tavern-projections.d.ts",
+      "default": "./lib/types/tavern-projections.js"
+    },
     "./locale/*.json": "./locale/*.json"
   },
   "files": [

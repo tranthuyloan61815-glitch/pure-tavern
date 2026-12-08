@@ -9,6 +9,23 @@ import type { SubagentAddress } from '@deepseek-ai/dsh-subagent/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
+import type {
+  SessionBindCardRequest,
+  SessionBindCardValue,
+  SessionContinueMessageRequest,
+  SessionContinueMessageValue,
+  SessionEditMessageRequest,
+  SessionEditMessageValue,
+  SessionForkAtSwipeRequest,
+  SessionImportClassicChatRequest,
+  SessionImportClassicChatValue,
+  SessionRegenerateSwipeRequest,
+  SessionRegenerateSwipeValue,
+  SessionSelectSwipeRequest,
+  SessionSelectSwipeValue,
+  SessionTruncateToFloorRequest,
+  SessionTruncateToFloorValue,
+} from '../../types.ts'
 import type { AgentContext } from '../scope.ts'
 import type { SessionSearchResultItem } from '../sessions/manager.ts'
 import type { SessionBinding, SessionListState } from '../sessions/service.ts'
@@ -45,10 +62,24 @@ export interface SessionRetainInfo {
   readonly retainedBy: Readonly<Partial<Record<SessionReferenceSource, number>>>
 }
 
+/** Pure Tavern client actions exposed on real ClientSessions instances. */
+export interface TavernClientActions {
+  bindCard(request: SessionBindCardRequest): Promise<RemoteResult<SessionBindCardValue>>
+  selectSwipe(request: SessionSelectSwipeRequest): Promise<RemoteResult<SessionSelectSwipeValue>>
+  regenerateSwipe(request: SessionRegenerateSwipeRequest): Promise<RemoteResult<SessionRegenerateSwipeValue>>
+  continueMessage(request: SessionContinueMessageRequest): Promise<RemoteResult<SessionContinueMessageValue>>
+  editMessage(request: SessionEditMessageRequest): Promise<RemoteResult<SessionEditMessageValue>>
+  truncateToFloor(request: SessionTruncateToFloorRequest): Promise<RemoteResult<SessionTruncateToFloorValue>>
+  forkAtSwipe(request: SessionForkAtSwipeRequest): Promise<RemoteResult<{ sessionId: SessionId }>>
+  importClassicChat(request: SessionImportClassicChatRequest): Promise<RemoteResult<SessionImportClassicChatValue>>
+}
+
 /** The sessions-service face injected as `ctx.sessions`. */
 export interface ISessions {
   /** Host catalog and local reference-source counts; navigation belongs to view owners. */
   readonly list: ObservableSnapshot<SessionListState>
+  /** Pure Tavern extensions mounted on ClientSessions (optional on minimal test stubs). */
+  readonly tavern?: TavernClientActions
   /**
    * Retain an exact Client generation and start its shared initial history opening.
    * @param target - known identity or durable direct-parent address.

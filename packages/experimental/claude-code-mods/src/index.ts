@@ -142,7 +142,7 @@ interface TurnRecord {
 function foldAssistantMessage(turnRecord: TurnRecord, data: { message: AssistantMessage; usage?: TokenUsage }): void {
   turnRecord.answer = textOf(data.message.content)
   if (data.usage === undefined) return
-  const { model } = data.message.source
+  const model = 'model' in data.message.source ? data.message.source.model : data.message.source.kind
   const usage = turnRecord.usage ?? { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, model }
   usage.input_tokens += data.usage.inputTokens
   usage.output_tokens += data.usage.outputTokens

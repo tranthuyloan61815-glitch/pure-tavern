@@ -105,6 +105,7 @@ function wireEvent(event: SessionEvent): DeepSeekSessionLogWireEvent {
         surfaceOp: wireSurfaceOp(event.surfaceOp),
         ...event.sourceEventSeqs === undefined ? {} : { sourceEventSeqs: event.sourceEventSeqs.map(Number) },
       }
+    case 'tavern/greeting':
     case 'assistant/message':
       return { ...common, type: event.type, surfaceOp: wireSurfaceOp(event.surfaceOp) }
     default: {

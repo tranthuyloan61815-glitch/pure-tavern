@@ -7,11 +7,13 @@ import { assistantText } from './turn-assistant.ts'
 import { hasAssistantReplyContent } from '../contract/assistant-content.ts'
 import type { ChatNode } from '../contract/chat-nodes.ts'
 import type { ChatSnapshot } from '../contract/snapshot.ts'
+import { blocksToEditableText, TavernFloorToolbar, type TavernHostInjected } from './TavernNodes.tsx'
 import css from './TurnTailNodeView.module.css'
 
 type TurnTailNodeViewProps = ChatNodeViewProps<'turn-tail'>
   & PropsRenderSlots<'conversation.chat.turnTail' | 'conversation.chat.assistant-actions'>
   & InjectFace<PerformanceUsageInjected>
+  & TavernHostInjected
 
 function lastContent(snapshot: ChatSnapshot, turn: number, skipWarning: boolean): ChatNode | undefined {
   const keys = snapshot.locations.getTurn(turn)
@@ -26,7 +28,7 @@ function lastContent(snapshot: ChatSnapshot, turn: number, skipWarning: boolean)
 
 /** Turn-local actions and feature tail over the Location index, independent of Assistant placement. */
 export const TurnTailNodeView = memo(function TurnTailNodeView({
-  node, openFile, forkAt, renderSlot, t, useAccess, useChat, usePerformanceUsage,
+  node, openFile, forkAt, renderSlot, t, useAccess, useChat, usePerformanceUsage, tavernHost,
 }: TurnTailNodeViewProps) {
   const detailed = usePerformanceUsage(mode => mode) === 'detailed'
   const forkAllowed = useAccess('session/fork')
@@ -54,6 +56,13 @@ export const TurnTailNodeView = memo(function TurnTailNodeView({
   const assistantActions = messageId === undefined
     ? null
     : renderSlot('conversation.chat.assistant-actions', { messageId })
+  const assistantTextRaw = blocksToEditableText(closing.blocks)
+  const floorMeta = data.tavernFloor ?? {
+    targetSeq: closing.finalNode.seq,
+    activeSwipe: 0,
+    totalSwipes: 1,
+    isEdited: false,
+  }
   return (
     <div
       className={css.root}
@@ -61,6 +70,17 @@ export const TurnTailNodeView = memo(function TurnTailNodeView({
       data-actions-reveal={endsWithResponse ? 'always' : 'hover'}
     >
       {tail}
+      {tavernHost !== undefined && (
+        <TavernFloorToolbar
+          floor={floorMeta}
+          text={assistantTextRaw}
+          host={tavernHost}
+          t={t}
+          role="assistant"
+          rollbackRetainedCount={data.seq + 1}
+          allowGenerate={!hasLaterChatNode}
+        />
+      )}
       <MessageIconActions
         text={assistantText(closing.blocks)}
         time={closing.time}

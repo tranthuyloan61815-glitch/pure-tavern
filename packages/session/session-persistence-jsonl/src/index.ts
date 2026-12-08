@@ -14,7 +14,7 @@ import {
   sessionFormatCatalog,
 } from '@deepseek-ai/dsh-session-format-catalog'
 import { readdirSync, type Dirent } from 'node:fs'
-import { open, mkdir, readdir, realpath, link, rm, stat, truncate } from 'node:fs/promises'
+import { open, mkdir, readdir, realpath, link, rename, rm, stat, truncate } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { scheduler } from 'node:timers/promises'
@@ -23,10 +23,10 @@ import pLimit, { type LimitFunction } from 'p-limit'
 import {
   SessionPersistence, SessionPersistenceRevision, SessionFormatUnsupportedError,
   SessionPersistenceCorruptionError,
-  SessionAlreadyExistsError, SessionPersistenceNotFoundError,
+  SessionAlreadyExistsError, SessionPersistenceNotFoundError, SessionTruncationConflictError,
   assertStoredId, materializeCreateHeader, sessionFormatVersionRefusal, validateStoredEvents,
   type SessionAccess, type SessionHandle,
-  type SessionHandleReadResult,
+  type SessionHandleReadResult, type SessionHandleTruncateResult,
   type SessionLocation, type SessionPersistenceCreateOptions,
   type SessionPersistenceListOptions, type SessionPersistenceOpenOptions,
   type SessionPersistenceSnapshot, type SessionPersistenceStatOptions,
@@ -44,7 +44,7 @@ import {
 import {
   compressZstdFrame, createZstdFrameDecoder, decompressZstdFrame, decompressZstdPrefix, scanZstdFrames,
 } from './zstd.ts'
-import { ensureDurableDirectoryWin32, publishNewFileWin32 } from './win32.ts'
+import { ensureDurableDirectoryWin32, publishNewFileWin32, replaceFileWin32 } from './win32.ts'
 import { verifyCurrentGenerationInWorker } from './migration-verifier.ts'
 import { prepareCatalogFacts } from './catalog-migration.ts'
 import {
@@ -945,6 +945,63 @@ class JsonlSessionPersistence extends SessionPersistence {
     this.coldLogMemo.delete(header.id)
     await this.repair(header, truncateTo)
     this.ctx.logger.warn(`${this.name}: session "${header.id}" recovered from a torn tail; incomplete tail bytes were discarded`)
+  }
+
+  /** 查询会话当前的物理截断 Epoch/Generation 代次。 */
+  getTruncationEpoch(id: SessionId): number {
+    return this.tracker.epochOf(id)
+  }
+
+  /**
+   * 原子将持久化文件重写为前 `retainedCount` 条有效事件并递增代次；
+   * 写入临时文件并 fsync 落盘后执行平台原生原子替换，确保崩溃时旧日志或新日志二者必居其一且不留下墓碑记录。
+   */
+  async truncateStoredLog(
+    header: SessionHeader,
+    retainedCount: number,
+    inheritedEventCount: SessionLogOffsetType,
+    options?: {
+      readonly isMaterialized: boolean
+      readonly expectedGeneration?: number
+      readonly signal?: AbortSignal
+    },
+  ): Promise<SessionHandleTruncateResult> {
+    options?.signal?.throwIfAborted()
+    const currentGeneration = this.tracker.epochOf(header.id)
+    if (options?.expectedGeneration !== undefined && options.expectedGeneration !== currentGeneration) {
+      throw new SessionTruncationConflictError(header.id, options.expectedGeneration, currentGeneration)
+    }
+    this.coldLogMemo.delete(header.id)
+    if (options?.isMaterialized === false) {
+      const generation = this.tracker.bumpEpoch(header.id)
+      return { generation, retainedCount }
+    }
+    await this.ensureRootEncoding()
+    const path = logPath(this.root, header.cwd, header.id, this.compression)
+    const current = await this.readStoredLog(path, header.id, options?.signal)
+    if (retainedCount > current.events.length) {
+      throw new RangeError(`session "${header.id}": truncateTo(${retainedCount}) exceeds stored log length ${current.events.length}`)
+    }
+    const prefix = current.events.slice(0, retainedCount)
+    const effectiveHeader: SessionHeader = header.isSeeded && inheritedEventCount === 0
+      ? { ...header, isSeeded: false }
+      : header
+    const encoded = await this.encodeMaterialization(effectiveHeader, inheritedEventCount, prefix)
+    const tmp = await this.writeSyncedTempFile(path, encoded)
+    try {
+      if (process.platform === 'win32') {
+        await replaceFileWin32(tmp, path)
+      } else {
+        await rename(tmp, path)
+        await this.syncDirPosix(dirname(path))
+      }
+    } catch (error: unknown) {
+      await rm(tmp, { force: true }).catch(() => undefined)
+      throw error
+    }
+    this.coldLogMemo.delete(header.id)
+    const generation = this.tracker.bumpEpoch(header.id)
+    return { generation, retainedCount }
   }
 
   /**

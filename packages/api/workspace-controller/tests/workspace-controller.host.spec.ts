@@ -11,7 +11,11 @@ import WorkspaceRegistry from '@deepseek-ai/dsh-workspace'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
 import RemoteAccessService, { type RemoteAccessCondition, type RemoteAccessRole } from '@deepseek-ai/dsh-api-remote-access'
 import WorkspaceController from '../src/index.ts'
-import { DEFAULT_WORKSPACE_DIRECTORY } from '../src/default-workspace.ts'
+import {
+  DEFAULT_SCENARIO_DIRECTORY,
+  DEFAULT_WORKSPACE_DIRECTORY,
+  workspaceDisplayTitle,
+} from '../src/default-workspace.ts'
 import { WorkspaceFeed } from '../src/feed.ts'
 import type { WorkspaceFollowFrame } from '../src/types.ts'
 import { MemoryStorageBackend } from '../../../storage/storage-domain/tests/helpers/memory-backend.ts'
@@ -51,7 +55,7 @@ function deferred<T>(): Deferred<T> {
   return { promise, resolve }
 }
 
-async function harness(options: { systemDocuments?: boolean } = {}) {
+async function harness(options: { systemDocuments?: boolean; scenariosDirectory?: string } = {}) {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'dsh-workspace-controller-')))
   tempDirs.push(root)
   const ctx = new Context()
@@ -71,7 +75,10 @@ async function harness(options: { systemDocuments?: boolean } = {}) {
     resources: { register: vi.fn(() => dispose) },
   } as never)
   new RemoteAccessService(ctx)
-  const controller = new WorkspaceController(ctx, options.systemDocuments === true ? {} : { documentsDirectory: root })
+  const config = options.scenariosDirectory !== undefined
+    ? { scenariosDirectory: options.scenariosDirectory }
+    : options.systemDocuments === true ? {} : { documentsDirectory: root }
+  const controller = new WorkspaceController(ctx, config)
   return { controller, ctx, root, storageDomain }
 }
 
@@ -609,5 +616,19 @@ describe('first-use Remote', () => {
     vi.spyOn(ctx.workspaceRegistry, 'initializeDefault').mockRejectedValueOnce(new Error('permission denied'))
     await expect(controller.initializeDefault(new AbortController().signal))
       .rejects.toThrow('permission denied')
+  })
+
+  it('uses configured scenariosDirectory and recognizes default-scenario display title', async () => {
+    const scenariosRoot = realpathSync.native(mkdtempSync(join(tmpdir(), 'dsh-wc-scenarios-')))
+    tempDirs.push(scenariosRoot)
+    const { controller } = await harness({ scenariosDirectory: scenariosRoot })
+    const result = await controller.initializeDefault(new AbortController().signal)
+    expect(controller.scenariosDirectory).toBe(scenariosRoot)
+    expect(result!.workspace.path).toBe(join(scenariosRoot, DEFAULT_SCENARIO_DIRECTORY))
+    expect(result!.workspace.title).toBe(DEFAULT_SCENARIO_DIRECTORY)
+    expect(existsSync(result!.workspace.path)).toBe(true)
+    expect(workspaceDisplayTitle(DEFAULT_SCENARIO_DIRECTORY, '默认剧本')).toBe('默认剧本')
+    expect(workspaceDisplayTitle(DEFAULT_WORKSPACE_DIRECTORY, '默认剧本')).toBe('默认剧本')
+    expect(workspaceDisplayTitle('自定义剧本', '默认剧本')).toBe('自定义剧本')
   })
 })

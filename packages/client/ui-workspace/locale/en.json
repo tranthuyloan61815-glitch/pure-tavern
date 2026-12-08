@@ -1,5 +1,6 @@
 {
   "meta": {
-    "title": "ui-workspace"
+    "title": "Scenario Selection UI",
+    "description": "Select and organize story scenarios in the sidebar and new conversation page."
   }
 }

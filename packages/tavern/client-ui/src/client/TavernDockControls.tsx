@@ -1,0 +1,377 @@
+import { useEffect, useRef, useState, useSyncExternalStore, type ChangeEvent, type ReactNode } from 'react'
+import type { ISession, ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
+import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
+import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import type { TavernQuickReply, TavernScenarioProfile } from '@deepseek-ai/dsh-tavern-asset-library/types'
+import type { TavernCandidateItem } from '@deepseek-ai/dsh-tavern-domain-engine/types'
+import { parseClassicChatClientText, tavernApi } from './api.ts'
+import type { TAVERN_UI_NS } from './locales.ts'
+import css from './tavern-ui.module.css'
+
+/** Hero 开局条和输入框 Dock 的共用宿主能力。 */
+export interface TavernDockInjected {
+  readonly sessionId: SessionId
+  readonly sessions: {
+    readonly binding: (id: SessionId) => { readonly session: Pick<ISession, 'prompt'> } | undefined
+    readonly tavern?: ISessions['tavern'] | undefined
+  }
+  readonly quickReplies: ObservableSnapshot<readonly TavernQuickReply[]>
+  readonly scenarios?: ObservableSnapshot<readonly TavernScenarioProfile[]> | undefined
+  readonly openStudio: (sessionId: SessionId, tab?: 'cards' | 'presets' | 'world' | 'story' | 'profile') => void
+  readonly openMvu: (sessionId: SessionId) => void
+  readonly openQuickStart?: ((sessionId: SessionId) => void) | undefined
+  readonly fillDraft?: ((sessionId: SessionId, text: string) => void) | undefined
+  readonly openCreateScenario?: (() => void) | undefined
+  readonly playScenario?: ((workspaceId: string) => void) | undefined
+  readonly editScenario?: ((workspaceId: string, displayTitle: string) => void) | undefined
+}
+
+const EMPTY_SCENARIOS_LIST: readonly TavernScenarioProfile[] = []
+const EMPTY_SCENARIOS_SNAPSHOT: ObservableSnapshot<readonly TavernScenarioProfile[]> = {
+  getSnapshot: () => EMPTY_SCENARIOS_LIST,
+  subscribe: () => () => {},
+}
+
+/** 空白新会话 Hero 输入栏旁提供的快速选卡 / 制作剧本会话 / 导入经典聊入口 (`conversation.hero.options`)。 */
+export function TavernHeroOptions({
+  sessionId,
+  sessions,
+  useSessions,
+  openStudio,
+  openQuickStart,
+  openCreateScenario,
+  t,
+}: PropsRuntime<'conversation.hero.options'>
+  & InjectFace<TavernDockInjected>
+  & PropsLocale<typeof TAVERN_UI_NS>): ReactNode {
+  const fileRef = useRef<HTMLInputElement | null>(null)
+  const [errorMsg, setErrorMsg] = useState<string | null>(null)
+  const agentPreset = useSessions(s => s.byId[sessionId]?.projectionValues?.agentPreset)
+  const isCreatorMode = agentPreset === 'scenario-creator'
+
+  const sendCreatorStarter = async (text: string): Promise<void> => {
+    setErrorMsg(null)
+    const session = sessions.binding(sessionId)?.session
+    if (session === undefined) return
+    try {
+      await session.prompt([{ type: 'text', text }], 'queue')
+    } catch (error: unknown) {
+      setErrorMsg(error instanceof Error ? error.message : String(error))
+    }
+  }
+
+  const handleImportChat = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (file === undefined || sessions.tavern === undefined) return
+    setErrorMsg(null)
+    try {
+      const text = await file.text()
+      const fmt = file.name.toLowerCase().endsWith('.json') ? 'json' : 'jsonl'
+      const messages = parseClassicChatClientText(text, fmt)
+      if (messages.length === 0) throw new Error('Empty chat export')
+      const res = await sessions.tavern.importClassicChat({ sessionId, format: fmt, messages })
+      if (!res.ok) setErrorMsg(res.error.message)
+    } catch (error: unknown) {
+      setErrorMsg(error instanceof Error ? error.message : String(error))
+    }
+  }
+
+  if (isCreatorMode) {
+    return (
+      <div className={css.creatorHeroBox}>
+        <div className={css.creatorHeroHint}>{t('hero.creatorHint')}</div>
+        <div className={css.heroRow}>
+          <button
+            type="button"
+            className={`${css.btn} ${css.btnPrimary}`}
+            onClick={() => { void sendCreatorStarter(t('hero.creatorStarterBlankPrompt')) }}
+          >
+            {t('hero.creatorStarterBlank')}
+          </button>
+          <button
+            type="button"
+            className={css.btn}
+            onClick={() => { void sendCreatorStarter(t('hero.creatorStarterAdaptPrompt')) }}
+          >
+            {t('hero.creatorStarterAdapt')}
+          </button>
+          <button
+            type="button"
+            className={css.btn}
+            onClick={() => { openStudio(sessionId, 'cards') }}
+          >
+            {t('hero.creatorOpenLibrary')}
+          </button>
+          {errorMsg !== null && <span className={css.errorLine}>{errorMsg}</span>}
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div className={css.heroRow}>
+      <input
+        ref={fileRef}
+        type="file"
+        accept=".jsonl,.json"
+        className={css.hiddenInput}
+        onChange={(e) => { void handleImportChat(e) }}
+      />
+      <button
+        type="button"
+        className={`${css.btn} ${css.btnPrimary}`}
+        onClick={() => {
+          if (openQuickStart !== undefined) openQuickStart(sessionId)
+          else openStudio(sessionId, 'cards')
+        }}
+      >
+        {t('hero.pickCard')}
+      </button>
+      {openCreateScenario !== undefined && (
+        <button
+          type="button"
+          className={css.btn}
+          onClick={() => { openCreateScenario() }}
+        >
+          {t('hero.createScenario')}
+        </button>
+      )}
+      <button
+        type="button"
+        className={css.btn}
+        onClick={() => { fileRef.current?.click() }}
+      >
+        {t('hero.importChat')}
+      </button>
+      {errorMsg !== null && <span className={css.errorLine}>{errorMsg}</span>}
+    </div>
+  )
+}
+
+/** 对话输入区底部酒馆 Quick Replies / 工作室、MVU 与制作剧本快捷启动条 (`conversation.composer.dock`)。 */
+export function TavernComposerDock({
+  sessionId,
+  sessions,
+  useSessions,
+  quickReplies,
+  scenarios: scenariosSnapshot,
+  fillDraft,
+  playScenario,
+  editScenario,
+  t,
+}: PropsRuntime<'conversation.composer.dock'>
+  & InjectFace<TavernDockInjected>
+  & PropsLocale<typeof TAVERN_UI_NS>): ReactNode {
+  const items = useSyncExternalStore(
+    listener => quickReplies.subscribe(listener),
+    () => quickReplies.getSnapshot(),
+    () => quickReplies.getSnapshot(),
+  )
+  const scenarioSource = scenariosSnapshot ?? EMPTY_SCENARIOS_SNAPSHOT
+  const allScenarios = useSyncExternalStore(
+    listener => scenarioSource.subscribe(listener),
+    () => scenarioSource.getSnapshot(),
+    () => scenarioSource.getSnapshot(),
+  )
+  const agentPreset = useSessions(s => s.byId[sessionId]?.projectionValues?.agentPreset)
+  const sessionRunning = useSessions(s => s.byId[sessionId]?.running === true)
+  const isCreatorMode = agentPreset === 'scenario-creator'
+  const publishedHere = allScenarios.filter(s => s.creatorSessionId === sessionId)
+  const [slashFeedback, setSlashFeedback] = useState<string | null>(null)
+  const [candidates, setCandidates] = useState<readonly TavernCandidateItem[]>([])
+  const [candBusy, setCandBusy] = useState(false)
+  const [candOpen, setCandOpen] = useState(false)
+  const [candGuideOpen, setCandGuideOpen] = useState(false)
+  const [candGuidance, setCandGuidance] = useState('')
+  const prevRunningRef = useRef(false)
+
+  useEffect(() => {
+    if (isCreatorMode) {
+      setCandidates([])
+      return
+    }
+    let cancelled = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let attempts = 0
+    const justFinished = prevRunningRef.current && !sessionRunning
+    prevRunningRef.current = sessionRunning
+
+    const load = (forceKeepPolling: boolean) => {
+      void tavernApi.getBackground(sessionId)
+        .then((bg) => {
+          if (cancelled) return
+          setCandidates(Array.isArray(bg.candidates) ? bg.candidates : [])
+          const bgRunning = bg.statuses.candidates?.status === 'running'
+            || bg.statuses.settlement?.status === 'running'
+          // 刚结束回合的前 3 次（~4.5s）持续跟进，防止 settlement 与 candidates 交接间隙提前中止轮询。
+          if ((bgRunning || (forceKeepPolling && attempts < 3)) && attempts < 20) {
+            attempts += 1
+            timer = setTimeout(() => { load(forceKeepPolling) }, 1500)
+          }
+        })
+        .catch(() => {})
+    }
+
+    load(justFinished)
+    return () => {
+      cancelled = true
+      if (timer !== undefined) clearTimeout(timer)
+    }
+  }, [isCreatorMode, sessionId, sessionRunning])
+
+  const regenerateCandidates = async (guidance?: string) => {
+    setCandBusy(true)
+    setSlashFeedback(null)
+    try {
+      const next = await tavernApi.generateCandidates(sessionId, guidance)
+      setCandidates(next)
+      setCandGuideOpen(false)
+    } catch (error: unknown) {
+      setSlashFeedback(error instanceof Error ? error.message : String(error))
+    } finally {
+      setCandBusy(false)
+    }
+  }
+
+  const runQuickReply = async (qr: TavernQuickReply) => {
+    setSlashFeedback(null)
+    if (qr.message.trim().startsWith('/')) {
+      try {
+        const res = await tavernApi.executeSlash(qr.message, sessionId)
+        setSlashFeedback(res.output || qr.label)
+      } catch (error: unknown) {
+        setSlashFeedback(error instanceof Error ? error.message : String(error))
+      }
+      return
+    }
+    const session = sessions.binding(sessionId)?.session
+    if (session !== undefined) {
+      await session.prompt([{ type: 'text', text: qr.message }], 'queue')
+    }
+  }
+
+  const hasDockContent = publishedHere.length > 0
+    || (!isCreatorMode && (candidates.length > 0 || items.length > 0))
+    || slashFeedback !== null
+  if (!hasDockContent) return null
+
+  return (
+    <div className={css.dockStrip}>
+      {publishedHere.map(sc => (
+        <span key={sc.workspaceId} className={css.dockPublishGroup}>
+          {playScenario !== undefined && (
+            <button
+              type="button"
+              className={`${css.dockPill} ${css.dockPillAccent}`}
+              onClick={() => { playScenario(sc.workspaceId) }}
+            >
+              {t('dock.playScenario', { name: sc.title })}
+            </button>
+          )}
+          {editScenario !== undefined && (
+            <button
+              type="button"
+              className={css.dockPill}
+              onClick={() => { editScenario(sc.workspaceId, sc.title) }}
+            >
+              {t('dock.editScenario')}
+            </button>
+          )}
+        </span>
+      ))}
+      {!isCreatorMode && candidates.length > 0 && (
+        <button
+          type="button"
+          className={`${css.dockPill} ${candOpen ? css.dockPillAccent : ''}`}
+          onClick={() => { setCandOpen(prev => !prev) }}
+        >
+          {`✨ ${t('candidates.title')} (${candidates.length})`}
+        </button>
+      )}
+      {!isCreatorMode && items.map(qr => (
+        <button
+          key={qr.id}
+          type="button"
+          className={css.dockPill}
+          onClick={() => { void runQuickReply(qr) }}
+          title={qr.message}
+        >
+          {qr.label}
+        </button>
+      ))}
+      {slashFeedback !== null && <span className={css.statusLine}>{slashFeedback}</span>}
+      {!isCreatorMode && candOpen && candidates.length > 0 && (
+        <div className={css.candidatesPanel}>
+          <div className={css.candidatesPanelHeader}>
+            <span className={css.candidatesPanelTitle}>{`✨ ${t('candidates.title')}`}</span>
+            <div className={css.candidatesPanelActions}>
+              <button
+                type="button"
+                className={css.dockPill}
+                disabled={candBusy}
+                onClick={() => { void regenerateCandidates() }}
+              >
+                {t('candidates.refresh')}
+              </button>
+              <button
+                type="button"
+                className={css.dockPill}
+                disabled={candBusy}
+                onClick={() => { setCandGuideOpen(prev => !prev) }}
+              >
+                {t('candidates.guidedRefresh')}
+              </button>
+              <button
+                type="button"
+                className={css.dockPill}
+                onClick={() => { setCandOpen(false) }}
+                aria-label={t('scenario.cancel')}
+              >
+                ×
+              </button>
+            </div>
+          </div>
+          {candGuideOpen && (
+            <div className={css.row} style={{ width: '100%' }}>
+              <input
+                type="text"
+                className={css.input}
+                value={candGuidance}
+                onChange={(e) => { setCandGuidance(e.target.value) }}
+                placeholder={t('candidates.guidancePlaceholder')}
+                disabled={candBusy}
+              />
+              <button
+                type="button"
+                className={`${css.btn} ${css.btnPrimary}`}
+                disabled={candBusy || !candGuidance.trim()}
+                onClick={() => { void regenerateCandidates(candGuidance.trim()) }}
+              >
+                {t('candidates.refresh')}
+              </button>
+            </div>
+          )}
+          <div className={css.candidatesList}>
+            {candidates.map(cand => (
+              <button
+                key={cand.id}
+                type="button"
+                className={`${css.candidateCard} ${cand.kind === 'scene' ? css.candidateScene : ''}`}
+                onClick={() => {
+                  if (fillDraft !== undefined) fillDraft(sessionId, cand.text)
+                  else void sessions.binding(sessionId)?.session.prompt([{ type: 'text', text: cand.text }], 'queue')
+                  setCandOpen(false)
+                }}
+              >
+                {cand.kind === 'scene' && <span className={css.candidateTag}>{t('candidates.sceneTag')}</span>}
+                <span>{cand.text}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}

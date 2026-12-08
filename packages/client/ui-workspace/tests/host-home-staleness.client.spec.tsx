@@ -71,25 +71,24 @@ function closeHoverCard(): void {
 }
 
 describe('Host home in the assembled browsing region', () => {
-  it('abbreviates the path once a home learned after first render reaches the rows', async () => {
-    // First render precedes the ready frame: the shell mounts while the carrier
-    // is still handshaking, so the Host reports no home yet.
+  it('keeps filesystem paths hidden before and after a home reset reaches the rows', async () => {
     const { runtime, remote } = await bench()
     remote.$host = { home: undefined, isLoopback: true }
     runtime.renderRoot()
     vi.useFakeTimers()
     try {
       openHoverCard()
-      expect(screen.getByText('/home/u/Documents/project')).toBeTruthy()
+      expect(screen.getAllByText('Project')).toHaveLength(2)
+      expect(screen.queryByText('/home/u/Documents/project')).toBeNull()
       closeHoverCard()
 
-      // The ready frame lands: `$host.home` now answers, and the generation is
-      // announced through the reset every consumer already listens to.
       remote.$host = { home: '/home/u', isLoopback: true }
       act(() => { runtime.ctx.emit('connection/reset') })
       openHoverCard()
 
-      expect(screen.getByText('~/Documents/project')).toBeTruthy()
+      expect(screen.getAllByText('Project')).toHaveLength(2)
+      expect(screen.queryByText('/home/u/Documents/project')).toBeNull()
+      expect(screen.queryByText('~/Documents/project')).toBeNull()
     } finally {
       vi.useRealTimers()
     }

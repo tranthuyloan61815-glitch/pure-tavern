@@ -1,0 +1,377 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { act, cleanup, fireEvent, render } from '@testing-library/react'
+import type { TavernClientActions } from '@deepseek-ai/dsh-api-session-controller/client'
+import type { GlobalStandardProps, SessionStandardProps } from '@deepseek-ai/dsh-client-ui-slots'
+import { allowAllAccess, contextMenuHook, makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
+import type { ChatConversationViewNode, ChatNode } from '../src/client/contract/chat-nodes.ts'
+import type { ChatNodeViewProps } from '../src/client/contract/slots.ts'
+import type { ChatNodeStore } from '../src/client/contract/snapshot.ts'
+import { AssistantMarkdown } from '../src/client/chat/AssistantMarkdown.tsx'
+import { TavernCardBannerView, TavernGreetingNodeView, type TavernFloorHost } from '../src/client/chat/TavernNodes.tsx'
+import { TavernFloorProjector } from '../src/client/conversation-nodes/tavern.ts'
+import { zh } from '../src/client/locale.ts'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
+
+afterEach(cleanup)
+
+const NOOP_DISPOSE = (): void => {}
+const EMPTY_LIST: readonly never[] = []
+const UNUSED_HOOK = (): never => { throw new Error('unused slot runtime hook') }
+const STANDARD_NODE_RUNTIME: GlobalStandardProps & SessionStandardProps = {
+  sessionId: 'sess-1' as SessionId,
+  useSession: UNUSED_HOOK,
+  useProjection: UNUSED_HOOK,
+  useConversation: UNUSED_HOOK,
+  useInput: UNUSED_HOOK,
+  useChat: UNUSED_HOOK,
+  useTrajectory: UNUSED_HOOK,
+  usePanelInfo: UNUSED_HOOK,
+  useSessions: UNUSED_HOOK,
+  useSessionStatus: UNUSED_HOOK,
+  useSessionRetainInfo: UNUSED_HOOK,
+  useResource: UNUSED_HOOK,
+  useWorkspaces: UNUSED_HOOK,
+  ...allowAllAccess,
+  useContextMenu: contextMenuHook(),
+  inputActions: {
+    insertQuote: () => false,
+    captureInsertion: UNUSED_HOOK,
+    insertText: UNUSED_HOOK,
+    setDraft: UNUSED_HOOK,
+    persistDraft: UNUSED_HOOK,
+    addAttachments: UNUSED_HOOK,
+    removeAttachment: UNUSED_HOOK,
+    pruneAttachments: UNUSED_HOOK,
+    submit: UNUSED_HOOK,
+  },
+}
+const DUMMY_USE_TURN_DATA: ChatNodeViewProps<'tavern-greeting'>['useTurnData'] = () => undefined
+const DUMMY_USE_DISCLOSURE: ChatNodeViewProps<'tavern-greeting'>['useDisclosure'] = () => ({
+  expanded: false,
+  setExpanded: NOOP_DISPOSE,
+  toggle: NOOP_DISPOSE,
+})
+const DUMMY_USE_GROUP_ACTION: ChatNodeViewProps<'tavern-greeting'>['useGroupAction'] = () => ({
+  current: null,
+})
+
+function makeHost(overrides?: Partial<TavernClientActions>) {
+  const ok = <T,>(value: T) => Promise.resolve({ ok: true as const, value })
+  const selectSwipeSpy = vi.fn(() => ok({ seq: 5, swipeIndex: 1 }))
+  const continueMessageSpy = vi.fn(() => ok({ accepted: true as const }))
+  const editMessageSpy = vi.fn(() => ok({ seq: 6 }))
+  const truncateToFloorSpy = vi.fn(() => ok({ generation: 2, retainedCount: 3 }))
+  const actions: TavernClientActions = {
+    bindCard: vi.fn(() => ok({ cardBoundSeq: 1, greetingSeq: 2 })),
+    selectSwipe: selectSwipeSpy,
+    regenerateSwipe: vi.fn(() => ok({ accepted: true as const, targetSeq: 2, swipeIndex: 2 })),
+    continueMessage: continueMessageSpy,
+    editMessage: editMessageSpy,
+    truncateToFloor: truncateToFloorSpy,
+    forkAtSwipe: vi.fn(() => ok({ sessionId: 'sess-fork' as SessionId })),
+    importClassicChat: vi.fn(() => ok({ sessionId: 'sess-imp' as SessionId, importedCount: 3 })),
+    ...overrides,
+  }
+  const openSession = vi.fn()
+  const openMvu = vi.fn()
+  const openStudio = vi.fn()
+  const host: TavernFloorHost = {
+    sessionId: 'sess-1' as SessionId,
+    running: { getSnapshot: () => false, subscribe: () => NOOP_DISPOSE },
+    actions,
+    openSession,
+    openMvu,
+    openStudio,
+  }
+  return {
+    host,
+    selectSwipeSpy,
+    continueMessageSpy,
+    editMessageSpy,
+    truncateToFloorSpy,
+    openSession,
+    openMvu,
+    openStudio,
+  }
+}
+
+const dummyLoadImage = Object.assign(
+  async () => '',
+  { peek: () => undefined },
+)
+
+function makeGreetingNode(): ChatNode<'tavern-greeting'> {
+  return {
+    key: 'tavern-greeting:2',
+    kind: 'tavern-greeting',
+    id: '2',
+    target: 'chat',
+    anchorSeq: 2,
+    location: { kind: 'session' },
+    visibility: 'visible',
+    data: {
+      targetSeq: 2,
+      time: 1_700_000_000_000,
+      cardId: 'alice',
+      cardName: 'Alice',
+      blocks: [{ kind: 'text', text: '欢迎来到纯酒馆！' }],
+      baseSwipes: {
+        0: [{ kind: 'text', text: '欢迎来到纯酒馆！' }],
+        1: [{ kind: 'text', text: '第二版开场白。' }],
+      },
+      initialSwipe: 0,
+      totalSwipes: 2,
+      tavernFloor: {
+        targetSeq: 2,
+        activeSwipe: 0,
+        totalSwipes: 2,
+        isEdited: false,
+        mvuSummary: '好感度 +1',
+        mvuVariables: { affection: 1 },
+      },
+    },
+  }
+}
+
+describe('Pure Tavern ui-chat components & projector', () => {
+  it('projects swipe, edit, and MVU overlays onto tavern-greeting cleanly', () => {
+    const projector = new TavernFloorProjector()
+    const greeting = makeGreetingNode()
+    const overlay: ChatNode<'tavern-overlay'> = {
+      key: 'tavern-overlay:2',
+      kind: 'tavern-overlay',
+      id: '2',
+      target: 'chat',
+      anchorSeq: 6,
+      location: { kind: 'session' },
+      visibility: 'hidden',
+      data: {
+        targetSeq: 2,
+        swipes: { 1: [{ kind: 'text', text: '新分支内容' }] },
+        activeSwipe: 1,
+        editsBySwipe: { 1: [{ kind: 'text', text: '编辑后的分支内容' }] },
+        mvuSummaryBySwipe: { 1: '体力 90' },
+        mvuVarsBySwipe: { 1: { hp: 90 } },
+      },
+    }
+    const storeMap = new Map<string, ChatConversationViewNode>([[greeting.key, greeting]])
+    const store: ChatNodeStore = {
+      get: key => storeMap.get(key),
+      source: () => ({ getSnapshot: () => undefined, subscribe: () => NOOP_DISPOSE }),
+      bottomSource: () => ({ getSnapshot: () => false, subscribe: () => NOOP_DISPOSE }),
+      turnDataSource: () => ({ getSnapshot: () => EMPTY_LIST, subscribe: () => NOOP_DISPOSE }),
+      processSource: () => ({ getSnapshot: () => undefined, subscribe: () => NOOP_DISPOSE }),
+      values: () => EMPTY_LIST,
+    }
+
+    projector.replace([greeting])
+    const updated = projector.apply([overlay], store)
+    const nextGreeting = updated.find(n => n.kind === 'tavern-greeting') as ChatNode<'tavern-greeting'>
+    expect(nextGreeting).toBeDefined()
+    expect(nextGreeting.data.blocks).toEqual([{ kind: 'text', text: '编辑后的分支内容' }])
+    expect(nextGreeting.data.tavernFloor.activeSwipe).toBe(1)
+    expect(nextGreeting.data.tavernFloor.isEdited).toBe(true)
+    expect(nextGreeting.data.tavernFloor.mvuSummary).toBe('体力 90')
+  })
+
+  it('renders greeting toolbar actions: swipe switch, edit, MVU badge, and two-step rollback', async () => {
+    const t = makeTranslate(zh)
+    const {
+      host,
+      selectSwipeSpy,
+      continueMessageSpy,
+      editMessageSpy,
+      truncateToFloorSpy,
+      openMvu,
+    } = makeHost()
+    const node = makeGreetingNode()
+
+    const view = render(
+      <TavernGreetingNodeView
+        {...STANDARD_NODE_RUNTIME}
+        node={node}
+        t={t}
+        openFile={() => {}}
+        inspectCall={undefined}
+        forkAt={() => {}}
+        loadImage={dummyLoadImage}
+        renderFactorySlot={() => null}
+        useTurnData={DUMMY_USE_TURN_DATA}
+        useDisclosure={DUMMY_USE_DISCLOSURE}
+        useGroupAction={DUMMY_USE_GROUP_ACTION}
+        tavernHost={host}
+      />,
+    )
+
+    expect(view.getByText('Alice')).toBeDefined()
+    expect(view.getByText('1 / 2')).toBeDefined()
+
+    // 1. 切换至下一 Swipe
+    await act(async () => { fireEvent.click(view.getByTitle('下一分支')) })
+    expect(selectSwipeSpy).toHaveBeenCalledWith({
+      sessionId: 'sess-1',
+      targetSeq: 2,
+      swipeIndex: 1,
+    })
+
+    // 2. 从开场白开始生成首轮回复
+    await act(async () => { fireEvent.click(view.getByText('从此开场开始对话')) })
+    expect(continueMessageSpy).toHaveBeenCalledWith({
+      sessionId: 'sess-1',
+      targetSeq: 2,
+      swipeIndex: 0,
+      replyAsNewTurn: true,
+    })
+
+    // 3. 点击 MVU 徽章展开右侧面板
+    fireEvent.click(view.getByText('MVU · 好感度 +1'))
+    expect(openMvu).toHaveBeenCalledWith('sess-1')
+
+    // 4. 原地编辑并保存
+    fireEvent.click(view.getByText('编辑'))
+    const box = view.container.querySelector('textarea') as HTMLTextAreaElement
+    fireEvent.change(box, { target: { value: '修订后的开场白' } })
+    await act(async () => { fireEvent.click(view.getByText('保存')) })
+    expect(editMessageSpy).toHaveBeenCalledWith({
+      sessionId: 'sess-1',
+      targetSeq: 2,
+      text: '修订后的开场白',
+      editor: 'assistant',
+      swipeIndex: 0,
+    })
+
+    // 5. 两段式确认物理截断：首次点击不直接截断，确认后调用 truncateToFloor
+    fireEvent.click(view.getByText('回溯至此'))
+    expect(truncateToFloorSpy).not.toHaveBeenCalled()
+    await act(async () => { fireEvent.click(view.getByText('确认')) })
+    expect(truncateToFloorSpy).toHaveBeenCalledWith({
+      sessionId: 'sess-1',
+      retainedCount: 3,
+      reactivate: true,
+    })
+  })
+
+  it('opens studio from TavernCardBannerView', () => {
+    const t = makeTranslate(zh)
+    const { host, openStudio } = makeHost()
+    const cardNode: ChatNode<'tavern-card'> = {
+      key: 'tavern-card:1',
+      kind: 'tavern-card',
+      id: '1',
+      target: 'chat',
+      anchorSeq: 1,
+      location: { kind: 'session' },
+      visibility: 'visible',
+      data: {
+        seq: 1,
+        time: 1_700_000_000_000,
+        cardId: 'alice',
+        cardName: 'Alice',
+        greetings: ['hi'],
+        presetId: 'novel-pro',
+      },
+    }
+    const view = render(
+      <TavernCardBannerView
+        {...STANDARD_NODE_RUNTIME}
+        node={cardNode}
+        t={t}
+        openFile={() => {}}
+        inspectCall={undefined}
+        forkAt={() => {}}
+        loadImage={dummyLoadImage}
+        renderFactorySlot={() => null}
+        useTurnData={DUMMY_USE_TURN_DATA}
+        useDisclosure={DUMMY_USE_DISCLOSURE}
+        useGroupAction={DUMMY_USE_GROUP_ACTION}
+        tavernHost={host}
+      />,
+    )
+    fireEvent.click(view.getByText('工作室 / 设定'))
+    expect(openStudio).toHaveBeenCalledWith('sess-1')
+  })
+
+  it('sanitizes rich tavern HTML while isolating fenced code blocks', () => {
+    const t = makeTranslate(zh)
+    const view = render(
+      <AssistantMarkdown
+        blocks={[
+          {
+            kind: 'text',
+            text: '<details open><summary>状态</summary><div onclick="alert(1)">HP: 100<script>evil()</script></div></details>',
+          },
+        ]}
+        streaming={false}
+        loadImage={dummyLoadImage}
+        useDisclosure={() => ({ expanded: false, setExpanded: () => {}, toggle: () => {} })}
+        useGroupAction={() => ({ current: null })}
+        usePresentation={s => s({
+          mode: 'standard',
+          foldCompletedTurns: false,
+          foldedReplies: 'all',
+          stepGrouping: 'collapsed',
+          liveProcessDetail: false,
+          settledReasoningPreview: false,
+          collapseTiming: 'completion',
+        })}
+        renderSlot={() => null}
+        t={t}
+      />,
+    )
+    const html = view.container.innerHTML
+    expect(html).toContain('<details')
+    expect(html).toContain('HP: 100')
+    expect(html).not.toContain('<script')
+    expect(html).not.toContain('onclick')
+    fireEvent.click(view.getByText('Markdown 原文'))
+    expect(view.getByText('富文本视图')).toBeDefined()
+  })
+
+  it('renders multi-paragraph story prose as separate Markdown paragraphs above SillyTavern HTML status panels and keeps scoped card CSS', () => {
+    const t = makeTranslate(zh)
+    const view = render(
+      <AssistantMarkdown
+        blocks={[
+          {
+            kind: 'text',
+            text: [
+              '<style>.txt{color:#a2436b;font-style:italic}</style>',
+              '第一段描写人物微动作。',
+              '',
+              '第二段描写房间光线与暖气声音。',
+              '',
+              '<span class="txt">“低声开口的一句。”</span> 她轻轻咬住下唇。',
+              '',
+              '<div id="chat-ui-ruka8x2z"><details><summary>包养日记</summary><div class="content-box"><div class="tk-r">阶段：<span>⭐☆☆☆☆</span></div></div></details></div>',
+            ].join('\n'),
+          },
+        ]}
+        streaming={false}
+        loadImage={dummyLoadImage}
+        useDisclosure={() => ({ expanded: false, setExpanded: () => {}, toggle: () => {} })}
+        useGroupAction={() => ({ current: null })}
+        usePresentation={s => s({
+          mode: 'standard',
+          foldCompletedTurns: false,
+          foldedReplies: 'all',
+          stepGrouping: 'collapsed',
+          liveProcessDetail: false,
+          settledReasoningPreview: false,
+          collapseTiming: 'completion',
+        })}
+        renderSlot={() => null}
+        t={t}
+      />,
+    )
+    const paragraphs = [...view.container.querySelectorAll('p')].map(p => p.textContent)
+    expect(paragraphs.length).toBeGreaterThanOrEqual(3)
+    expect(paragraphs[0]).toContain('第一段描写人物微动作')
+    expect(paragraphs[1]).toContain('第二段描写房间光线与暖气声音')
+    expect(paragraphs[2]).toContain('低声开口的一句')
+    const styleEl = view.container.querySelector('style')
+    expect(styleEl?.textContent).toContain('.txt')
+    expect(styleEl?.textContent).toContain('dsh-tv-')
+    expect(view.container.querySelector('#chat-ui-ruka8x2z .content-box .tk-r')?.textContent).toContain('⭐☆☆☆☆')
+  })
+})

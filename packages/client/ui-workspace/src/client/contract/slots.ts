@@ -135,6 +135,12 @@ export interface SessionRowTrailingOwnerProps {
   readonly sessionId: SessionId
 }
 
+/** 剧本组行悬浮卡片扩展槽位的宿主入参（传入剧本所属 Workspace 与显示标题）。 */
+export interface WorkspaceGroupHoverOwnerProps {
+  readonly workspaceId: WorkspaceId
+  readonly title: string
+}
+
 declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface SlotMap {
     /** Directory-flow hole under the conversation empty-state picker (declared by the WorkspacePicker entry). */
@@ -173,6 +179,8 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
      * its trailing status line. Mounted only while that card is open.
      */
     'sidebar.session.row.hover': { kind: 'list'; scope: 'root'; owner: SessionRowScheduleOwnerProps }
+    /** 剧本（Workspace）行悬浮卡片中的附加摘要信息（角色卡、预设、简介）。 */
+    'sidebar.workspaces.group.hover': { kind: 'list'; scope: 'root'; owner: WorkspaceGroupHoverOwnerProps }
     /**
      * Legacy external Session menu rows, in ascending `order`, rendered
      * together before the built-in Archive action. Built-in actions use
@@ -531,6 +539,7 @@ export type WorkspaceBrowserProps =
     | 'sidebar.session.row.trailing'
     | 'sidebar.session.row.leading'
     | 'sidebar.session.row.hover'
+    | 'sidebar.workspaces.group.hover'
   >
   & PropsStore<WorkspaceViewStoreHandle>
   & Omit<WorkspaceBrowserInjected, 'hooks'>

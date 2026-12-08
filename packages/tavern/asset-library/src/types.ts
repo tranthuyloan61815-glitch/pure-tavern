@@ -1,0 +1,343 @@
+/**
+ * Browser-safe pure data model types for SillyTavern character cards, presets,
+ * world-info lorebooks, regex scripts, themes, quick replies, scripts, memory,
+ * cast profiles, user profiles, and classic SillyTavern chat transfers.
+ *
+ * @module @deepseek-ai/dsh-tavern-asset-library/types
+ */
+
+/** SillyTavern Character Book entry selective logic mode. */
+export type TavernWorldInfoSelectiveLogic = 0 | 1 | 2 | 3
+
+/** SillyTavern Character Book injection position. */
+export type TavernWorldInfoPosition =
+  | 'before_char'
+  | 'after_char'
+  | 'before_an'
+  | 'after_an'
+  | 'at_depth'
+  | number
+
+/** Normalized SillyTavern World Info / Lorebook entry. */
+export interface TavernWorldInfoEntry {
+  readonly id: string
+  readonly comment: string
+  readonly keys: readonly string[]
+  readonly secondaryKeys: readonly string[]
+  readonly content: string
+  readonly enabled: boolean
+  readonly constant: boolean
+  readonly selective: boolean
+  readonly selectiveLogic: TavernWorldInfoSelectiveLogic
+  readonly order: number
+  readonly depth: number
+  readonly position: TavernWorldInfoPosition
+  readonly role: 'system' | 'user' | 'assistant'
+  readonly probability: number
+  readonly sticky?: number | undefined
+  readonly cooldown?: number | undefined
+  readonly delay?: number | undefined
+  readonly scanDepth?: number | undefined
+  readonly preventRecursion?: boolean | undefined
+  readonly excludeRecursion?: boolean | undefined
+  readonly caseSensitive?: boolean | undefined
+  readonly matchWholeWords?: boolean | undefined
+}
+
+/** Named World Info book (global or card-bound). */
+export interface TavernWorldInfoBook {
+  readonly id: string
+  readonly name: string
+  readonly description?: string | undefined
+  readonly enabled: boolean
+  readonly entries: readonly TavernWorldInfoEntry[]
+  readonly createdAt: number
+  readonly updatedAt: number
+}
+
+/** SillyTavern Regex script placement target flags. */
+export const TAVERN_REGEX_PLACEMENT = {
+  USER_INPUT: 1,
+  AI_OUTPUT: 2,
+  SLASH_COMMAND: 3,
+  WORLD_INFO: 4,
+  REASONING: 5,
+  PROMPT: 6,
+} as const
+
+/** Compiled-ready SillyTavern Regex transformation script. */
+export interface TavernRegexRule {
+  readonly id: string
+  readonly scriptName: string
+  readonly findRegex: string
+  readonly replaceString: string
+  readonly trimStrings: readonly string[]
+  readonly placement: readonly number[]
+  readonly disabled: boolean
+  readonly markdownOnly: boolean
+  readonly promptOnly: boolean
+  readonly runOnEdit: boolean
+  readonly substituteRegex?: 0 | 1 | 2 | undefined
+  readonly minDepth?: number | null | undefined
+  readonly maxDepth?: number | null | undefined
+  readonly cardId?: string | undefined
+}
+
+/** Normalized SillyTavern V2/V3 Character Card data payload. */
+export interface TavernCardData {
+  readonly name: string
+  readonly description: string
+  readonly personality: string
+  readonly scenario: string
+  readonly first_mes: string
+  readonly mes_example: string
+  readonly creator_notes: string
+  readonly system_prompt: string
+  readonly post_history_instructions: string
+  readonly alternate_greetings: readonly string[]
+  readonly tags: readonly string[]
+  readonly creator: string
+  readonly character_version: string
+  readonly character_book?: {
+    readonly name?: string | undefined
+    readonly entries: readonly TavernWorldInfoEntry[]
+  } | undefined
+  readonly extensions: Record<string, unknown>
+}
+
+/** Complete parsed character card ready for import or session binding. */
+export interface TavernParsedCard {
+  readonly spec: 'chara_card_v2' | 'chara_card_v3'
+  readonly specVersion: string
+  readonly name: string
+  readonly cardRevisionId: string
+  readonly greetings: readonly string[]
+  readonly data: TavernCardData
+  readonly worldInfoEntries: readonly TavernWorldInfoEntry[]
+  readonly embeddedRegex: readonly TavernRegexRule[]
+  readonly hasAvatar: boolean
+}
+
+/** Stored library character card record with metadata and optional avatar path. */
+export interface TavernCardRecord {
+  readonly cardId: string
+  readonly cardRevisionId: string
+  readonly name: string
+  readonly creator: string
+  readonly tags: readonly string[]
+  readonly greetings: readonly string[]
+  readonly data: TavernCardData
+  readonly worldInfoEntries: readonly TavernWorldInfoEntry[]
+  readonly embeddedRegex: readonly TavernRegexRule[]
+  readonly hasAvatar: boolean
+  readonly createdAt: number
+  readonly updatedAt: number
+}
+
+/** Summary view returned in card gallery listings without heavy text blobs. */
+export interface TavernCardSummary {
+  readonly cardId: string
+  readonly cardRevisionId: string
+  readonly name: string
+  readonly creator: string
+  readonly tags: readonly string[]
+  readonly greetingCount: number
+  readonly firstGreetingPreview: string
+  readonly hasAvatar: boolean
+  readonly worldInfoCount: number
+  readonly regexCount: number
+  readonly createdAt: number
+  readonly updatedAt: number
+}
+
+/** One ordered prompt entry inside a SillyTavern OpenAI/Chat Completion Preset. */
+export interface TavernPresetPromptItem {
+  readonly identifier: string
+  readonly name: string
+  readonly role: 'system' | 'user' | 'assistant'
+  readonly content: string
+  readonly enabled: boolean
+  readonly marker?: boolean | undefined
+  readonly injectionPosition?: number | undefined
+  readonly injectionDepth?: number | undefined
+  readonly injectionOrder?: number | undefined
+  readonly forbidOverrides?: boolean | undefined
+}
+
+/** Preset sampling configuration fields mapped cleanly onto DSH LLM requests. */
+export interface TavernPresetSampling {
+  readonly temperature?: number | undefined
+  readonly topP?: number | undefined
+  readonly maxTokens?: number | undefined
+  readonly presencePenalty?: number | undefined
+  readonly frequencyPenalty?: number | undefined
+  readonly stop?: readonly string[] | undefined
+}
+
+/** Complete SillyTavern Preset stored in the asset library. */
+export interface TavernPreset {
+  readonly id: string
+  readonly name: string
+  readonly isDefault?: boolean | undefined
+  readonly sampling: TavernPresetSampling
+  readonly promptOrder: readonly string[]
+  readonly prompts: readonly TavernPresetPromptItem[]
+  readonly wiDepth?: number | undefined
+  readonly wiScanDepth?: number | undefined
+  readonly wiRecursive?: boolean | undefined
+  readonly createdAt: number
+  readonly updatedAt: number
+}
+
+/** Visual theme preset record (CSS token variables + layout mode). */
+export interface TavernThemeRecord {
+  readonly id: string
+  readonly name: string
+  readonly active?: boolean | undefined
+  readonly mode: 'dark' | 'light'
+  readonly variables: Readonly<Record<string, string>>
+  readonly customCss?: string | undefined
+  readonly updatedAt: number
+}
+
+/** One clickable Quick Reply / slash macro preset button. */
+export interface TavernQuickReply {
+  readonly id: string
+  readonly label: string
+  readonly message: string
+  readonly executeOnClick?: boolean | undefined
+  readonly icon?: string | undefined
+  readonly order: number
+}
+
+/** One chunk inside an imported long-form story script / novel. */
+export interface TavernScriptChunk {
+  readonly index: number
+  readonly title: string
+  readonly text: string
+}
+
+/** Imported story script / novel reference with reading cursor and optional card binding. */
+export interface TavernScriptRecord {
+  readonly id: string
+  readonly title: string
+  readonly chunks: readonly TavernScriptChunk[]
+  readonly chunkCount: number
+  readonly cursorIndex: number
+  readonly boundCardId?: string | undefined
+  readonly createdAt: number
+  readonly updatedAt: number
+}
+
+/** One memory note or rolling summary attached to a session. */
+export interface TavernMemoryEntry {
+  readonly id: string
+  readonly sessionId: string
+  readonly kind: 'summary' | 'pinned' | 'note'
+  readonly title: string
+  readonly content: string
+  readonly floorStart?: number | undefined
+  readonly floorEnd?: number | undefined
+  readonly pinned: boolean
+  readonly createdAt: number
+  readonly updatedAt: number
+}
+
+/** NPC cast sheet tracked per roleplay session. */
+export interface TavernCastMember {
+  readonly id: string
+  readonly sessionId: string
+  readonly name: string
+  readonly aliases: readonly string[]
+  readonly roleSummary: string
+  readonly motivation: string
+  readonly personality: string
+  readonly appearance: string
+  readonly outfit: string
+  readonly speechStyle: string
+  readonly relationships: string
+  readonly updatedAt: number
+}
+
+/** Interview entry backing the cross-session global User Preference Profile. */
+export interface TavernProfileAnswer {
+  readonly id: string
+  readonly topic: string
+  readonly question: string
+  readonly answer: string
+  readonly createdAt: number
+}
+
+/** Global User Profile (strict 3-state separation: rawAnswers / draftText / confirmedText). */
+export interface TavernUserProfile {
+  readonly rawAnswers: readonly TavernProfileAnswer[]
+  readonly draftText: string
+  readonly confirmedText: string
+  readonly defaultEnabledNewGames: boolean
+  readonly version: number
+  readonly updatedAt: number
+}
+
+/** Per-session frozen copy of the user profile so global edits do not mutate active plays. */
+export interface TavernSessionProfileSnapshot {
+  readonly sessionId: string
+  readonly frozenVersion: number
+  readonly frozenText: string
+  readonly enabled: boolean
+  readonly frozenAt: number
+}
+
+/** One parsed message from an upstream SillyTavern `.jsonl` or `.json` chat export. */
+export interface TavernClassicMessage {
+  readonly name: string
+  readonly isUser: boolean
+  readonly isSystem: boolean
+  readonly swipes: readonly string[]
+  readonly activeSwipe: number
+  readonly sendDate?: string | undefined
+}
+
+/** Parsed upstream SillyTavern chat export bundle. */
+export interface TavernClassicChat {
+  readonly characterName?: string | undefined
+  readonly userName?: string | undefined
+  readonly messages: readonly TavernClassicMessage[]
+}
+
+/** Export payload for writing standard SillyTavern `.jsonl` history. */
+export interface TavernClassicChatExport {
+  readonly characterName: string
+  readonly userName: string
+  readonly chatName?: string | undefined
+  readonly messages: readonly TavernClassicMessage[]
+}
+
+/** 绑定到 DSH Workspace 的纯酒馆剧本档案，用于统管该剧本下的故事会话设定。 */
+export interface TavernScenarioProfile {
+  readonly workspaceId: string
+  readonly title: string
+  readonly synopsis: string
+  readonly directory: string
+  readonly defaultCardId?: string | undefined
+  readonly defaultPresetId?: string | undefined
+  readonly worldInfoIds: readonly string[]
+  readonly regexIds: readonly string[]
+  readonly scriptId?: string | undefined
+  readonly creatorSessionId?: string | undefined
+  readonly createdAt: number
+  readonly updatedAt: number
+}
+
+/** 剥离角色卡简介与开场白预览中的 `<style>`、Handlebars `{{#when}}`、`<initvar>` 等模板与协议源码。 */
+export function stripTavernPreviewMarkup(raw: string): string {
+  return raw
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '')
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
+    .replace(/<initvar\b[^>]*>[\s\S]*?<\/initvar>/gi, '')
+    .replace(/<UpdateVariable\b[^>]*>[\s\S]*?<\/UpdateVariable>/gi, '')
+    .replace(/<\/?mvu-status\b[^>]*\/?>/gi, '')
+    .replace(/\[initvar\][\s\S]*?\[\/initvar\]/gi, '')
+    .replace(/\{\{(?:#when|\/when|:else|\/\/|if\b|\/if\b)(?:[^{}]|\{\{[^{}]*\}\})*\}\}/gi, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+}

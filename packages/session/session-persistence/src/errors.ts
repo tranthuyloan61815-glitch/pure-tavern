@@ -135,3 +135,17 @@ export function sessionFormatVersionRefusal(id: string, version: number): string
     ? `session "${id}" uses log format v${version}, but this harness reads only v${SESSION_FORMAT_VERSION}: the log was written by a newer harness — upgrade the harness to open it`
     : `session "${id}" uses log format v${version}, older than the supported v${SESSION_FORMAT_VERSION}, and this build ships no upgrade path for it`
 }
+
+/**
+ * `truncateTo` 检测到请求基于过期或冲突的 Epoch/Generation，拒绝覆盖最新会话日志。
+ */
+export class SessionTruncationConflictError extends Error {
+  constructor(
+    readonly sessionId: SessionId,
+    readonly expectedGeneration: number,
+    readonly actualGeneration: number,
+  ) {
+    super(`session "${sessionId}": generation conflict during truncation (expected ${expectedGeneration}, actual ${actualGeneration})`)
+    this.name = 'SessionTruncationConflictError'
+  }
+}

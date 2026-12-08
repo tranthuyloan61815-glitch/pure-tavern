@@ -4,6 +4,7 @@ import type {
   SteeringMessageNode, UserMessageNode,
 } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import { isAppendSurfaceEvent, isReplacementSurfaceEvent } from '@deepseek-ai/dsh-session/surface'
+import type { TavernFloorMeta } from '../contract/chat-nodes.ts'
 import type { InboxState } from './inbox.ts'
 import type { ProcessEvidenceState } from './turn-process.ts'
 import { chatNode, contextLocation } from './common.ts'
@@ -14,6 +15,8 @@ interface ReferencedUserMessageNode extends UserMessageNode {
   readonly referenceLabels?: readonly string[]
   /** Skill names the same step's `skill-invocation` injections loaded. */
   readonly skillNames?: readonly string[]
+  /** Pure Tavern floor metadata for inline edit & rollback actions. */
+  readonly tavernFloor?: TavernFloorMeta | undefined
 }
 
 interface ReferencedSteeringMessageNode extends SteeringMessageNode {

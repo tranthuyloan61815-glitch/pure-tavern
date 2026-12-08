@@ -1,0 +1,423 @@
+import { request as httpRequest } from 'node:http'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { Context } from '@deepseek-ai/cordis'
+import AgentRegistry, { type Agent } from '@deepseek-ai/dsh-agent'
+import AgentLoop from '@deepseek-ai/dsh-agent-loop'
+import { HostConnectionService } from '@deepseek-ai/dsh-client-connection'
+import WebServer from '@deepseek-ai/dsh-host-webserver'
+import LlmRuntime, {
+  LlmAdapter,
+  type GenerateOptions,
+  type StreamChunk,
+  createUserMessage,
+} from '@deepseek-ai/dsh-llm'
+import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
+import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
+import TavernAssetLibrary from '@deepseek-ai/dsh-tavern-asset-library'
+import ToolRuntime from '@deepseek-ai/dsh-tools'
+import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import { afterEach, describe, expect, it } from 'vitest'
+import TavernDomainEngine, {
+  MAX_TAVERN_BODY_BYTES,
+  TAVERN_REGEX_PLACEMENT,
+  applyMvuCommands,
+  applyTavernRegex,
+  evaluateNarrativeDamper,
+  evaluateWorldInfo,
+  expandDynamicMacros,
+  extractInitVar,
+  extractMvuUpdateRules,
+  parseInlineMvuCommands,
+  sanitizeTavernCss,
+  sanitizeTavernHtml,
+  sanitizeTavernRichContent,
+} from '../src/index.ts'
+
+class RecordingAdapter extends LlmAdapter {
+  readonly requests: GenerateOptions[] = []
+  constructor(private readonly outputs: string[]) { super() }
+  async *stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+    this.requests.push(options)
+    const text = this.outputs.shift() ?? 'Okay.'
+    yield { type: 'block-start', index: 0, blockType: 'text' }
+    yield { type: 'text-delta', index: 0, text }
+    yield { type: 'block-end', index: 0, block: { type: 'text', text } }
+    yield { type: 'usage', usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 } }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  }
+}
+
+function waitForIdle(ctx: Context, agent: Agent): Promise<void> {
+  return new Promise((resolve) => {
+    const stop = ctx.on('agent/status', ({ agent: target, status }) => {
+      if (target === agent && status === 'idle') {
+        stop()
+        resolve()
+      }
+    })
+  })
+}
+
+const tempDirs: string[] = []
+afterEach(async () => {
+  await Promise.all(tempDirs.splice(0).map(d => rm(d, { recursive: true, force: true })))
+})
+
+describe('@deepseek-ai/dsh-tavern-domain-engine security & core domain', () => {
+  it('recursively strips nested XSS, SVG/script, entity-obfuscated URLs, and unsafe inline styles', () => {
+    const attacks = [
+      '<section><img src="x" onerror="alert(1)"></section>',
+      '<details open><summary>Status</summary><svg onload="alert(2)"><set attributeName="onbegin" to="alert(3)"></svg></details>',
+      '<a href="&#106;&#97;vascript:alert(4)">click</a>',
+      '<img src="data:image/svg+xml,<svg onload=alert(5)>">',
+      '<div style="color: gold; background: url(javascript:alert(6)); expression(alert(7))">Safe</div>',
+      '<script>alert(8)</script><b>Visible</b>',
+    ]
+    const clean = sanitizeTavernHtml(attacks.join('\n'))
+    expect(clean).not.toContain('onerror')
+    expect(clean).not.toContain('onload')
+    expect(clean).not.toContain('<svg')
+    expect(clean).not.toContain('<script')
+    expect(clean).not.toContain('javascript:')
+    expect(clean).not.toContain('data:image/svg+xml')
+    expect(clean).not.toContain('expression(')
+    expect(clean).toContain('<b>Visible</b>')
+    expect(clean).toContain('color: gold')
+  })
+
+  it('scopes card <style> CSS safely and preserves prose paragraph breaks alongside rich HTML panels', () => {
+    const sample = [
+      '<style>',
+      '.env { background: #f7f6f1; url("https://evil.invalid"); }',
+      '.txt { color: #a2436b; font-style: italic; }',
+      '@import url("https://evil.invalid/a.css");',
+      '</style>',
+      '',
+      '第一段叙事正文，保留自然分段。',
+      '',
+      '第二段叙事正文，继续推进场景。',
+      '',
+      '<span class="txt">“这句话带粉色斜体。”</span> 她低头说完，又坐回去。',
+      '',
+      '<div id="chat-ui-ruka8x2z"><details><summary>状态栏</summary><div class="content-box"><div class="tk-r">进度：<span>⭐☆☆☆☆</span></div></div></details></div>',
+    ].join('\n')
+
+    const rich = sanitizeTavernRichContent(sample, '.dsh-tv-test')
+    expect(rich.scopedCss).toContain('.dsh-tv-test .env')
+    expect(rich.scopedCss).toContain('background: #f7f6f1')
+    expect(rich.scopedCss).not.toContain('evil.invalid')
+    expect(rich.scopedCss).not.toContain('@import')
+    expect(rich.segments).toHaveLength(2)
+    expect(rich.segments[0]).toEqual({
+      kind: 'markdown',
+      text: '第一段叙事正文，保留自然分段。\n\n第二段叙事正文，继续推进场景。',
+    })
+    expect(rich.segments[1]?.kind).toBe('html')
+    if (rich.segments[1]?.kind === 'html') {
+      expect(rich.segments[1].html).toContain('<p class="tavern-prose"><span class="txt">“这句话带粉色斜体。”</span>')
+      expect(rich.segments[1].html).toContain('id="chat-ui-ruka8x2z"')
+      expect(rich.segments[1].html).toContain('class="content-box"')
+    }
+    expect(sanitizeTavernHtml('<div>A & B；性&#8203;器&#8203;官</div>')).toBe('<div>A &amp; B；性&#8203;器&#8203;官</div>')
+    expect(sanitizeTavernCss('body { color: red; }', '.scope')).toContain('.scope { color: red; }')
+  })
+
+  it('escapes regex metacharacters in userName inside evaluateNarrativeDamper', () => {
+    expect(() => evaluateNarrativeDamper('[Alice+Bob] (test): *smiles*', '[Alice+Bob] (test).*?')).not.toThrow()
+    const res = evaluateNarrativeDamper('User[1]+(ok): Hello?', 'User[1]+(ok)')
+    expect(res.userDialogueSignal).toBe(true)
+    expect(res.shouldInject).toBe(true)
+  })
+
+  it('evaluates recursive World Info, Regex placements, Macros/EJS, and MVU rules across global + card WI', () => {
+    const wi = evaluateWorldInfo({
+      entries: [
+        {
+          id: 'e1',
+          comment: 'Tavern',
+          keys: ['lantern'],
+          secondaryKeys: [],
+          content: 'Mention of secret crypt under {{char}}.',
+          enabled: true,
+          constant: false,
+          selective: false,
+          selectiveLogic: 0,
+          order: 10,
+          depth: 4,
+          position: 'before_char',
+          role: 'system',
+          probability: 100,
+        },
+        {
+          id: 'e2',
+          comment: 'Crypt Recursion',
+          keys: ['crypt'],
+          secondaryKeys: ['seal'],
+          content: 'The seal opens only at midnight.',
+          enabled: true,
+          constant: false,
+          selective: true,
+          selectiveLogic: 2, // NOT_ANY
+          order: 20,
+          depth: 2,
+          position: 'at_depth',
+          role: 'system',
+          probability: 100,
+        },
+      ],
+      messages: ['She holds up a brass lantern.'],
+      charName: 'Lyra',
+      userName: 'Quinn',
+    })
+    expect(wi.activatedIds).toEqual(['e1', 'e2'])
+    expect(wi.atDepth[0]?.content).toBe('The seal opens only at midnight.')
+
+    const merged = [
+      {
+        id: 'init',
+        comment: '[initvar]',
+        keys: [],
+        secondaryKeys: [],
+        content: '{"gold": 5}',
+        enabled: false,
+        constant: false,
+        selective: false,
+        selectiveLogic: 0 as const,
+        order: 1,
+        depth: 0,
+        position: 'before_char' as const,
+        role: 'system' as const,
+        probability: 100,
+      },
+      {
+        id: 'rule',
+        comment: '[mvu_update]',
+        keys: [],
+        secondaryKeys: [],
+        content: 'Adjust gold after trade.',
+        enabled: false,
+        constant: false,
+        selective: false,
+        selectiveLogic: 0 as const,
+        order: 2,
+        depth: 0,
+        position: 'before_char' as const,
+        role: 'system' as const,
+        probability: 100,
+      },
+    ]
+    const init = extractInitVar(merged)!
+    expect(init).toEqual({ gold: 5 })
+    expect(extractMvuUpdateRules(merged)).toContain('Adjust gold')
+
+    const cmds = parseInlineMvuCommands('<UpdateVariable>_.add("gold", 15); _.set("__proto__.polluted", 1)</UpdateVariable>')
+    const next = applyMvuCommands(init, cmds)
+    expect(next.nextState['gold']).toBe(20)
+    expect(({} as Record<string, unknown>)['polluted']).toBeUndefined()
+
+    const ejs = expandDynamicMacros('Gold=<%- getvar("gold") %> <% if (gold >= 20) { %>Rich<% } %>', { vars: next.nextState })
+    expect(ejs).toBe('Gold=20 Rich')
+
+    const rx = applyTavernRegex({
+      text: 'Hello (OOC: secret)',
+      placement: TAVERN_REGEX_PLACEMENT.AI_OUTPUT,
+      rules: [
+        {
+          id: 'r1',
+          scriptName: 'Strip OOC',
+          findRegex: '/\\(OOC:[^)]*\\)/g',
+          replaceString: '',
+          trimStrings: [],
+          placement: [TAVERN_REGEX_PLACEMENT.AI_OUTPUT],
+          disabled: false,
+          markdownOnly: true,
+          promptOnly: false,
+          runOnEdit: true,
+        },
+      ],
+    })
+    expect(rx.trim()).toBe('Hello')
+  })
+
+  it('integrates with ReactLoopAgent: injects dynamic card+WI+preset prompts and commits MVU state before turn end', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-tavern-engine-'))
+    tempDirs.push(dir)
+    const adapter = new RecordingAdapter(['She slides the key across.<UpdateVariable>_.add("gold", -2)</UpdateVariable>'])
+
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(SessionProjectionRegistry)
+    await ctx.plugin(SystemPrompt, { includeHarnessIdentity: false, includeRuntimeContext: false, personaPrefix: '' })
+    await ctx.plugin(ToolRuntime)
+    await ctx.plugin(NativeToolExecutor)
+    await ctx.plugin(AgentRegistry)
+    await ctx.plugin(AgentLoop, { agents: [] })
+    await ctx.plugin(TavernAssetLibrary, { dataDir: dir })
+    await ctx.plugin(TavernDomainEngine)
+    ctx.llm.registerAdapter(['mock'], adapter)
+
+    try {
+      const card = await ctx.tavernAssets.store.importCardBuffer(Buffer.from(JSON.stringify({
+        name: 'Seraphina',
+        description: 'Keeper of the Belltower.',
+        first_mes: 'The bells chime once.',
+        character_book: {
+          entries: [
+            { uid: 'init', comment: '[initvar]', content: '{"gold": 10}', enabled: false },
+            { uid: 'lore', keys: ['key'], content: 'The brass key unlocks the belltower.', enabled: true, position: 0 },
+          ],
+        },
+      })))
+      await ctx.tavernAssets.store.upsertWorldBook({
+        id: 'global-mvu',
+        name: 'Global Rules',
+        enabled: true,
+        entries: [{
+          id: 'g-mvu',
+          comment: '[mvu_update]',
+          keys: [],
+          secondaryKeys: [],
+          content: 'Emit _.add("gold", delta) inside <UpdateVariable>.',
+          enabled: false,
+          constant: false,
+          selective: false,
+          selectiveLogic: 0,
+          order: 1,
+          depth: 4,
+          position: 'before_char',
+          role: 'system',
+          probability: 100,
+        }],
+      })
+
+      const { agent } = await ctx.agents.create({
+        sessionId: SessionId('tavern-mvu-session'),
+        agentOptions: { provider: 'mock', model: 'mock-rp' },
+      })
+      agent.session.append('tavern/card-bound', {
+        cardId: card.cardId,
+        cardName: card.name,
+        cardRevisionId: card.cardRevisionId,
+        greetings: [...card.greetings],
+        initialGreetingIndex: 0,
+      })
+      agent.session.append('tavern/greeting', {
+        cardId: card.cardId,
+        cardName: card.name,
+        greetingIndex: 0,
+        greetingTotal: 1,
+        message: {
+          id: 'msg_g' as never,
+          role: 'assistant',
+          content: [{ type: 'text', text: card.greetings[0]! }],
+          source: { kind: 'tavern-greeting', cardId: card.cardId, cardName: card.name, greetingIndex: 0, greetingTotal: 1 },
+        },
+      }, { surfaceOp: 'append' })
+
+      const errors: unknown[] = []
+      ctx.on('agent/error', ({ error }) => { errors.push(error) })
+
+      const idle = waitForIdle(ctx, agent)
+      agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Give me the brass key.' }], source: { kind: 'user' } }))
+      await idle
+
+      expect(errors).toEqual([])
+      expect(adapter.requests).toHaveLength(1)
+      const outboundSystem = adapter.requests[0]!.messages
+        .filter(m => m.role === 'system')
+        .map(m => m.content.map(c => c.type === 'text' ? c.text : '').join(''))
+        .join('\n')
+      expect(outboundSystem).toContain('Keeper of the Belltower.')
+      expect(outboundSystem).toContain('brass key unlocks')
+      expect(outboundSystem).toContain('Emit _.add("gold"')
+      expect(outboundSystem).not.toContain('DeepSeek Harness')
+
+      // Durable MVU snapshot committed automatically
+      const committed = agent.session.snapshotEvents().filter(e => e.type === 'tavern/state-committed')
+      expect(committed).toHaveLength(1)
+      expect((committed[0]!.data.variables as Record<string, unknown>)['gold']).toBe(8)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('enforces owner-only auth, 15MB body cap (413), and SSRF protection on /api/tavern HTTP routes', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-tavern-http-'))
+    tempDirs.push(dir)
+    const ctx = new Context()
+    let mockPrincipalKind: 'owner' | 'guest' = 'guest'
+    await ctx.plugin(WebServer, { host: '127.0.0.1', port: 0 })
+    type MockBrowserAuth = ConstructorParameters<typeof HostConnectionService>[2]
+    const fakeAuth: MockBrowserAuth = Object.assign({} as MockBrowserAuth, {
+      isAuthenticated: () => true,
+      authenticateApi: () => undefined,
+      authorizeConnect: () => undefined,
+      authorizeIndex: () => true,
+      authenticatedUrl: (u: string) => u,
+    } satisfies Partial<MockBrowserAuth>)
+    await ctx.plugin((inner) => {
+      const service = new HostConnectionService(inner, ['127.0.0.1'], fakeAuth)
+      const guestPeer = service.createPeer({ principal: { kind: 'owner' } })
+      Object.defineProperty(guestPeer, 'principal', { value: { kind: 'guest' }, enumerable: true })
+      service.admit = () => ({ peer: mockPrincipalKind === 'owner' ? service.browserPeer : guestPeer })
+    })
+
+    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(TavernAssetLibrary, { dataDir: dir })
+    await ctx.plugin(TavernDomainEngine)
+
+    const port = ctx.webServer.port!
+    const callHttp = (method: string, path: string, headers: Record<string, string> = {}, body?: string) =>
+      new Promise<{ status: number; json: Record<string, unknown> }>((resolve, reject) => {
+        const req = httpRequest({ hostname: '127.0.0.1', port, path, method, headers: { host: `127.0.0.1:${port}`, ...headers } }, (res) => {
+          const chunks: Buffer[] = []
+          res.on('data', (c: Buffer) => chunks.push(c))
+          res.on('end', () => {
+            try { resolve({ status: res.statusCode ?? 0, json: JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as Record<string, unknown> }) }
+            catch { resolve({ status: res.statusCode ?? 0, json: {} }) }
+          })
+        })
+        req.on('error', reject)
+        if (body !== undefined) req.write(body)
+        req.end()
+      })
+
+    try {
+      // Non-owner peer rejected with 403
+      const guestRes = await callHttp('GET', '/api/tavern/health')
+      expect(guestRes.status).toBe(403)
+
+      // Owner accepted
+      mockPrincipalKind = 'owner'
+      const ownerRes = await callHttp('GET', '/api/tavern/health')
+      expect(ownerRes.status).toBe(200)
+      expect(ownerRes.json['mode']).toBe('pure-tavern-native')
+
+      // SSRF rejected
+      const ssrfRes = await callHttp(
+        'POST',
+        '/api/tavern/ai/assist',
+        { 'content-type': 'application/json' },
+        JSON.stringify({ input: 'hello', llmConfig: { baseUrl: 'http://169.254.169.254/latest' } }),
+      )
+      expect(ssrfRes.status).toBe(400)
+      expect(ssrfRes.json['code']).toBe('SSRF_DISALLOWED')
+
+      // Over-limit Content-Length rejected cleanly with 413
+      const tooLarge = await callHttp(
+        'POST',
+        '/api/tavern/presets',
+        { 'content-type': 'application/json', 'content-length': String(MAX_TAVERN_BODY_BYTES + 1024) },
+        '{"name":"big"}',
+      )
+      expect(tooLarge.status).toBe(413)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+})

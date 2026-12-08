@@ -1,0 +1,247 @@
+/**
+ * Pure Tavern DSH Domain Engine Cordis service (`ctx.tavern`):
+ * - Hooks `'agent/assemble-request'` waterfall for dynamic SillyTavern prompt compilation.
+ * - Hooks `'agent/request'` waterfall for preset sampling parameters (without overriding model/provider).
+ * - Hooks `'agent/turn-stopping'` to evaluate & commit inline `<UpdateVariable>`/`<mvu>` state snapshots.
+ * - Mounts owner-authenticated, SSRF-safe `/api/tavern/*` routes on `ctx.webServer`.
+ *
+ * @module @deepseek-ai/dsh-tavern-domain-engine
+ */
+
+import { Context, Service } from '@deepseek-ai/cordis'
+import type {} from '@deepseek-ai/dsh-agent'
+import type {} from '@deepseek-ai/dsh-agent-preset-registry'
+import type {} from '@deepseek-ai/dsh-api-session-controller'
+import type {} from '@deepseek-ai/dsh-api-workspace-controller'
+import { createTavernGreetingMessage } from '@deepseek-ai/dsh-llm'
+import type { Session } from '@deepseek-ai/dsh-session'
+import type {} from '@deepseek-ai/dsh-tavern-asset-library'
+import type {} from '@deepseek-ai/dsh-workspace'
+import { registerTavernHttpRoutes } from './http-routes.ts'
+import { parseInlineMvuCommands } from './mvu-engine.ts'
+import { extractPresetSamplingOverrides } from './preset-engine.ts'
+import {
+  assembleTavernMessages,
+  computeNextMvuCommit,
+  findActiveCardBinding,
+  findLatestAssistantFloor,
+  resolveScenarioForSession,
+  resolveSessionSettings,
+  resolveSessionTavernAssets,
+} from './prompt-assembler.ts'
+import { TavernBackgroundRunner } from './background-runner.ts'
+import type { TavernJsonValue, TavernWorldTimedState } from './types.ts'
+
+export * from './types.ts'
+export * from './sanitizer.ts'
+export * from './regex-engine.ts'
+export * from './world-info.ts'
+export * from './macro-slash.ts'
+export * from './mvu-engine.ts'
+export * from './preset-engine.ts'
+export * from './prompt-assembler.ts'
+export { MAX_TAVERN_BODY_BYTES, registerTavernHttpRoutes } from './http-routes.ts'
+
+/** 剧本制作模式 Agent Preset 标识：不走 RP 剧本/绑卡覆盖与 MVU 结算，而是保留创作提示词与资产工具。 */
+export const SCENARIO_CREATOR_PRESET_ID = 'scenario-creator'
+
+function resolveSessionAgentPreset(ctx: Context, session: Session): string | undefined {
+  const presets = ctx.get('agentPresets')
+  const recorded = presets?.presetForSession(session)
+  if (typeof recorded === 'string') return recorded
+  // oxlint-disable-next-line typescript/no-deprecated -- 在未挂载 preset-registry 的隔离单测与预载窗口兜底读取会话选择事件
+  const events = session.snapshotEvents()
+  for (let i = events.length - 1; i >= 0; i--) {
+    const ev = events[i]
+    if (ev?.type === 'agent-preset/selected') {
+      const candidate = (ev.data as { readonly agentPreset?: unknown }).agentPreset
+      if (typeof candidate === 'string') return candidate
+    }
+  }
+  return undefined
+}
+
+declare module '@deepseek-ai/cordis' {
+  interface Context {
+    /** Pure Tavern domain orchestration service. */
+    tavern: TavernDomainService
+  }
+}
+
+/** Required Cordis services before starting the Tavern Domain Engine. */
+export const inject = ['tavernAssets']
+
+/**
+ * Cordis service integrating SillyTavern prompt orchestration, MVU settlement,
+ * and asset routes natively into DSH's event-sourced session & agent lifecycle.
+ */
+export class TavernDomainService extends Service {
+  static inject = ['tavernAssets']
+  private readonly timedStates = new Map<string, TavernWorldTimedState>()
+  readonly backgroundRunner: TavernBackgroundRunner
+
+  constructor(ctx: Context) {
+    super(ctx, 'tavern')
+    this.backgroundRunner = new TavernBackgroundRunner(ctx, ctx.tavernAssets.store)
+
+    const lookupScenario = (session: Parameters<typeof resolveScenarioForSession>[1]) =>
+      resolveScenarioForSession(ctx.get('workspaceRegistry')?.list(), session, ctx.tavernAssets.store)
+
+    // 1. Dynamic prompt assembly on every ReactLoopAgent step without polluting durable history.
+    ctx.on('agent/assemble-request', async (payload, next) => {
+      const base = await next()
+      if (resolveSessionAgentPreset(ctx, payload.session) === SCENARIO_CREATOR_PRESET_ID) {
+        return base
+      }
+      await this.backgroundRunner.waitForSettlement(payload.session.id)
+      const scenario = await lookupScenario(payload.session)
+      return assembleTavernMessages({
+        session: payload.session,
+        baseMessages: base,
+        ...(payload.settlement !== undefined ? { settlement: payload.settlement } : {}),
+        assetStore: ctx.tavernAssets.store,
+        timedStates: this.timedStates,
+        scenario,
+        prescreenWorldInfo: (entries, recentTexts) =>
+          this.backgroundRunner.prescreenWorldInfo(payload.session, entries, recentTexts),
+      })
+    })
+
+    // 2. Preset sampling parameters layered cleanly without altering selected route/provider/model.
+    ctx.on('agent/request', async (payload, next) => {
+      const config = await next()
+      if (resolveSessionAgentPreset(ctx, payload.agent.session) === SCENARIO_CREATOR_PRESET_ID) {
+        return config
+      }
+      // oxlint-disable-next-line typescript/no-deprecated -- 查询当前绑定预设采样超参
+      const events = payload.agent.session.snapshotEvents()
+      const bound = findActiveCardBinding(events)
+      const scenario = await lookupScenario(payload.agent.session)
+      if (bound === undefined && scenario === null) return config
+      const preset = await ctx.tavernAssets.store.getPreset(bound?.data.presetId ?? scenario?.defaultPresetId)
+      const overrides = extractPresetSamplingOverrides(preset.sampling)
+      return {
+        ...config,
+        ...(overrides.temperature !== undefined ? { temperature: overrides.temperature } : {}),
+        ...(overrides.maxTokens !== undefined ? { maxTokens: overrides.maxTokens } : {}),
+        ...(overrides.stop !== undefined ? { stop: [...overrides.stop] } : {}),
+      }
+    })
+
+    // 3. Inline MVU protocol evaluation, deterministic state commitment, script advance & background runner.
+    ctx.on('agent/turn-stopping', async ({ agent, turn }) => {
+      if (resolveSessionAgentPreset(ctx, agent.session) === SCENARIO_CREATOR_PRESET_ID) return
+      // oxlint-disable-next-line typescript/no-deprecated -- 回合结束前结算 MVU 内联变量命令并触发后台任务
+      const events = agent.session.snapshotEvents()
+      const floor = findLatestAssistantFloor(events)
+      if (floor === null || !floor.text) return
+
+      const scenario = await lookupScenario(agent.session)
+      const bound = findActiveCardBinding(events)
+      if (bound === undefined && scenario === null) return
+
+      const commands = parseInlineMvuCommands(floor.text)
+      if (commands.length > 0) {
+        const assets = await resolveSessionTavernAssets(events, ctx.tavernAssets.store, scenario)
+        const commit = computeNextMvuCommit(events, assets.mergedWorldEntries, floor.targetSeq, floor.swipeIndex, commands)
+        if (commit !== null) {
+          agent.session.append('tavern/state-committed', {
+            targetSeq: floor.targetSeq,
+            turn,
+            swipeIndex: floor.swipeIndex,
+            variables: commit.nextVariables,
+            summary: commit.summary,
+            changes: commit.changes.map(c => ({
+              kind: c.kind,
+              path: c.path,
+              ...(c.before !== undefined ? { before: c.before as TavernJsonValue } : {}),
+              ...(c.after !== undefined ? { after: c.after as TavernJsonValue } : {}),
+            })),
+          })
+        }
+      }
+
+      // 若本局绑定了长篇剧本且为正向新楼层完成，自动将剧本游标推进一步。
+      if (floor.swipeIndex === 0) {
+        const activeScript = scenario?.scriptId
+          ? await ctx.tavernAssets.store.getScript(scenario.scriptId)
+          : bound?.data.cardId
+            ? await ctx.tavernAssets.store.getScriptForCard(bound.data.cardId)
+            : null
+        if (activeScript !== null && activeScript.cursorIndex + 1 < activeScript.chunkCount) {
+          await ctx.tavernAssets.store.updateScript(activeScript.id, { cursorIndex: activeScript.cursorIndex + 1 })
+        }
+      }
+
+      const settings = resolveSessionSettings(events)
+      void this.backgroundRunner.runSettlement(agent.session, floor.targetSeq, floor.swipeIndex).catch(() => {})
+      if (settings.autoCandidates) {
+        void this.backgroundRunner.generateCandidates(agent.session).catch(() => {})
+      }
+    })
+
+    // 4. 当在剧本（Workspace）下创建新会话时，自动注入剧本绑定的默认角色卡、开场白与玩家画像快照；剧本创作模式跳过 RP 绑卡。
+    ctx.on('api-session/workspace-attached', async ({ session, workspace }) => {
+      if (resolveSessionAgentPreset(ctx, session) === SCENARIO_CREATOR_PRESET_ID) return
+      const scenario = await ctx.tavernAssets.store.getScenario(workspace.id)
+      if (scenario === null) return
+
+      // oxlint-disable-next-line typescript/no-deprecated -- 检查新会话是否尚未绑定角色卡
+      const events = session.snapshotEvents()
+      if (!events.some(e => e.type === 'tavern/card-bound') && scenario.defaultCardId !== undefined) {
+        const card = await ctx.tavernAssets.store.getCard(scenario.defaultCardId)
+        if (card !== null) {
+          const preset = await ctx.tavernAssets.store.getPreset(scenario.defaultPresetId)
+          session.append('tavern/card-bound', {
+            cardId: card.cardId,
+            cardName: card.name,
+            cardRevisionId: card.cardRevisionId,
+            greetings: [...card.greetings],
+            initialGreetingIndex: 0,
+            presetId: preset.id,
+            ...(scenario.worldInfoIds.length > 0 ? { worldInfoIds: [...scenario.worldInfoIds] } : {}),
+            ...(scenario.regexIds.length > 0 ? { regexIds: [...scenario.regexIds] } : {}),
+          })
+          const firstGreeting = card.greetings[0]
+          if (!events.some(e => e.type === 'tavern/greeting') && firstGreeting !== undefined && firstGreeting.trim() !== '') {
+            session.append('tavern/greeting', {
+              cardId: card.cardId,
+              cardName: card.name,
+              greetingIndex: 0,
+              greetingTotal: card.greetings.length,
+              message: createTavernGreetingMessage({
+                cardId: card.cardId,
+                cardName: card.name,
+                greetingIndex: 0,
+                greetingTotal: card.greetings.length,
+                content: [{ type: 'text', text: firstGreeting }],
+              }),
+            }, { surfaceOp: 'append' })
+          }
+        }
+      }
+
+      if ((await ctx.tavernAssets.store.getSessionUserProfile(session.id)) === null) {
+        await ctx.tavernAssets.store.freezeUserProfileForSession(session.id)
+      }
+    })
+
+    // 5. Mount authenticated HTTP endpoints when running under webServer + connection.
+    ctx.inject(['webServer', 'connection', 'tavernAssets', 'sessions', 'llm'], (webCtx) => {
+      webCtx.effect(() => registerTavernHttpRoutes(webCtx, webCtx.tavernAssets.store, this.backgroundRunner), 'tavern: http routes')
+    })
+  }
+}
+
+/** Default plugin name for Loader resolution. */
+export const name = 'tavern-domain-engine'
+
+/**
+ * Mount the Pure Tavern Domain Engine onto `ctx`.
+ * @param ctx - Host Cordis context.
+ */
+export function apply(ctx: Context): void {
+  ctx.plugin(TavernDomainService)
+}
+
+export default TavernDomainService

@@ -16,8 +16,10 @@
 
 - id: system-prompt
   config:
-    personaPrefix: >-
-      You are a coding agent powered by the {{model}} model.
+    includeHarnessIdentity: false
+    includeRuntimeContext: false
+    personaPrefix: ''
+    personaSuffix: ''
 
 # Full-text session search is opt-in (the base row's `openAt: never`). This
 # restatement keeps the Web values on one ephemeral in-memory index; a
@@ -103,11 +105,9 @@
     - id: session-turn-outline
       name: '@deepseek-ai/dsh-session-turn-outline'
 
-    # Resolve bind host, SSH launch, and display once at boot, then mount the
-    # matching dual-face directory picker. Mount -native or -browse directly in
-    # an overlay to pin the interaction.
+    # 纯酒馆模式下禁用系统目录弹窗注入器，仅挂载目录服务以满足依赖声明。
     - id: directory-picker
-      name: '@deepseek-ai/dsh-host-directory-picker-auto'
+      name: '@deepseek-ai/dsh-host-directory-picker-browse'
 
     # Read-only projection of current Loader entries for trusted client RPCs.
     - id: plugin-inventory
@@ -157,6 +157,8 @@
     # Workspace commands and reconnect-safe projection over Typert Remote.
     - id: workspace-controller
       name: '@deepseek-ai/dsh-api-workspace-controller'
+      config:
+        scenariosDirectory: !!js dshHomePath('scenarios')
 
     - id: cordis-host-runner
       name: '@deepseek-ai/dsh-cordis-host-runner'
@@ -214,6 +216,7 @@
     # also drops the two value lines.
     - id: harness-dev-context
       name: '@deepseek-ai/dsh-harness-dev-context'
+      disabled: true
 
     # The client-plugin reload chain, always mounted: it is idle until a
     # rebuild watcher (pnpm run dev:web) actually rewrites client bundles. It
@@ -361,6 +364,10 @@
     # Official occupants for the sidebar brand slots and the home whale frame layer.
     - id: ui-brand-official
       name: '@deepseek-ai/dsh-client-ui-brand-official'
+      disabled: true
+
+    - id: tavern-client-ui
+      name: '@deepseek-ai/dsh-tavern-client-ui'
 
     - id: ui-attachment
       name: '@deepseek-ai/dsh-client-ui-attachment'
@@ -383,6 +390,7 @@
     # hole renders empty.
     - id: ui-deliverables
       name: '@deepseek-ai/dsh-client-ui-deliverables'
+      disabled: true
 
     # Records each top-level turn's changed files from git working-tree
     # snapshots; the changed-files card above renders its events.
@@ -433,9 +441,10 @@
     - id: ui-schedule
       name: '@deepseek-ai/dsh-client-ui-schedule'
 
-    # Goal surface: GoalBar in the input dock over the goal session projection.
+    # Goal surface: disabled in Pure Tavern runtime.
     - id: ui-goal
       name: '@deepseek-ai/dsh-client-ui-goal'
+      disabled: true
 
     # The feedback surface: Like/Dislike in the assistant-message action
     # strip, the feedback dialog behind Dislike and /feedback with its
@@ -484,9 +493,10 @@
     - id: ui-settings-web-search
       name: '@deepseek-ai/dsh-client-ui-settings-web-search'
 
-    # Plan control: the composer plan seat over the plan projection + /plan channel.
+    # Plan control: disabled in Pure Tavern runtime.
     - id: ui-plan
       name: '@deepseek-ai/dsh-client-ui-plan'
+      disabled: true
 
     - id: ui-user-questions
       name: '@deepseek-ai/dsh-client-ui-user-questions'

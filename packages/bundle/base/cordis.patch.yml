@@ -523,12 +523,22 @@
       name: '@deepseek-ai/dsh-tool-executor-ptc'
       disabled: true
 
-    # The deployment persona is a deployment choice; plan-mode and tool plugins own
-    # their own prompt sections.
+    # Pure Tavern: keep harness/coding defaults disabled cleanly at base layer.
     - id: system-prompt
       name: '@deepseek-ai/dsh-system-prompt'
       config:
+        includeHarnessIdentity: false
+        includeRuntimeContext: false
         personaPrefix: ''
+        personaSuffix: ''
+
+    - id: tavern-asset-library
+      name: '@deepseek-ai/dsh-tavern-asset-library'
+      config:
+        dataDir: !!js dshHomePath('tavern-assets')
+
+    - id: tavern-domain-engine
+      name: '@deepseek-ai/dsh-tavern-domain-engine'
 
     # Agents created at startup. The base stays empty; raw overlays may create
     # agents, while Web creates sessions on client request.

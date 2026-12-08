@@ -51,7 +51,7 @@ export type DeepSeekSessionLogWireEvent = {
     readonly ignorable?: true
   } & (K extends SurfaceEventType ? {
     readonly surfaceOp: DeepSeekSessionLogWireSurfaceOp
-  } & (K extends 'assistant/message' ? {
+  } & (K extends 'assistant/message' | 'tavern/greeting' ? {
     readonly sourceEventSeqs?: never
   } : {
     readonly sourceEventSeqs?: readonly number[]

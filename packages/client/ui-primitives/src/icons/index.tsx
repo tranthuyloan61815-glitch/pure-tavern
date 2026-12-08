@@ -638,3 +638,21 @@ export const IconSaveOutlineRegular = productIcon('save-outline', 'regular')
 
 /** Medium floppy-disk save action. */
 export const IconSaveOutlineMedium = productIcon('save-outline', 'medium')
+
+/** 常规闭合书本图标（剧本默认/未选中态）。 */
+export const IconBookOutlineRegular = productIcon('book-outline', 'regular')
+
+/** 中粗闭合书本图标。 */
+export const IconBookOutlineMedium = productIcon('book-outline', 'medium')
+
+/** 常规展开书本图标（剧本展开/选中态）。 */
+export const IconBookOpenOutlineRegular = productIcon('book-open-outline', 'regular')
+
+/** 中粗展开书本图标。 */
+export const IconBookOpenOutlineMedium = productIcon('book-open-outline', 'medium')
+
+/** 常规新建剧本图标。 */
+export const IconBookAddOutlineRegular = productIcon('book-add-outline', 'regular')
+
+/** 中粗新建剧本图标。 */
+export const IconBookAddOutlineMedium = productIcon('book-add-outline', 'medium')

@@ -1,0 +1,281 @@
+import { useEffect, useRef, useState, type ChangeEvent, type ReactNode } from 'react'
+import { Button, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
+import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
+import type { PropsHooks, PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
+import type { HostObservable } from '@deepseek-ai/dsh-client-ui-slots'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import {
+  stripTavernPreviewMarkup,
+  type TavernCardRecord,
+  type TavernCardSummary,
+} from '@deepseek-ai/dsh-tavern-asset-library/types'
+import { tavernApi, tavernCardAvatarUrl } from './api.ts'
+import type { TAVERN_UI_NS } from './locales.ts'
+import css from './tavern-ui.module.css'
+
+export interface TavernQuickStartTarget {
+  readonly sessionId: SessionId
+}
+
+export interface TavernQuickStartModalProps {
+  readonly open: boolean
+  readonly sessionId: SessionId
+  readonly sessions: { readonly tavern?: ISessions['tavern'] | undefined }
+  readonly cards: readonly TavernCardSummary[]
+  readonly t: PropsLocale<typeof TAVERN_UI_NS>['t']
+  readonly onClose: () => void
+  readonly onCardsChanged?: (() => Promise<void> | void) | undefined
+}
+
+/** 开局选卡、切换多开场白与设置玩家称呼的一体化弹窗。 */
+export function TavernQuickStartModal({
+  open,
+  sessionId,
+  sessions,
+  cards,
+  t,
+  onClose,
+  onCardsChanged,
+}: TavernQuickStartModalProps): ReactNode {
+  const fileRef = useRef<HTMLInputElement | null>(null)
+  const [selectedCardId, setSelectedCardId] = useState<string>('')
+  const [fullCard, setFullCard] = useState<TavernCardRecord | null>(null)
+  const [greetingIndex, setGreetingIndex] = useState(0)
+  const [userName, setUserName] = useState('Traveler')
+  const [busy, setBusy] = useState(false)
+  const [errorText, setErrorText] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!open) return
+    setErrorText(null)
+    if (!selectedCardId && cards.length > 0 && cards[0] !== undefined) {
+      setSelectedCardId(cards[0].cardId)
+    }
+  }, [open, cards, selectedCardId])
+
+  useEffect(() => {
+    if (!open || !selectedCardId) {
+      setFullCard(null)
+      return
+    }
+    let cancelled = false
+    void tavernApi.getCard(selectedCardId)
+      .then((card) => {
+        if (cancelled) return
+        setFullCard(card)
+        setGreetingIndex(0)
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) setErrorText(error instanceof Error ? error.message : String(error))
+      })
+    return () => { cancelled = true }
+  }, [open, selectedCardId])
+
+  const handleImportCard = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (file === undefined) return
+    setBusy(true)
+    setErrorText(null)
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer())
+      const imported = await tavernApi.importCardBinary(bytes, file.name)
+      await onCardsChanged?.()
+      setSelectedCardId(imported.cardId)
+      setFullCard(imported)
+      setGreetingIndex(0)
+    } catch (error: unknown) {
+      setErrorText(error instanceof Error ? error.message : String(error))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleStart = async () => {
+    const api = sessions.tavern
+    if (api === undefined || fullCard === null) return
+    setBusy(true)
+    setErrorText(null)
+    try {
+      const res = await api.bindCard({
+        sessionId,
+        cardId: fullCard.cardId,
+        cardName: fullCard.name,
+        cardRevisionId: fullCard.cardRevisionId,
+        greetings: fullCard.greetings,
+        initialGreetingIndex: greetingIndex,
+        ...(userName.trim() ? { userName: userName.trim() } : {}),
+        rebindGreeting: true,
+      })
+      if (!res.ok) throw new Error(res.error.message)
+      onClose()
+    } catch (error: unknown) {
+      setErrorText(error instanceof Error ? error.message : String(error))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const greetings = fullCard?.greetings ?? []
+  const clampedGreetingIdx = greetings.length === 0 ? 0 : Math.min(greetingIndex, greetings.length - 1)
+  const rawPreviewGreeting = greetings[clampedGreetingIdx] ?? ''
+  const previewGreeting = stripTavernPreviewMarkup(rawPreviewGreeting)
+
+  const modalFooter = (
+    <div className={css.row} style={{ justifyContent: 'flex-end', width: '100%' }}>
+      <Button type="button" onClick={onClose} disabled={busy}>{t('scenario.cancel')}</Button>
+      <Button
+        type="button"
+        variant="primary"
+        disabled={busy || fullCard === null || sessions.tavern === undefined}
+        onClick={() => { void handleStart() }}
+      >
+        {t('quickstart.startPlay')}
+      </Button>
+    </div>
+  )
+
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      title={t('quickstart.title')}
+      closeLabel={t('scenario.cancel')}
+      {...(css.quickStartModal !== undefined ? { className: css.quickStartModal } : {})}
+      {...(css.quickStartModalContent !== undefined ? { contentClassName: css.quickStartModalContent } : {})}
+      footer={modalFooter}
+    >
+      <div className={css.quickStartLayout}>
+        <div className={css.quickStartHeader}>
+          <input
+            ref={fileRef}
+            type="file"
+            accept=".png,.json,.charx,application/json,image/png"
+            className={css.hiddenInput}
+            onChange={(e) => { void handleImportCard(e) }}
+          />
+          <Button type="button" onClick={() => { fileRef.current?.click() }} disabled={busy}>
+            {t('quickstart.importCard')}
+          </Button>
+          <label className={css.quickStartNameLabel}>
+            <span>{t('quickstart.playerName')}</span>
+            <input
+              type="text"
+              className={css.input}
+              value={userName}
+              onChange={(e) => { setUserName(e.target.value) }}
+              placeholder={t('quickstart.playerNamePlaceholder')}
+              disabled={busy}
+            />
+          </label>
+        </div>
+
+        {cards.length === 0
+          ? <div className={css.statusLine}>{t('quickstart.emptyCards')}</div>
+          : (
+            <div className={css.quickStartBody}>
+              <div className={css.quickStartList}>
+                {cards.map(card => (
+                  <button
+                    key={card.cardId}
+                    type="button"
+                    className={css.quickStartCardItem}
+                    data-active={selectedCardId === card.cardId}
+                    onClick={() => { setSelectedCardId(card.cardId) }}
+                  >
+                    {card.hasAvatar && (
+                      <img src={tavernCardAvatarUrl(card.cardId)} alt={card.name} className={css.avatar} />
+                    )}
+                    <div className={css.cardInfo}>
+                      <div className={css.cardName}>{card.name}</div>
+                      <div className={css.cardPreview}>
+                        {card.creator || t('cards.greetingsCount', { count: card.greetingCount })}
+                      </div>
+                    </div>
+                  </button>
+                ))}
+              </div>
+
+              <div className={css.quickStartPreview}>
+                {fullCard !== null && (
+                  <>
+                    <div className={css.fieldHeaderRow}>
+                      <strong>{fullCard.name}</strong>
+                      {greetings.length > 0 && (
+                        <div className={css.row}>
+                          <button
+                            type="button"
+                            className={css.btn}
+                            disabled={clampedGreetingIdx <= 0}
+                            onClick={() => { setGreetingIndex(i => Math.max(0, i - 1)) }}
+                          >
+                            ‹
+                          </button>
+                          <span className={css.fieldLabel}>
+                            {t('quickstart.greetingLabel', {
+                              index: clampedGreetingIdx + 1,
+                              total: greetings.length,
+                            })}
+                          </span>
+                          <button
+                            type="button"
+                            className={css.btn}
+                            disabled={clampedGreetingIdx + 1 >= greetings.length}
+                            onClick={() => { setGreetingIndex(i => Math.min(greetings.length - 1, i + 1)) }}
+                          >
+                            ›
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                    <div className={css.quickStartGreetingBox}>
+                      {previewGreeting || t('quickstart.noGreeting')}
+                    </div>
+                  </>
+                )}
+              </div>
+            </div>
+          )}
+
+        {errorText !== null && <div className={css.errorLine}>{errorText}</div>}
+      </div>
+    </Modal>
+  )
+}
+
+export interface TavernQuickStartOverlayInjected {
+  readonly hooks: {
+    readonly target: HostObservable<TavernQuickStartTarget | null>
+    readonly cards: HostObservable<readonly TavernCardSummary[]>
+  }
+  readonly sessions: { readonly tavern?: ISessions['tavern'] | undefined }
+  readonly onClose: () => void
+  readonly onCardsChanged: () => Promise<void>
+}
+
+/** 挂载在 `shell.overlay` 的开局选卡弹窗容器。 */
+export function TavernQuickStartOverlay({
+  useTarget,
+  useCards,
+  sessions,
+  onClose,
+  onCardsChanged,
+  t,
+}: PropsHooks<TavernQuickStartOverlayInjected['hooks']>
+  & Omit<TavernQuickStartOverlayInjected, 'hooks'>
+  & PropsLocale<typeof TAVERN_UI_NS>): ReactNode {
+  const target = useTarget(value => value)
+  const cards = useCards(value => value)
+  if (target === null) return null
+  return (
+    <TavernQuickStartModal
+      open
+      sessionId={target.sessionId}
+      sessions={sessions}
+      cards={cards}
+      t={t}
+      onClose={onClose}
+      onCardsChanged={onCardsChanged}
+    />
+  )
+}

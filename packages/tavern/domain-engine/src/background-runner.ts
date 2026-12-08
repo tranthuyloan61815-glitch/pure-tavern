@@ -1,0 +1,418 @@
+/**
+ * 轻量级纯酒馆后台任务 Runner：
+ * - 行动候选项生成（自由游玩 4 行动 + 1 场景变化；剧本模式 1 主线推荐 + 2 延伸），支持带意见重抽。
+ * - 后台 MVU 变量结算 + 人物姿势（Posture）总结，独立于正文提交，失败可单独重试。
+ *
+ * @module @deepseek-ai/dsh-tavern-domain-engine/background-runner
+ */
+
+import type { Context } from '@deepseek-ai/cordis'
+import { createSystemMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
+import { foldSurface, SessionSeq, tavernMessageProjections, type Session } from '@deepseek-ai/dsh-session'
+import type { TavernAssetStore, TavernWorldInfoEntry } from '@deepseek-ai/dsh-tavern-asset-library'
+import { applyMvuCommands, extractMvuUpdateRules, parseInlineMvuCommands } from './mvu-engine.ts'
+import {
+  computeNextMvuCommit,
+  findActiveCardBinding,
+  findLatestAssistantFloor,
+  resolveFoldedFloorMessage,
+  resolveScenarioForSession,
+  resolveSessionGuides,
+  resolveSessionSettings,
+  resolveSessionTavernAssets,
+  resolveSessionUserName,
+} from './prompt-assembler.ts'
+import type {
+  TavernCandidateItem,
+  TavernJsonValue,
+  TavernPostureCharacter,
+} from './types.ts'
+
+function extractMessageText(blocks: readonly { readonly type: string; readonly text?: string }[]): string {
+  return blocks.map(b => b.type === 'text' && typeof b.text === 'string' ? b.text : '').join('')
+}
+
+function parseJsonObjectLoose(raw: string): Record<string, unknown> | null {
+  const trimmed = raw.trim()
+  const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(trimmed)
+  const candidate = fenced?.[1]?.trim() ?? trimmed
+  const firstBrace = candidate.indexOf('{')
+  const lastBrace = candidate.lastIndexOf('}')
+  if (firstBrace < 0 || lastBrace <= firstBrace) return null
+  try {
+    const parsed: unknown = JSON.parse(candidate.slice(firstBrace, lastBrace + 1))
+    return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null
+  } catch {
+    return null
+  }
+}
+
+async function runBackgroundLlm(
+  ctx: Context,
+  session: Session,
+  systemPrompt: string,
+  userPrompt: string,
+): Promise<string> {
+  // oxlint-disable-next-line typescript/no-deprecated -- 读取后台模型配置
+  const settings = resolveSessionSettings(session.snapshotEvents())
+  const selection = settings.backgroundModel
+    ?? ctx.get('agents')?.get(session.id)?.model.current()
+    ?? ctx.get('agentDefaultModel')?.currentSelection()
+  if (selection === undefined || !selection.provider || !selection.model) {
+    throw new Error('NO_DEFAULT_MODEL: 请先在模型设置中选择默认模型或配置后台模型。')
+  }
+  const llm = ctx.get('llm')
+  if (llm === undefined) {
+    throw new Error('NO_LLM_SERVICE: 后台模型服务尚未就绪。')
+  }
+  let text = ''
+  for await (const chunk of llm.stream({
+    provider: selection.provider,
+    model: selection.model,
+    messages: [
+      createSystemMessage(systemPrompt),
+      createUserMessage({ content: [{ type: 'text', text: userPrompt }], source: { kind: 'user' } }),
+    ],
+    maxTokens: 1200,
+    temperature: 0.4,
+  })) {
+    if (chunk.type === 'text-delta') text += chunk.text
+  }
+  return text.trim()
+}
+
+function buildRecentTranscriptSnippet(session: Session, maxMessages = 6): string {
+  // oxlint-disable-next-line typescript/no-deprecated -- 提取最近几轮正文供后台任务参考
+  const events = session.snapshotEvents()
+  const folded = foldSurface(events, [...tavernMessageProjections])
+  const recentSeqs = folded.nodes.slice(-maxMessages)
+  const lines: string[] = []
+  for (const seq of recentSeqs) {
+    const msg = resolveFoldedFloorMessage(events, folded, seq)
+    if (msg === undefined || (msg.role !== 'user' && msg.role !== 'assistant')) continue
+    const txt = extractMessageText(msg.content).trim()
+    if (!txt) continue
+    lines.push(`[${msg.role === 'user' ? 'Player' : 'Story'}]: ${txt.slice(0, 1200)}`)
+  }
+  return lines.join('\n\n')
+}
+
+function isFloorTargetStillCurrent(
+  session: Session,
+  targetSeq: SessionSeq,
+  swipeIndex?: number,
+): boolean {
+  // oxlint-disable-next-line typescript/no-deprecated -- 落盘前复核目标楼层是否已被回溯或切换版本
+  const latestEvents = session.snapshotEvents()
+  const latestFloor = findLatestAssistantFloor(latestEvents)
+  if (targetSeq === 0) return latestFloor === null
+  if (latestFloor === null || latestFloor.targetSeq !== targetSeq) return false
+  if (swipeIndex !== undefined && latestFloor.swipeIndex !== swipeIndex) return false
+  return true
+}
+
+export class TavernBackgroundRunner {
+  private readonly chains = new Map<string, Promise<void>>()
+  private readonly settlementPromises = new Map<string, Promise<void>>()
+
+  constructor(
+    private readonly ctx: Context,
+    private readonly assetStore: TavernAssetStore,
+  ) {}
+
+  /** 等待当前会话正在运行的后台场记/MVU结算完成（受超时保护，失败不阻塞前台）。 */
+  async waitForSettlement(sessionId: string, timeoutMs = 8000): Promise<void> {
+    const pending = this.settlementPromises.get(sessionId)
+    if (pending === undefined) return
+    await Promise.race([
+      pending.catch(() => {}),
+      new Promise<void>((resolve) => {
+        setTimeout(resolve, timeoutMs)
+      }),
+    ])
+  }
+
+  /**
+   * 超大世界书轻量后台预筛：当候选非系统常驻条目过多时，由后台模型精选最相关条目 ID（4s 超时无缝降级）。
+   */
+  async prescreenWorldInfo(
+    session: Session,
+    entries: readonly TavernWorldInfoEntry[],
+    recentTexts: readonly string[],
+  ): Promise<readonly string[] | null> {
+    const nonConstant = entries.filter(e => e.enabled && !e.constant && e.content.trim() !== '')
+    if (nonConstant.length <= 12) return null
+    try {
+      const catalog = nonConstant.slice(0, 40).map(e => ({
+        id: e.id,
+        keys: e.keys.slice(0, 6),
+        snippet: e.content.slice(0, 90),
+      }))
+      const sys = '你是世界书预筛助手。根据最近对话筛选最相关的最多 12 条世界书 ID，只输出 JSON：{"ids":["id1","id2"]}'
+      const usr = `最近剧情:\n${recentTexts.slice(-4).join('\n').slice(0, 1200)}\n\n候选:\n${JSON.stringify(catalog)}`
+      const raw = await Promise.race([
+        runBackgroundLlm(this.ctx, session, sys, usr),
+        new Promise<string>((_, reject) => {
+          setTimeout(() => { reject(new Error('WI_PRESCREEN_TIMEOUT')) }, 4000)
+        }),
+      ])
+      const parsed = parseJsonObjectLoose(raw)
+      const ids = Array.isArray(parsed?.['ids'])
+        ? parsed['ids'].filter((id): id is string => typeof id === 'string' && id.trim() !== '')
+        : []
+      return ids.length > 0 ? ids : null
+    } catch {
+      return null
+    }
+  }
+
+  private enqueue(sessionId: string, work: () => Promise<void>): Promise<void> {
+    const prev = this.chains.get(sessionId) ?? Promise.resolve()
+    const next = prev.then(work, work).finally(() => {
+      if (this.chains.get(sessionId) === next) {
+        this.chains.delete(sessionId)
+      }
+    })
+    this.chains.set(sessionId, next)
+    return next
+  }
+
+  /** 在后台生成下一轮行动候选项与场景变化建议。 */
+  async generateCandidates(
+    session: Session,
+    options: { readonly guidance?: string | undefined } = {},
+  ): Promise<readonly TavernCandidateItem[]> {
+    let result: readonly TavernCandidateItem[] = []
+    await this.enqueue(session.id, async () => {
+      // oxlint-disable-next-line typescript/no-deprecated -- 读取最新楼层、绑卡与 Guide
+      const events = session.snapshotEvents()
+      const latestFloor = findLatestAssistantFloor(events)
+      const targetSeq = latestFloor?.targetSeq ?? events.at(-1)?.seq ?? SessionSeq(0)
+      const bound = findActiveCardBinding(events)
+      const scenario = await resolveScenarioForSession(this.ctx.get('workspaceRegistry')?.list(), session, this.assetStore)
+      if (bound === undefined && scenario === null) return
+
+      session.append('tavern/background-status', {
+        targetSeq,
+        task: 'candidates',
+        status: 'running',
+        updatedAt: Date.now(),
+      })
+
+      try {
+        const transcript = buildRecentTranscriptSnippet(session, 6)
+        if (!transcript) {
+          session.append('tavern/background-status', {
+            targetSeq,
+            task: 'candidates',
+            status: 'done',
+            updatedAt: Date.now(),
+          })
+          return
+        }
+        const guides = resolveSessionGuides(events, true)
+        const userName = resolveSessionUserName(events)
+        const hasCardScript = Boolean(bound?.data.cardId && await this.assetStore.getScriptForCard(bound.data.cardId))
+        const isScenarioBound = scenario !== null || hasCardScript
+        const guidanceText = options.guidance?.trim() ?? ''
+
+        const sysPrompt = [
+          '你是纯酒馆后台行动策划助手。只输出合法 JSON，不要输出多余解释或 Markdown 前后缀。',
+          isScenarioBound
+            ? '当前处于剧本推进模式，请返回 {"candidates":[{"kind":"action","text":"..."}]}：第1条为紧扣剧本当前推进方向的推荐行动，再附2条自由探索/偏离行动（共3条），每条15-45字，第二/第一人称简洁自然。'
+            : '请返回 {"candidates":[{"kind":"action","text":"..."}]}：包含4条不同风格的玩家行动/对白建议（kind="action"）和1条自然的环境/事件变化建议（kind="scene"），共5条，每条15-45字。',
+        ].join('\n')
+
+        const userPrompt = [
+          `玩家称呼: ${userName}`,
+          guides.length > 0 ? `本局持续 Guide:\n${guides.map(g => `- ${g.text}`).join('\n')}` : '',
+          guidanceText ? `玩家本轮候选项调整意见:\n${guidanceText}` : '',
+          `最近剧情:\n${transcript}`,
+        ].filter(Boolean).join('\n\n')
+
+        const raw = await runBackgroundLlm(this.ctx, session, sysPrompt, userPrompt)
+        const parsed = parseJsonObjectLoose(raw)
+        const rawList = Array.isArray(parsed?.['candidates']) ? parsed['candidates'] : []
+        const candidates: TavernCandidateItem[] = rawList
+          .filter((item): item is Record<string, unknown> => item !== null && typeof item === 'object')
+          .map((item, idx) => ({
+            id: `cand-${Date.now()}-${idx}`,
+            kind: item['kind'] === 'scene' ? 'scene' as const : 'action' as const,
+            text: typeof item['text'] === 'string' ? item['text'].trim() : '',
+          }))
+          .filter(item => item.text !== '')
+          .slice(0, 6)
+
+        if (candidates.length === 0) {
+          throw new Error('后台未能解析出有效候选项 JSON')
+        }
+        if (!isFloorTargetStillCurrent(session, targetSeq)) {
+          session.append('tavern/background-status', {
+            targetSeq,
+            task: 'candidates',
+            status: 'done',
+            updatedAt: Date.now(),
+          })
+          return
+        }
+        result = candidates
+        session.append('tavern/candidates-ready', {
+          targetSeq,
+          candidates: [...candidates],
+          ...(guidanceText ? { guidance: guidanceText } : {}),
+          updatedAt: Date.now(),
+        })
+        session.append('tavern/background-status', {
+          targetSeq,
+          task: 'candidates',
+          status: 'done',
+          updatedAt: Date.now(),
+        })
+      } catch (error: unknown) {
+        session.append('tavern/background-status', {
+          targetSeq,
+          task: 'candidates',
+          status: 'failed',
+          error: error instanceof Error ? error.message : String(error),
+          updatedAt: Date.now(),
+        })
+        throw error
+      }
+    })
+    return result
+  }
+
+  /** 根据已提交正文执行后台人物姿势总结与 MVU 补充结算（不破坏已生成正文）。 */
+  async runSettlement(
+    session: Session,
+    explicitTargetSeq?: SessionSeq,
+    explicitSwipeIndex?: number,
+  ): Promise<void> {
+    const task = this.enqueue(session.id, async () => {
+      // oxlint-disable-next-line typescript/no-deprecated -- 读取最新楼层及世界书规则
+      const events = session.snapshotEvents()
+      const floor = findLatestAssistantFloor(events)
+      const targetSeq = explicitTargetSeq ?? floor?.targetSeq
+      if (targetSeq === undefined || floor === null || !floor.text.trim()) return
+      const swipeIndex = explicitSwipeIndex ?? floor.swipeIndex
+
+      const bound = findActiveCardBinding(events)
+      const scenario = await resolveScenarioForSession(this.ctx.get('workspaceRegistry')?.list(), session, this.assetStore)
+      if (bound === undefined && scenario === null) return
+
+      session.append('tavern/background-status', {
+        targetSeq,
+        task: 'settlement',
+        status: 'running',
+        updatedAt: Date.now(),
+      })
+
+      try {
+        const assets = await resolveSessionTavernAssets(events, this.assetStore, scenario)
+        const mvuRules = extractMvuUpdateRules(assets.mergedWorldEntries)
+        const alreadyCommittedThisFloor = events.some(
+          e => e.type === 'tavern/state-committed' && e.data.targetSeq === targetSeq && e.data.swipeIndex === swipeIndex,
+        )
+
+        const sysPrompt = [
+          '你是纯酒馆后台场记与状态结算器。只输出合法 JSON：',
+          '{"posture":{"summary":"一句概括当前在场人物位置/姿势/状态","characters":[{"name":"角色名","location":"位置","posture":"当前动作与姿势","outfit":"当前衣着"}]},"mvuScript":"可选的<UpdateVariable>...</UpdateVariable>变更指令"}',
+          mvuRules && !alreadyCommittedThisFloor
+            ? `请同时根据以下规则生成本轮变量更新（若无变化则 mvuScript 留空）：\n${mvuRules}`
+            : '本轮无需重复输出 mvuScript（留空字符串即可），仅总结在场人物姿势 posture。',
+        ].join('\n')
+
+        const userPrompt = `最新正文:\n${floor.text.slice(0, 3500)}`
+        const raw = await runBackgroundLlm(this.ctx, session, sysPrompt, userPrompt)
+        if (!isFloorTargetStillCurrent(session, targetSeq, swipeIndex)) {
+          session.append('tavern/background-status', {
+            targetSeq,
+            task: 'settlement',
+            status: 'done',
+            updatedAt: Date.now(),
+          })
+          return
+        }
+        const parsed = parseJsonObjectLoose(raw)
+
+        const postureObj = parsed?.['posture']
+        if (postureObj !== null && typeof postureObj === 'object' && !Array.isArray(postureObj)) {
+          const pRec = postureObj as Record<string, unknown>
+          const summary = typeof pRec['summary'] === 'string' ? pRec['summary'].trim() : ''
+          const rawChars = Array.isArray(pRec['characters']) ? pRec['characters'] : []
+          const characters: TavernPostureCharacter[] = rawChars
+            .filter((c): c is Record<string, unknown> => c !== null && typeof c === 'object')
+            .map(c => ({
+              name: typeof c['name'] === 'string' ? c['name'].trim() : '',
+              ...(typeof c['location'] === 'string' && c['location'].trim() ? { location: c['location'].trim() } : {}),
+              posture: typeof c['posture'] === 'string' ? c['posture'].trim() : '',
+              ...(typeof c['outfit'] === 'string' && c['outfit'].trim() ? { outfit: c['outfit'].trim() } : {}),
+            }))
+            .filter(c => c.name !== '' && c.posture !== '')
+
+          if (summary || characters.length > 0) {
+            session.append('tavern/posture-updated', {
+              targetSeq,
+              summary: summary || characters.map(c => `${c.name}: ${c.posture}`).join('；'),
+              characters: characters.map(c => ({
+                name: c.name,
+                posture: c.posture,
+                ...(c.location !== undefined ? { location: c.location } : {}),
+                ...(c.outfit !== undefined ? { outfit: c.outfit } : {}),
+              })),
+              updatedAt: Date.now(),
+            })
+          }
+        }
+
+        const mvuScript = typeof parsed?.['mvuScript'] === 'string' ? parsed['mvuScript'] : ''
+        if (mvuScript && !alreadyCommittedThisFloor) {
+          const cmds = parseInlineMvuCommands(mvuScript)
+          if (cmds.length > 0) {
+            const commit = computeNextMvuCommit(events, assets.mergedWorldEntries, targetSeq, swipeIndex, cmds)
+            if (commit !== null) {
+              session.append('tavern/state-committed', {
+                targetSeq,
+                swipeIndex,
+                variables: commit.nextVariables,
+                summary: commit.summary,
+                changes: commit.changes.map(c => ({
+                  kind: c.kind,
+                  path: c.path,
+                  ...(c.before !== undefined ? { before: c.before as TavernJsonValue } : {}),
+                  ...(c.after !== undefined ? { after: c.after as TavernJsonValue } : {}),
+                })),
+              })
+            }
+          }
+        }
+
+        session.append('tavern/background-status', {
+          targetSeq,
+          task: 'settlement',
+          status: 'done',
+          updatedAt: Date.now(),
+        })
+      } catch (error: unknown) {
+        session.append('tavern/background-status', {
+          targetSeq,
+          task: 'settlement',
+          status: 'failed',
+          error: error instanceof Error ? error.message : String(error),
+          updatedAt: Date.now(),
+        })
+        throw error
+      }
+    }).finally(() => {
+      if (this.settlementPromises.get(session.id) === task) {
+        this.settlementPromises.delete(session.id)
+      }
+    })
+    this.settlementPromises.set(session.id, task)
+    await task
+  }
+}
+
+export { applyMvuCommands }

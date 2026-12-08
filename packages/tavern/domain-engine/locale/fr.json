@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Moteur de domaine de taverne",
+    "description": "Pipeline d'assemblage de prompts, liaisons de scénarios, livres du monde, moteur regex, état MVU et routes HTTP."
+  }
+}

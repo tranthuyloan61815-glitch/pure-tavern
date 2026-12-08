@@ -1043,7 +1043,7 @@ export class LlmRuntime extends TypertRemoteService {
     const messages: RequestMessage[] = options.messages.map((message) => {
       if (message.role !== 'assistant') return message
       const source = message.source
-      if (source.replayState === undefined) return message
+      if (source.kind !== 'model' || source.replayState === undefined) return message
       if (this.adapters.get(source.provider)?.adapter === adapter) return message
       return freezeMessage({
         ...message,

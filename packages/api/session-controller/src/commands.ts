@@ -38,22 +38,47 @@ import {
 import type {
   SessionAttachmentRequest,
   SessionAttachmentValue,
+  SessionBindCardRequest,
+  SessionBindCardValue,
   SessionCancelRequest,
   SessionCancelValue,
+  SessionContinueMessageRequest,
+  SessionContinueMessageValue,
   SessionCreateRequest,
   SessionCreateValue,
+  SessionEditMessageRequest,
+  SessionEditMessageValue,
+  SessionForkAtSwipeRequest,
   SessionForkRequest,
   SessionForkValue,
+  SessionImportClassicChatRequest,
+  SessionImportClassicChatValue,
   SessionPromptRequest,
   SessionPromptValue,
+  SessionRegenerateSwipeRequest,
+  SessionRegenerateSwipeValue,
   SessionRenameRequest,
   SessionRenameValue,
   SessionSelectModelRequest,
   SessionSelectModelValue,
+  SessionSelectSwipeRequest,
+  SessionSelectSwipeValue,
+  SessionTruncateToFloorRequest,
+  SessionTruncateToFloorValue,
   SessionUpdateQueueRequest,
   SessionUpdateQueueValue,
   SessionRequestId,
 } from './types.ts'
+import {
+  executeBindCard,
+  executeContinueMessage,
+  executeEditMessage,
+  executeForkAtSwipe,
+  executeImportClassicChat,
+  executeRegenerateSwipe,
+  executeSelectSwipe,
+  executeTruncateToFloor,
+} from './tavern-commands.ts'
 
 type PromptContentCandidate =
   | SessionPromptRequest['content'][number]
@@ -154,6 +179,10 @@ export class SessionCommandController {
           { sessionId, workspaceId: workspace.id },
         )
       }
+      await this.ctx.parallel('api-session/workspace-attached', {
+        session: created.agent.session,
+        workspace,
+      })
     }
     return { sessionId, ...(created.agentPreset === undefined ? {} : { agentPreset: created.agentPreset }) }
   }
@@ -537,6 +566,46 @@ export class SessionCommandController {
     }
     agent.cancel({ kind: 'user' }, { keepInbox: true })
     return { accepted: true }
+  }
+
+  /** 绑定角色卡并发布（或切换）酒馆开场白楼层。 */
+  bindCard(request: SessionBindCardRequest): Promise<SessionBindCardValue> {
+    return executeBindCard(this.agents, request)
+  }
+
+  /** 在既有开场白或助手楼层切换激活候选分支（Swipe）。 */
+  selectSwipe(request: SessionSelectSwipeRequest): Promise<SessionSelectSwipeValue> {
+    return executeSelectSwipe(this.agents, request)
+  }
+
+  /** 无假消息触发重新生成，结算为新的激活 Swipe。 */
+  regenerateSwipe(request: SessionRegenerateSwipeRequest): Promise<SessionRegenerateSwipeValue> {
+    return executeRegenerateSwipe(this.agents, request)
+  }
+
+  /** 无假消息触发续写楼层或从开场白继续生成下一轮回复。 */
+  continueMessage(request: SessionContinueMessageRequest): Promise<SessionContinueMessageValue> {
+    return executeContinueMessage(this.agents, request)
+  }
+
+  /** 原地编辑指定楼层消息内容并保持序列位置不变。 */
+  editMessage(request: SessionEditMessageRequest): Promise<SessionEditMessageValue> {
+    return executeEditMessage(this.agents, request)
+  }
+
+  /** 执行 Epoch 保护的无墓碑物理截断并重建会话实时投影。 */
+  truncateToFloor(request: SessionTruncateToFloorRequest): Promise<SessionTruncateToFloorValue> {
+    return executeTruncateToFloor(this.ctx, this.agents, request)
+  }
+
+  /** 围绕指定边界与激活 Swipe 克隆独立子分支会话。 */
+  forkAtSwipe(request: SessionForkAtSwipeRequest): Promise<SessionForkValue> {
+    return executeForkAtSwipe(this.ctx, this.agents, header => this.forkWorkspace(header), request)
+  }
+
+  /** 导入 SillyTavern 经典 JSON/JSONL 记录为原生酒馆事件流。 */
+  importClassicChat(request: SessionImportClassicChatRequest): Promise<SessionImportClassicChatValue> {
+    return executeImportClassicChat(this.ctx, this.agents, this.defaultCwd, request)
   }
 
   private async resolveAgent(sessionId: SessionId): Promise<Agent> {

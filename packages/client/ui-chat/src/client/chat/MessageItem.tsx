@@ -11,6 +11,7 @@ import type { ModelRetryNode, TurnErrorNode, UserMessageNode } from '../contract
 import { CompactionItem } from './CompactionItem.tsx'
 import { ContextInjectionRow } from './ContextInjectionRow.tsx'
 import { MessageIconActions } from './MessageIconActions.tsx'
+import { TavernFloorToolbar, type TavernHostInjected } from './TavernNodes.tsx'
 import css from './MessageItem.module.css'
 
 const EMPTY_TEXT_FACTS: Readonly<Partial<UserTextFacts>> = {}
@@ -330,12 +331,26 @@ export function PendingSubmissionBubble({ submission, loadImage, renderFactorySl
  * bubble without asking for it.
  */
 export const UserMessageNodeView = memo(function UserMessageNodeView({
-  node, renderFactorySlot, loadImage, renderSlotChain, t,
+  node, renderFactorySlot, loadImage, renderSlotChain, t, tavernHost,
 }: ChatNodeViewProps<'user' | 'steering'> & {
   /** Bound by the `user` keyed registration, the only entry that declares the seat. */
   renderSlotChain: PropsRenderSlots<'conversation.chat.user.before'>['renderSlotChain']
-}) {
+} & TavernHostInjected) {
   const data = node.data
+  const floor = node.kind === 'user'
+    ? (node.data.tavernFloor ?? {
+      targetSeq: data.seq,
+      activeSwipe: 0,
+      totalSwipes: 1,
+      isEdited: false,
+    })
+    : undefined
+  const turnStartSeq = (node.location.kind === 'turn' || node.location.kind === 'step')
+    ? node.location.turn.start?.seq
+    : undefined
+  const rollbackRetainedCount = turnStartSeq !== undefined && turnStartSeq <= data.seq
+    ? turnStartSeq
+    : data.seq
   return (
     <UserStyleBubble
       node={node}
@@ -348,13 +363,26 @@ export const UserMessageNodeView = memo(function UserMessageNodeView({
       {...data.referenceLabels === undefined ? {} : { referenceLabels: data.referenceLabels }}
       {...data.skillNames === undefined ? {} : { skillNames: data.skillNames }}
       actions={text => (
-        <MessageIconActions
-          text={text}
-          time={data.time}
-          clock="start"
-          className={css.actions}
-          t={t}
-        />
+        <>
+          <MessageIconActions
+            text={text}
+            time={data.time}
+            clock="start"
+            className={css.actions}
+            t={t}
+          />
+          {floor !== undefined && tavernHost !== undefined && (
+            <TavernFloorToolbar
+              floor={floor}
+              text={text}
+              host={tavernHost}
+              t={t}
+              role="user"
+              align="end"
+              rollbackRetainedCount={rollbackRetainedCount}
+            />
+          )}
+        </>
       )}
     />
   )

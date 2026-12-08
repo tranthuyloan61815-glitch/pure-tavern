@@ -608,7 +608,8 @@
 .heroWorkspaceRow {
   display: flex;
   align-items: center;
-  gap: 2px;
+  flex-wrap: wrap;
+  gap: 6px 2px;
   min-width: 0;
   margin-top: 4px;
   /* figma drew px 8; left nudged +12 so the chip's folder glyph lines up
@@ -620,8 +621,9 @@
 /* Plugin options share the row, pushed to its right edge. */
 .heroOptions {
   display: flex;
-  flex: none;
+  flex: 0 1 auto;
   align-items: center;
+  max-width: 100%;
   gap: 2px;
   min-width: 0;
   margin-left: auto;

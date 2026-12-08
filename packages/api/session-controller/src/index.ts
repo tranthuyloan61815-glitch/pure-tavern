@@ -9,9 +9,10 @@ import z from '@deepseek-ai/schemastery'
 import { errorChain, ReasoningEffortId, type MessageSource } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-client-file-upload'
 import { canOpenNativePath, nativeFileManager, nativeFileApplications, openNativeFileApplication, openNativeAssociatedPath, revealNativePath } from '@deepseek-ai/dsh-native-command'
-import type { SessionId } from '@deepseek-ai/dsh-session'
+import type { Session, SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-projection-cache'
 import type { SessionObservation } from '@deepseek-ai/dsh-session-query'
+import type { Workspace } from '@deepseek-ai/dsh-workspace'
 import { Remote, RemoteError, TypertRemoteService, principalOf, type TypertResourceResolveInput } from '@deepseek-ai/dsh-typert-protocol'
 import { canonicalClientTimeZone } from '@deepseek-ai/dsh-util-time'
 import { assertNever } from '@deepseek-ai/dsh-util-values'
@@ -37,15 +38,24 @@ import type {
   SessionAddress,
   SessionAttachmentRequest,
   SessionAttachmentValue,
+  SessionBindCardRequest,
+  SessionBindCardValue,
   SessionCancelRequest,
   SessionCancelValue,
+  SessionContinueMessageRequest,
+  SessionContinueMessageValue,
   SessionControlFrame,
   SessionCreateRequest,
   SessionCreateValue,
+  SessionEditMessageRequest,
+  SessionEditMessageValue,
   SessionFollowFrame,
   SessionFollowRequest,
+  SessionForkAtSwipeRequest,
   SessionForkRequest,
   SessionForkValue,
+  SessionImportClassicChatRequest,
+  SessionImportClassicChatValue,
   SessionListRequest,
   SessionListValue,
   SessionOpenWorkspacePathRequest,
@@ -54,12 +64,18 @@ import type {
   SessionProjectionFrame, SessionStateRequest, SessionState, SessionWaitRequest, SessionWaitValue,
   SessionPromptRequest,
   SessionPromptValue,
+  SessionRegenerateSwipeRequest,
+  SessionRegenerateSwipeValue,
   SessionRenameRequest,
   SessionRenameValue,
   SessionSearchRequest,
   SessionSearchValue,
   SessionSelectModelRequest,
   SessionSelectModelValue,
+  SessionSelectSwipeRequest,
+  SessionSelectSwipeValue,
+  SessionTruncateToFloorRequest,
+  SessionTruncateToFloorValue,
   SessionProjectionsRequest,
   SessionProjectionsValue,
   SessionUpdateQueueRequest,
@@ -75,6 +91,17 @@ declare module '@deepseek-ai/cordis' {
   interface Context {
     /** Host Session business API and Remote namespace owner. */
     sessionController: SessionController
+  }
+
+  interface Events {
+    /**
+     * 会话创建并绑定所属工作区（剧本）后的并发钩子，供酒馆领域引擎自动绑定剧本默认卡与设定。
+     * @mode parallel
+     */
+    'api-session/workspace-attached'(payload: {
+      readonly session: Session
+      readonly workspace: Workspace
+    }): Promise<void> | void
   }
 }
 
@@ -519,6 +546,54 @@ export class SessionController extends TypertRemoteService {
   @Remote('cancel')
   cancel(request: SessionCancelRequest): SessionCancelValue {
     return this.commands.cancel(request)
+  }
+
+  /** 绑定角色卡并发布或切换酒馆开场白楼层。 */
+  @Remote('bindCard')
+  bindCard(request: SessionBindCardRequest): Promise<SessionBindCardValue> {
+    return this.commands.bindCard(request)
+  }
+
+  /** 在既有开场白或助手楼层切换激活候选分支（Swipe）。 */
+  @Remote('selectSwipe')
+  selectSwipe(request: SessionSelectSwipeRequest): Promise<SessionSelectSwipeValue> {
+    return this.commands.selectSwipe(request)
+  }
+
+  /** 无假消息触发重新生成，结算为目标楼层的新激活 Swipe。 */
+  @Remote('regenerateSwipe')
+  regenerateSwipe(request: SessionRegenerateSwipeRequest): Promise<SessionRegenerateSwipeValue> {
+    return this.commands.regenerateSwipe(request)
+  }
+
+  /** 无假消息触发续写或从开场白继续生成下一轮回复。 */
+  @Remote('continueMessage')
+  continueMessage(request: SessionContinueMessageRequest): Promise<SessionContinueMessageValue> {
+    return this.commands.continueMessage(request)
+  }
+
+  /** 原地编辑指定楼层内容并保持序列位置不变。 */
+  @Remote('editMessage')
+  editMessage(request: SessionEditMessageRequest): Promise<SessionEditMessageValue> {
+    return this.commands.editMessage(request)
+  }
+
+  /** 执行 Epoch 保护的无墓碑物理截断（删除指定位置之后的楼层）。 */
+  @Remote('truncateToFloor')
+  truncateToFloor(request: SessionTruncateToFloorRequest): Promise<SessionTruncateToFloorValue> {
+    return this.commands.truncateToFloor(request)
+  }
+
+  /** 基于指定边界与激活候选分支（Swipe）克隆独立分支会话。 */
+  @Remote('forkAtSwipe')
+  forkAtSwipe(request: SessionForkAtSwipeRequest): Promise<SessionForkValue> {
+    return this.commands.forkAtSwipe(request)
+  }
+
+  /** 无损导入 SillyTavern 经典 JSON/JSONL 记录。 */
+  @Remote('importClassicChat')
+  importClassicChat(request: SessionImportClassicChatRequest): Promise<SessionImportClassicChatValue> {
+    return this.commands.importClassicChat(request)
   }
 
   /**

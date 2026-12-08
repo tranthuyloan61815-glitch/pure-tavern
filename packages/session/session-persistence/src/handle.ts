@@ -42,6 +42,22 @@ export interface SessionHandleFlushOptions {
   readonly signal?: AbortSignal
 }
 
+/** Options for {@link SessionHandle.truncateTo}. */
+export interface SessionHandleTruncateOptions {
+  /** 期望的当前持久化 Generation/Epoch，若不一致则抛 SessionTruncationConflictError。 */
+  readonly expectedGeneration?: number
+  /** Optional cancellation observed before truncation starts. */
+  readonly signal?: AbortSignal
+}
+
+/** Result returned by a committed {@link SessionHandle.truncateTo}. */
+export interface SessionHandleTruncateResult {
+  /** 截断提交后的最新物理 Generation/Epoch 编号。 */
+  readonly generation: number
+  /** 截断后保留的逻辑事件总数（后续追加从该 seq 起写）。 */
+  readonly retainedCount: number
+}
+
 /**
  * One open channel onto a stored session. A handle is single-owner state, not
  * a shared service: `read` never backtracks below what this handle already
@@ -107,6 +123,17 @@ export interface SessionHandle extends AsyncDisposable {
    * @param options - optional cancellation observed before the barrier starts.
    */
   flush(options?: SessionHandleFlushOptions): Promise<void>
+
+  /** 当前会话物理日志的 Epoch/Generation 代次；每次成功 `truncateTo` 后单调递增。 */
+  readonly generation?: number
+
+  /**
+   * 在保持单写者与 Generation 一致性前提下，将持久化日志物理截断为前 `retainedCount` 条事件，
+   * 不产生墓碑事件并避免并发追加造成的序列号错位。
+   * @param retainedCount - 保留的事件条数（索引 `0` 至 `retainedCount - 1`）。
+   * @param options - 可选期望 Generation 与取消信号。
+   */
+  truncateTo?(retainedCount: number, options?: SessionHandleTruncateOptions): Promise<SessionHandleTruncateResult>
 
   /**
    * Release the handle: a read handle frees local resources; a write handle

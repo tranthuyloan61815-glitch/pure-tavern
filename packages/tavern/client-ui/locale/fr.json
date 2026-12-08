@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Interface client de taverne",
+    "description": "Interface navigateur avec modales de scénarios, panneau studio, barre de réponses rapides et inspecteur MVU."
+  }
+}

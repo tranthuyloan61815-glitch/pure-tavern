@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Tavern Domain Engine",
+    "description": "Pure Tavern prompt assembly waterfall, scenario bindings, world info matching, regex pipeline, MVU state engine, and HTTP routes."
+  }
+}

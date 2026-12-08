@@ -121,3 +121,17 @@ declare module '@deepseek-ai/dsh-session/types' {
     'model/selection': ModelSelection
   }
 }
+
+declare module '@deepseek-ai/dsh-llm' {
+  interface MessageSourceMap {
+    /** 纯酒馆控制触发器：驱动开场白后回复、Swipe 重生成或楼层续写，不落盘为假 user/message。 */
+    'tavern-trigger': {
+      readonly kind: 'tavern-trigger'
+      readonly mode: 'reply' | 'regenerate' | 'continue'
+      readonly targetSeq?: SessionSeq
+      readonly swipeIndex?: number
+      readonly requestId?: string
+      readonly guidance?: string
+    }
+  }
+}

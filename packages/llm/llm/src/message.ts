@@ -36,6 +36,42 @@ export interface SystemPromptMessageSource {
   kind: 'system-prompt'
 }
 
+/** 酒馆角色卡开场白楼层的消息来源。 */
+export interface TavernGreetingMessageSource {
+  readonly kind: 'tavern-greeting'
+  readonly cardId: string
+  readonly cardName?: string
+  readonly greetingIndex: number
+  readonly greetingTotal: number
+}
+
+/** 酒馆用户或系统原地编辑既有楼层后生成的消息来源。 */
+export interface TavernEditMessageSource {
+  readonly kind: 'tavern-edit'
+  readonly editor: 'user' | 'assistant' | 'system'
+  readonly baseKind?: string
+}
+
+/** 从 SillyTavern JSON/JSONL 经典聊天记录导入的历史楼层来源。 */
+export interface TavernImportMessageSource {
+  readonly kind: 'tavern-import'
+  readonly format: 'jsonl' | 'json'
+  readonly cardName?: string
+}
+
+/** 助手角色楼层允许的来源联合类型（模型生成、开场白、原地编辑或导入历史）。 */
+export type AssistantMessageSource =
+  | ModelMessageSource
+  | TavernGreetingMessageSource
+  | TavernEditMessageSource
+  | TavernImportMessageSource
+
+/** 系统角色楼层允许的来源联合类型。 */
+export type SystemMessageSource =
+  | SystemPromptMessageSource
+  | TavernEditMessageSource
+  | TavernImportMessageSource
+
 /**
  * The kind of information in producer-supplied context, declared by the
  * producer in the same `MessageSource`.
@@ -112,6 +148,9 @@ export interface MessageSourceMap {
   model: ModelMessageSource
   tool: ToolMessageSource
   'system-prompt': SystemPromptMessageSource
+  'tavern-greeting': TavernGreetingMessageSource
+  'tavern-edit': TavernEditMessageSource
+  'tavern-import': TavernImportMessageSource
 }
 
 /**
@@ -150,7 +189,7 @@ interface MessageBase {
 /** A rendered system prompt attributed to the system-prompt producer; empty content sends no prompt. */
 export interface SystemMessage extends MessageBase {
   readonly role: 'system'
-  readonly source: MessageSourceMap['system-prompt']
+  readonly source: SystemMessageSource
 }
 
 /** Incremental agent session changes in conversation order, currently tool additions and removals. */
@@ -163,10 +202,10 @@ export interface UserMessage extends MessageBase {
   readonly role: 'user'
 }
 
-/** A model-produced assistant specialization of the shared message representation. */
+/** A model-produced or tavern-owned assistant specialization of the shared message representation. */
 export interface AssistantMessage extends MessageBase {
   readonly role: 'assistant'
-  readonly source: ModelMessageSource
+  readonly source: AssistantMessageSource
 }
 
 /** A first-class tool-role message carrying the result of one tool invocation. */
@@ -271,12 +310,37 @@ export function createAssistantMessage(
 }
 
 /**
+ * 创建一条不可变、自带唯一 ID 的酒馆角色卡开场白助手消息。
+ * @param input - 开场白内容与角色卡定位信息。
+ * @returns 已冻结的助手角色开场白消息。
+ */
+export function createTavernGreetingMessage(input: {
+  readonly content: readonly ContentBlock[]
+  readonly cardId: string
+  readonly cardName?: string
+  readonly greetingIndex: number
+  readonly greetingTotal: number
+}): AssistantMessage {
+  return createMessage({
+    role: 'assistant',
+    content: input.content,
+    source: {
+      kind: 'tavern-greeting',
+      cardId: input.cardId,
+      ...(input.cardName === undefined ? {} : { cardName: input.cardName }),
+      greetingIndex: input.greetingIndex,
+      greetingTotal: input.greetingTotal,
+    },
+  })
+}
+
+/**
  * Create and freeze one identified system-role message holding a rendered
  * system prompt.
  * @param text - the complete rendered prompt; `''` records "no system prompt".
  * @returns an immutable system message with a fresh stable identity.
  */
-export function createSystemMessage(text: string): SystemMessage {
+export function createSystemMessage(text: string): SystemMessage & { readonly source: SystemPromptMessageSource } {
   return createMessage({
     role: 'system',
     content: text.length === 0 ? [] : [{ type: 'text', text }],

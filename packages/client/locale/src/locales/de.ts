@@ -35,7 +35,7 @@ export const de = {
   'expand': 'Ausklappen',
   'back': 'Zurück',
   'brand.localBuild': 'Lokaler DSH-Build',
-  'workspace.defaultName': 'Standardarbeitsbereich',
+  'workspace.defaultName': 'Standardszenario',
   'unknown': 'Unbekannt',
   'none': 'Keine',
   'truncated': 'Abgeschnitten',

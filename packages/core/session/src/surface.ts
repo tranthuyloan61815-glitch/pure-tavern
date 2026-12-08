@@ -18,6 +18,7 @@ import type {
   SurfaceEvent,
   SurfaceOp,
 } from './types.ts'
+import { findBuiltinTavernProjection } from './tavern-projections.ts'
 
 /** Readonly history immediately before a message-projection event. */
 export interface SessionMessageProjectionContext {
@@ -53,6 +54,7 @@ const SURFACE_EVENT_TYPES = new Set<string>([
   'user/message',
   'assistant/message',
   'tool/result',
+  'tavern/greeting',
 ])
 
 /**
@@ -137,7 +139,8 @@ export function deriveEventMessage(
     // usage and must not inject a content-less turn into the provider transcript.
     case 'system/message':
     case 'developer/message':
-    case 'assistant/message': {
+    case 'assistant/message':
+    case 'tavern/greeting': {
       if (event.data.message.content.length === 0) return null
       return event.data.message
     }
@@ -335,6 +338,9 @@ function assertSourceEventReferences(
   if (event.type === 'assistant/message' && raw !== undefined) {
     throw new Error('assistant/message embeds its source stream and cannot carry sourceEventSeqs')
   }
+  if (event.type === 'tavern/greeting' && raw !== undefined) {
+    throw new Error('tavern/greeting embeds its content directly and cannot carry sourceEventSeqs')
+  }
   const sources = new Set<SessionSeq>()
   if (raw !== undefined) {
     if (!Array.isArray(raw)) {
@@ -522,7 +528,7 @@ function planSurfaceEvent(
     return index < events.length ? events[index] : candidates?.[index - events.length]
   }
   assertDeveloperHeader(event, read)
-  const projection = projections.find(item => item.type === event.type)
+  const projection = projections.find(item => item.type === event.type) ?? findBuiltinTavernProjection(event.type)
   if (projection !== undefined) {
     let projectionEvents: readonly SessionEvent[] | undefined
     return { kind: 'project', projection, messages: projection.project(event, {
@@ -661,7 +667,8 @@ export class SurfaceManager implements SessionSurface {
     if (this._lastProcessedSeq < this.baseSeq + this.log.length - 1) this._processDelta()
     const lastProcessedSeq = SessionSeq(this.baseSeq + this.log.length + events.length - 1)
     if (events.every(event => (event.surfaceOp === undefined || event.surfaceOp === 'append')
-      && !this.projections.some(projection => projection.type === event.type))) {
+      && !this.projections.some(projection => projection.type === event.type)
+      && findBuiltinTavernProjection(event.type) === undefined)) {
       const plans = events.map((event, index) => planSurfaceEvent(
         this._state, event, SessionSeq(this.baseSeq + this.log.length + index), this.log, this.baseSeq, this.projections, events,
       ))
@@ -750,7 +757,7 @@ export class SurfaceManager implements SessionSurface {
       ? [...this._state.projections, pending.projection]
       : this._state.projections
     for (const projection of required) {
-      if (!this.projections.includes(projection)) {
+      if (!this.projections.includes(projection) && findBuiltinTavernProjection(projection.type) !== projection) {
         throw new Error(`session message projection "${projection.type}" was removed or replaced; restore the session with its owning plugin`)
       }
     }

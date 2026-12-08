@@ -89,19 +89,6 @@ function dragProps(overrides: Partial<RowDragProps> = {}): RowDragProps {
   }
 }
 
-/** Install the async browser clipboard and restore its prior host shape. */
-function installClipboard(writeText: (text: string) => Promise<void>): () => void {
-  const prior = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
-  Object.defineProperty(navigator, 'clipboard', {
-    configurable: true,
-    value: { writeText },
-  })
-  return () => {
-    if (prior === undefined) Reflect.deleteProperty(navigator, 'clipboard')
-    else Object.defineProperty(navigator, 'clipboard', prior)
-  }
-}
-
 describe('Workspace and Session hover handoff', () => {
   it.each(['workspace', 'session'] as const)('shares the first %s dwell across mixed rows and resets on list exit', (first) => {
     vi.useFakeTimers()
@@ -119,9 +106,18 @@ describe('Workspace and Session hover handoff', () => {
         <SessionNodeItem node={session} currentId={undefined} now={0} onOpen={vi.fn()} t={t} />
         <ProjectRowItem group={workspace('Workspace B')} onToggle={vi.fn()} onCreate={vi.fn()} t={t} />
       </HoverCardGroup>)
-      const a = { anchor: screen.getByText('Workspace A'), copy: '/projects/Workspace A' }
-      const b = { anchor: screen.getByText('Workspace B'), copy: '/projects/Workspace B' }
-      const s = { anchor: screen.getByText('Session'), copy: 'Session' }
+      const assertActive = (activeKind: 'a' | 'b' | 's' | null): void => {
+        expect(screen.queryAllByText('Workspace A')).toHaveLength(activeKind === 'a' ? 2 : 1)
+        expect(screen.queryAllByText('Workspace B')).toHaveLength(activeKind === 'b' ? 2 : 1)
+        if (activeKind === 's') {
+          expect(screen.getByRole('button', { name: '复制: Session' })).toBeTruthy()
+        } else {
+          expect(screen.queryAllByRole('button', { name: /^复制:/ })).toHaveLength(0)
+        }
+      }
+      const a = { anchor: screen.getByText('Workspace A'), kind: 'a' as const }
+      const b = { anchor: screen.getByText('Workspace B'), kind: 'b' as const }
+      const s = { anchor: screen.getByText('Session'), kind: 's' as const }
       // jsdom lacks PointerEvent; MouseEvent carries physical relatedTarget across row wrappers.
       const move = (from: Element, to: Element): void => {
         fireEvent(from, new MouseEvent('pointerout', { bubbles: true, relatedTarget: to }))
@@ -131,23 +127,22 @@ describe('Workspace and Session hover handoff', () => {
       const initial = order[0]!
       move(document.body, initial.anchor)
       act(() => { vi.advanceTimersByTime(799) })
-      expect(screen.queryAllByRole('button', { name: /^复制:/ })).toHaveLength(0)
+      assertActive(null)
       act(() => { vi.advanceTimersByTime(1) })
       let previous = initial.anchor
       for (const current of order) {
         move(previous, current.anchor)
-        expect(screen.getAllByRole('button', { name: /^复制:/ })).toHaveLength(1)
-        expect(screen.getByRole('button', { name: `复制: ${current.copy}` })).toBeTruthy()
+        assertActive(current.kind)
         previous = current.anchor
       }
       move(previous, document.body)
       act(() => { vi.advanceTimersByTime(300) })
-      expect(screen.queryAllByRole('button', { name: /^复制:/ })).toHaveLength(0)
+      assertActive(null)
       move(document.body, b.anchor)
       act(() => { vi.advanceTimersByTime(799) })
-      expect(screen.queryAllByRole('button', { name: /^复制:/ })).toHaveLength(0)
+      assertActive(null)
       act(() => { vi.advanceTimersByTime(1) })
-      expect(screen.getByRole('button', { name: `复制: ${b.copy}` })).toBeTruthy()
+      assertActive('b')
     } finally {
       cleanup()
       vi.useRealTimers()
@@ -671,7 +666,7 @@ describe('workspace browser rows', () => {
     fireEvent.contextMenu(screen.getByRole('treeitem'), { clientX: 36, clientY: 48 })
     expect(openMenu).toHaveBeenLastCalledWith(target, { x: 36, y: 48 })
     expect(renderFactorySlot).toHaveBeenLastCalledWith('contextMenu.button', {
-      target, label: '工作区“Project”的操作', className: rowCss.iconButton,
+      target, label: '剧本“Project”的操作', className: rowCss.iconButton,
     })
     expect(onToggle).not.toHaveBeenCalled()
     view.rerender(<ProjectRowItem group={group} onToggle={onToggle} onCreate={vi.fn()} t={t}
@@ -695,10 +690,10 @@ describe('workspace browser rows', () => {
     // Mutations stay gated while the menu remains available for file-manager and plugin actions.
     expect(screen.queryByRole('button', { name: '在“Project”中新建会话' })).toBeNull()
     expect(screen.getByRole('treeitem').getAttribute('draggable')).toBe('false')
-    expect(screen.getByRole('button', { name: '工作区“Project”的操作' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '剧本“Project”的操作' })).toBeTruthy()
     allowed.clear()
     view.rerender(<ProjectRowItem {...props} useWorkspaceAccess={useWorkspaceAccess} />)
-    expect(screen.getByRole('button', { name: '工作区“Project”的操作' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '剧本“Project”的操作' })).toBeTruthy()
 
     // Every answer allowed restores the button, the full menu, and the drag handle.
     for (const endpoint of ['session/create', 'workspace/rename', 'workspace/delete', 'workspace/insertBefore']) {
@@ -749,32 +744,35 @@ describe('workspace browser rows', () => {
     expect(onRenameRequest).toHaveBeenCalledWith(sid('s1'), 'One')
   })
 
-  it('workspace hover card shows its details and copies the full directory path', async () => {
+  it('scenario hover card shows title, optional group hover slot, and creation time without exposing disk path', () => {
     vi.useFakeTimers()
-    const writeText = vi.fn(async () => {})
-    const restoreClipboard = installClipboard(writeText)
     try {
       const group: GroupNode = {
         key: 'project', workspaceId: wid('project'), cwd: '/projects/project', createdAt: 0, label: 'Project',
         sessionCount: 0, expanded: false, containsCurrent: false, sessions: [],
       }
-      render(<ProjectRowItem group={group} onToggle={vi.fn()} onCreate={vi.fn()} t={t} />)
+      render(
+        <ProjectRowItem
+          group={group}
+          onToggle={vi.fn()}
+          onCreate={vi.fn()}
+          renderSlot={slotName => slotName === 'sidebar.workspaces.group.hover' ? <div>卡片：Aria</div> : null}
+          t={t}
+        />,
+      )
       fireEvent.pointerEnter(screen.getByRole('treeitem').parentElement as HTMLElement)
       act(() => { vi.advanceTimersByTime(800) })
-      // Card body: full title + cwd + absolute creation time.
       expect(screen.getAllByText('Project')).toHaveLength(2)
-      expect(screen.getByText('/projects/project')).toBeTruthy()
+      expect(screen.getByText('卡片：Aria')).toBeTruthy()
+      expect(screen.queryByText('/projects/project')).toBeNull()
       expect(screen.getByText(/^创建于 \d+年\d+月\d+日 /)).toBeTruthy()
-      await act(async () => { fireEvent.click(screen.getByRole('button', { name: '复制: /projects/project' })) })
-      expect(writeText).toHaveBeenCalledWith('/projects/project')
-      expect(screen.getByRole('status').textContent).toBe('已复制')
+      expect(screen.queryByRole('button', { name: /^复制:/ })).toBeNull()
     } finally {
-      restoreClipboard()
       vi.useRealTimers()
     }
   })
 
-  it.each(['hover', 'focus'] as const)('keeps workspace details alongside the new Session tooltip on %s', (trigger) => {
+  it.each(['hover', 'focus'] as const)('keeps scenario details alongside the new Session tooltip on %s', (trigger) => {
     vi.useFakeTimers()
     try {
       const group: GroupNode = {
@@ -786,7 +784,7 @@ describe('workspace browser rows', () => {
       const create = screen.getByRole('button', { name: '在“Project”中新建会话' })
       fireEvent.pointerEnter(row.parentElement as HTMLElement)
       act(() => { vi.advanceTimersByTime(800) })
-      expect(screen.getByText('/projects/project')).toBeTruthy()
+      expect(screen.getByText(/^创建于 \d+年\d+月\d+日 /)).toBeTruthy()
 
       if (trigger === 'hover') {
         fireEvent.pointerEnter(create)
@@ -796,18 +794,18 @@ describe('workspace browser rows', () => {
         fireEvent.focus(create)
       }
       expect(screen.getByRole('tooltip').textContent).toBe('新会话')
-      expect(screen.getByText('/projects/project')).toBeTruthy()
+      expect(screen.getByText(/^创建于 \d+年\d+月\d+日 /)).toBeTruthy()
 
       if (trigger === 'hover') fireEvent.pointerLeave(create, { relatedTarget: row })
       else fireEvent.blur(create, { relatedTarget: row })
       expect(screen.queryByRole('tooltip')).toBeNull()
-      expect(screen.getByText('/projects/project')).toBeTruthy()
+      expect(screen.getByText(/^创建于 \d+年\d+月\d+日 /)).toBeTruthy()
     } finally {
       vi.useRealTimers()
     }
   })
 
-  it('shows workspace details and the tooltip when the pointer first enters its new Session action', () => {
+  it('shows scenario details and the tooltip when the pointer first enters its new Session action', () => {
     vi.useFakeTimers()
     try {
       const group: GroupNode = {
@@ -821,79 +819,23 @@ describe('workspace browser rows', () => {
       fireEvent.pointerEnter(create)
       act(() => { vi.advanceTimersByTime(1000) })
       expect(screen.getByRole('tooltip').textContent).toBe('新会话')
-      expect(screen.getByText('/projects/project')).toBeTruthy()
+      expect(screen.getByText(/^创建于 \d+年\d+月\d+日 /)).toBeTruthy()
 
       fireEvent.pointerLeave(create, { relatedTarget: row })
       expect(screen.queryByRole('tooltip')).toBeNull()
-      expect(screen.getByText('/projects/project')).toBeTruthy()
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it('workspace hover card shows a POSIX home descendant as ~ and still copies the full path', async () => {
-    vi.useFakeTimers()
-    const writeText = vi.fn(async () => {})
-    const restoreClipboard = installClipboard(writeText)
-    try {
-      const group: GroupNode = {
-        key: 'project', workspaceId: wid('project'), cwd: '/home/u/Documents/project', createdAt: 0, label: 'Project',
-        sessionCount: 0, expanded: false, containsCurrent: false, sessions: [],
-      }
-      render(<ProjectRowItem group={group} home="/home/u" onToggle={vi.fn()} onCreate={vi.fn()} t={t} />)
-      fireEvent.pointerEnter(screen.getByRole('treeitem').parentElement as HTMLElement)
-      act(() => { vi.advanceTimersByTime(800) })
-      expect(screen.getByText('~/Documents/project')).toBeTruthy()
-      expect(screen.queryByText('/home/u/Documents/project')).toBeNull()
-      await act(async () => { fireEvent.click(screen.getByRole('button', { name: '复制: /home/u/Documents/project' })) })
-      expect(writeText).toHaveBeenCalledWith('/home/u/Documents/project')
-    } finally {
-      restoreClipboard()
-      vi.useRealTimers()
-    }
-  })
-
-  it('workspace hover card without a directory omits the path and copy action', async () => {
-    vi.useFakeTimers()
-    try {
-      const group: GroupNode = {
-        key: 'project', workspaceId: wid('project'), cwd: undefined, createdAt: 0, label: 'Project',
-        sessionCount: 0, expanded: false, containsCurrent: false, sessions: [],
-      }
-      render(<ProjectRowItem group={group} home="/home/u" onToggle={vi.fn()} onCreate={vi.fn()} t={t} />)
-      fireEvent.pointerEnter(screen.getByRole('treeitem').parentElement as HTMLElement)
-      act(() => { vi.advanceTimersByTime(800) })
-      expect(screen.getAllByText('Project')).toHaveLength(2)
       expect(screen.getByText(/^创建于 \d+年\d+月\d+日 /)).toBeTruthy()
-      expect(screen.queryByRole('button', { name: /^复制:/ })).toBeNull()
     } finally {
       vi.useRealTimers()
     }
   })
 
-  it('workspace hover card leaves a Windows path verbatim', async () => {
-    vi.useFakeTimers()
-    try {
-      const group: GroupNode = {
-        key: 'project', workspaceId: wid('project'), cwd: 'C:\\Users\\u\\project', createdAt: 0, label: 'Project',
-        sessionCount: 0, expanded: false, containsCurrent: false, sessions: [],
-      }
-      render(<ProjectRowItem group={group} home="C:\\Users\\u" onToggle={vi.fn()} onCreate={vi.fn()} t={t} />)
-      fireEvent.pointerEnter(screen.getByRole('treeitem').parentElement as HTMLElement)
-      act(() => { vi.advanceTimersByTime(800) })
-      expect(screen.getByText('C:\\Users\\u\\project')).toBeTruthy()
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it('ungrouped bucket renders no workspace menu', () => {
+  it('ungrouped bucket renders no scenario menu', () => {
     const group: GroupNode = {
       key: '', workspaceId: undefined, cwd: undefined, createdAt: undefined, label: 'Ungrouped',
       sessionCount: 0, expanded: false, containsCurrent: false, sessions: [],
     }
     render(<ProjectRowItem group={group} onToggle={vi.fn()} onCreate={vi.fn()} t={t} />)
-    expect(screen.queryByRole('button', { name: /工作区/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /剧本/ })).toBeNull()
   })
 
   it('blank New Session rows carry no menu, no time label, and no hover-card time', () => {
@@ -924,7 +866,7 @@ describe('workspace browser rows', () => {
     }
   })
 
-  describe('Session hover-card working directory', () => {
+  describe('Session hover-card suppresses raw directory paths', () => {
     const located: SessionNode = {
       id: sid('s-cwd'), title: 'Located', blank: false, running: false,
       runningSubagentCount: 0, completed: false, updatedAt: 0, pinned: false, archived: false,
@@ -938,22 +880,23 @@ describe('workspace browser rows', () => {
     beforeEach(() => { vi.useFakeTimers() })
     afterEach(() => { vi.useRealTimers() })
 
-    it('shows a home-rooted directory as ~', () => {
+    it('hides working directory path on named session hover card', () => {
       hoverCard(located)
-      expect(screen.getByText('~/project')).toBeTruthy()
+      expect(screen.getAllByText('Located')).toHaveLength(2)
+      expect(screen.queryByText(/project/)).toBeNull()
     })
 
-    it('omits the line when the Host reports no directory', () => {
+    it('keeps card clean when Host reports no directory', () => {
       const { cwd: _cwd, ...withoutCwd } = located
       hoverCard(withoutCwd)
       expect(screen.getAllByText('Located')).toHaveLength(2)
       expect(screen.queryByText(/project/)).toBeNull()
     })
 
-    it('shows the directory on a blank New Session card', () => {
+    it('hides working directory path on blank New Session hover card', () => {
       hoverCard({ ...located, blank: true })
       expect(screen.getAllByText('新会话')).toHaveLength(2)
-      expect(screen.getByText('~/project')).toBeTruthy()
+      expect(screen.queryByText(/project/)).toBeNull()
     })
   })
 

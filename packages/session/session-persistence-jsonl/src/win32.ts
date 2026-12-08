@@ -36,6 +36,7 @@ interface Win32ErrnoException extends NodeJS.ErrnoException {
   dest: string
 }
 
+const MOVEFILE_REPLACE_EXISTING = 0x00000001
 const MOVEFILE_WRITE_THROUGH = 0x00000008
 const WAIT_OBJECT_0 = 0
 const WAIT_TIMEOUT = 0x00000102
@@ -134,6 +135,20 @@ async function assertDirectory(path: string): Promise<boolean> {
 export async function publishNewFileWin32(existing: string, replacement: string): Promise<void> {
   const api = await win32()
   const ok = api.moveFileExW(toNamespacedPath(existing), toNamespacedPath(replacement), MOVEFILE_WRITE_THROUGH)
+  if (ok === 0) throw win32Error('MoveFileExW', api.getLastError(), existing, replacement)
+}
+
+/**
+ * 在 Windows 上使用 `MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH` 将已落盘同步的临时文件
+ * 原子覆盖替换到目标日志路径（保证崩溃安全并直写磁盘，不做跨卷复制回退）。
+ */
+export async function replaceFileWin32(existing: string, replacement: string): Promise<void> {
+  const api = await win32()
+  const ok = api.moveFileExW(
+    toNamespacedPath(existing),
+    toNamespacedPath(replacement),
+    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+  )
   if (ok === 0) throw win32Error('MoveFileExW', api.getLastError(), existing, replacement)
 }
 

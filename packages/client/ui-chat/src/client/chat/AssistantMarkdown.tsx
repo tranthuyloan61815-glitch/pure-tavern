@@ -1,9 +1,10 @@
-import { Fragment, memo, useMemo } from 'react'
+import { Fragment, memo, useId, useMemo, useState } from 'react'
 import { fileMediaUrl } from '@deepseek-ai/dsh-util-workspace-path'
 import type { PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ReactNode } from 'react'
 import { JsonBlock, MarkdownText } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { MarkdownFileMentions, MarkdownPathImages } from '@deepseek-ai/dsh-client-ui-primitives'
+import { hasRichTavernHtml, sanitizeTavernRichContent } from '@deepseek-ai/dsh-tavern-domain-engine/sanitizer'
 import type { ChatNodeOwnerProps, ChatViewSlotProps, UseDisclosure, UsePresentation, UseGroupAction } from '../contract/slots.ts'
 import type { AssistantBlock } from '../contract/snapshot.ts'
 import { markdownLabels } from '../markdown-labels.ts'
@@ -83,7 +84,7 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
     switch (block.kind) {
       case 'text':
         rendered.push(
-          <MarkdownText
+          <TavernTextBlock
             key={i}
             text={block.text}
             streaming={streaming}
@@ -91,6 +92,7 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
             fileMentions={mentions}
             pathImages={pathImages}
             textInteractionSource={textInteractionSource}
+            t={t}
           />,
         )
         break
@@ -156,6 +158,99 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
     </div>
   )
 })
+
+function shouldRenderRichHtml(text: string): boolean {
+  const withoutFences = text.replace(/```[\s\S]*?```/gu, '')
+  return hasRichTavernHtml(withoutFences)
+}
+
+function TavernTextBlock({
+  text, streaming, labels, fileMentions, pathImages, textInteractionSource, t,
+}: {
+  text: string
+  streaming: boolean
+  labels: ReturnType<typeof markdownLabels>
+  fileMentions?: MarkdownFileMentions | undefined
+  pathImages: MarkdownPathImages
+  textInteractionSource: boolean
+  t: ChatViewSlotProps['t']
+}) {
+  const [rawMode, setRawMode] = useState(false)
+  const rawScopeId = useId()
+  const scopeClass = useMemo(
+    () => `dsh-tv-${rawScopeId.replace(/[^a-zA-Z0-9_-]/gu, '')}`,
+    [rawScopeId],
+  )
+  const richDetected = !streaming && shouldRenderRichHtml(text)
+  const richContent = useMemo(
+    () => (richDetected && !rawMode ? sanitizeTavernRichContent(text, `.${scopeClass}`) : null),
+    [richDetected, rawMode, text, scopeClass],
+  )
+  if (!richDetected) {
+    return (
+      <MarkdownText
+        text={text}
+        streaming={streaming}
+        labels={labels}
+        fileMentions={fileMentions}
+        pathImages={pathImages}
+        textInteractionSource={textInteractionSource}
+      />
+    )
+  }
+  return (
+    <div className={`${css.tavernRichWrap} ${scopeClass}`}>
+      {rawMode
+        ? (
+          <MarkdownText
+            text={text}
+            streaming={streaming}
+            labels={labels}
+            fileMentions={fileMentions}
+            pathImages={pathImages}
+            textInteractionSource={textInteractionSource}
+          />
+        )
+        : (
+          <>
+            {richContent !== null && richContent.scopedCss !== '' && (
+              <style>{richContent.scopedCss}</style>
+            )}
+            {richContent?.segments.map((segment, index) => (
+              segment.kind === 'markdown'
+                ? (
+                  <MarkdownText
+                    key={index}
+                    text={segment.text}
+                    streaming={false}
+                    labels={labels}
+                    fileMentions={fileMentions}
+                    pathImages={pathImages}
+                    textInteractionSource={textInteractionSource}
+                  />
+                )
+                : (
+                  <div
+                    key={index}
+                    className={css.tavernHtml}
+                    dangerouslySetInnerHTML={{ __html: segment.html }}
+                  />
+                )
+            ))}
+          </>
+        )}
+      <div className={css.tavernToggleRow}>
+        <button
+          type="button"
+          className={css.tavernToggleBtn}
+          onClick={() => { setRawMode(prev => !prev) }}
+        >
+          {rawMode ? t('tavern.richHtmlView') : t('tavern.rawMarkdownView')}
+        </button>
+      </div>
+    </div>
+  )
+}
 
 function ProcessReasoning({ hidden, reveal, useGroupAction, children }: {
   hidden: boolean

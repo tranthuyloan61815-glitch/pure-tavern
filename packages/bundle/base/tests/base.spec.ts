@@ -27,7 +27,7 @@ describe('dsh-base bundle', () => {
     )
     expect(Array.isArray(parsed)).toBe(true)
     // The base layer is one insert list over the empty profile root.
-    const rows = (parsed as { insert?: { id?: string; config?: Record<string, unknown>; disabled?: boolean }[] }[]).flatMap(
+    const rows = (parsed as { insert?: { id?: string; name?: string; config?: Record<string, unknown>; disabled?: boolean }[] }[]).flatMap(
       patch => patch.insert ?? [],
     )
     expect(rows.length).toBeGreaterThan(50)
@@ -48,6 +48,15 @@ describe('dsh-base bundle', () => {
       name: '@deepseek-ai/dsh-web-search-deepseek', config: { apiKeyEnv: 'DEEPSEEK_API_KEY' },
     })
     expect(rows.find(row => row.id === 'tool-web')?.config).toMatchObject({ fetch: true })
+    expect(rows.find(row => row.id === 'system-prompt')?.config).toMatchObject({
+      includeHarnessIdentity: false,
+      includeRuntimeContext: false,
+      personaPrefix: '',
+    })
+    expect(rows.find(row => row.id === 'tavern-asset-library')?.name).toBe('@deepseek-ai/dsh-tavern-asset-library')
+    expect(rows.find(row => row.id === 'tavern-domain-engine')?.name).toBe('@deepseek-ai/dsh-tavern-domain-engine')
+    expect(manifest.dependencies).toHaveProperty('@deepseek-ai/dsh-tavern-asset-library')
+    expect(manifest.dependencies).toHaveProperty('@deepseek-ai/dsh-tavern-domain-engine')
     expect(manifest.dependencies).not.toHaveProperty('@deepseek-ai/dsh-subagent-codex')
     expect(manifest.dependencies).not.toHaveProperty('@deepseek-ai/dsh-subagent-claude-code')
     expect(manifest.dependencies).toHaveProperty('@deepseek-ai/dsh-web-fetch-http')

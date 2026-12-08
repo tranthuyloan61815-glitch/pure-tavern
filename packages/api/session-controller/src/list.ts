@@ -48,8 +48,12 @@ export function applySessionListMetadata(
   state: SessionListMetadata,
   event: SessionEvent,
 ): SessionListMetadata {
-  const blank = state.blank && event.type !== 'turn/start'
-  const lastPromptAt = event.type === 'user/message' && event.data.source.kind === 'user'
+  const blank = state.blank
+    && event.type !== 'turn/start'
+    && event.type !== 'tavern/card-bound'
+    && event.type !== 'tavern/greeting'
+  const lastPromptAt = (event.type === 'user/message' && event.data.source.kind === 'user')
+    || ((event.type === 'tavern/card-bound' || event.type === 'tavern/greeting') && state.lastPromptAt === null)
     ? event.time
     : state.lastPromptAt
   return blank === state.blank && lastPromptAt === state.lastPromptAt
@@ -95,7 +99,7 @@ export class ApiSessionList {
       init: () => ({ blank: true, lastPromptAt: null }),
       apply: applySessionListMetadata,
       wire: { viewSchema: sessionListMetadataSchema, view: state => state },
-      stateVersion: 1,
+      stateVersion: 2,
     })
     await this.ctx.sessionProjections.register<'imageLimits', null>({
       key: 'imageLimits',

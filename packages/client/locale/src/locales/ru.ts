@@ -35,7 +35,7 @@ export const ru = {
   'expand': 'Развернуть',
   'back': 'Назад',
   'brand.localBuild': 'Локальная сборка DSH',
-  'workspace.defaultName': 'Рабочая область по умолчанию',
+  'workspace.defaultName': 'Сценарий по умолчанию',
   'unknown': 'Неизвестно',
   'none': 'Нет',
   'truncated': 'Усечено',

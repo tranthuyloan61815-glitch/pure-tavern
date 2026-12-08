@@ -80,6 +80,144 @@
   line-height: 18px;
 }
 
+.tavernRichWrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tavernToggleRow {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.tavernToggleBtn {
+  padding: 2px 8px;
+  border: 1px solid var(--dsw-alias-border-subtle, rgba(128, 128, 128, 0.25));
+  border-radius: var(--dsw-radius-sm, 6px);
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 11px;
+  line-height: 18px;
+  cursor: pointer;
+}
+
+.tavernToggleBtn:hover {
+  background: var(--dsw-alias-interactive-bg-hover, rgba(128, 128, 128, 0.12));
+  color: var(--dsw-alias-label-primary);
+}
+
+.tavernHtml {
+  color: var(--dsw-alias-label-primary);
+  font: var(--dsw-font-markdown-base);
+  font-size: var(--dsh-content-font-size, 14px);
+  line-height: calc(24px + var(--dsh-content-font-delta, 0px));
+  word-break: break-word;
+}
+
+.tavernHtml :global(p.tavern-prose) {
+  margin: 0 0 16px;
+}
+
+.tavernHtml :global(p.tavern-prose:last-child) {
+  margin-bottom: 0;
+}
+
+.tavernHtml :where(h1, h2, h3, h4) {
+  margin: 12px 0 8px;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+  color: var(--dsw-alias-label-primary);
+}
+
+.tavernHtml :where(h1, h2, h3, h4):first-child {
+  margin-top: 0;
+}
+
+.tavernHtml hr {
+  border: 0;
+  border-top: 1px dashed var(--dsw-alias-border-subtle, rgba(128, 128, 128, 0.25));
+  margin: 12px 0;
+}
+
+.tavernHtml blockquote {
+  margin: 8px 0;
+  padding: 4px 12px;
+  border-left: 3px solid var(--dsw-alias-border-subtle, rgba(128, 128, 128, 0.35));
+  color: var(--dsw-alias-label-secondary);
+}
+
+.tavernHtml pre {
+  white-space: pre-wrap;
+  word-break: break-word;
+  margin: 6px 0;
+  font: inherit;
+}
+
+.tavernHtml :where([id^="chat-ui-"]) {
+  margin: 8px 0;
+}
+
+.tavernHtml :global(.content-box) {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 6px;
+  padding: 8px 12px;
+  border: 1px solid var(--dsw-alias-border-subtle, rgba(128, 128, 128, 0.18));
+  border-radius: var(--dsw-radius-sm, 6px);
+  background: var(--dsw-alias-bg-secondary, rgba(128, 128, 128, 0.04));
+}
+
+.tavernHtml :global(.tk-r) {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 5px 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--dsw-alias-label-secondary);
+  border-bottom: 1px dashed var(--dsw-alias-border-subtle, rgba(128, 128, 128, 0.14));
+}
+
+.tavernHtml :global(.tk-r:last-child) {
+  border-bottom: 0;
+  padding-bottom: 0;
+}
+
+.tavernHtml :global(.tk-r:first-child) {
+  padding-top: 0;
+}
+
+.tavernHtml :global(.tk-r) > span {
+  color: var(--dsw-alias-label-primary);
+}
+
+.tavernHtml details {
+  padding: 8px 10px;
+  margin: 6px 0;
+  border: 1px solid var(--dsw-alias-border-subtle, rgba(128, 128, 128, 0.2));
+  border-radius: var(--dsw-radius-sm, 6px);
+  background: var(--dsw-alias-bg-secondary, rgba(128, 128, 128, 0.04));
+}
+
+.tavernHtml summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.tavernHtml table {
+  border-collapse: collapse;
+  width: 100%;
+}
+
+.tavernHtml th,
+.tavernHtml td {
+  padding: 6px 10px;
+  border: 1px solid var(--dsw-alias-border-subtle, rgba(128, 128, 128, 0.2));
+}
+
 /* Finalized footer offset (figma 43:32997); chrome lives in MessageIconActions. */
 .actions {
   margin-top: 16px;

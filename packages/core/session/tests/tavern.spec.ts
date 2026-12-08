@@ -1,0 +1,246 @@
+import { describe, expect, it } from 'vitest'
+import { Context } from '@deepseek-ai/cordis'
+import {
+  createAssistantMessage,
+  createSystemMessage,
+  createTavernGreetingMessage,
+  createUserMessage,
+  freezeMessage,
+} from '@deepseek-ai/dsh-llm'
+import SessionStore, {
+  KNOWN_SESSION_EVENT_TYPES,
+  Session,
+  SessionId,
+  SessionLogOffset,
+  foldSurface,
+  tavernMessageProjections,
+} from '@deepseek-ai/dsh-session'
+import { currentSessionMessageProjections } from '@deepseek-ai/dsh-session-format-catalog/message-projections'
+
+describe('Pure Tavern core session events and projections', () => {
+  it('registers all tavern first-class events in KNOWN_SESSION_EVENT_TYPES', () => {
+    for (const type of [
+      'tavern/card-bound',
+      'tavern/greeting',
+      'tavern/swipe-added',
+      'tavern/swipe-selected',
+      'tavern/message-edited',
+      'tavern/state-committed',
+    ]) {
+      expect(KNOWN_SESSION_EVENT_TYPES.has(type)).toBe(true)
+    }
+    expect(currentSessionMessageProjections).toEqual(expect.arrayContaining([...tavernMessageProjections]))
+  })
+
+  it('supports greeting surface nodes, swipe additions/switching, and in-place edits without external projection registration', () => {
+    const session = Session.create(SessionId('tavern-core-1'))
+    session.append('tavern/card-bound', {
+      cardId: 'card-aria',
+      cardName: 'Aria',
+      cardRevisionId: 'rev-1',
+      greetings: ['Welcome to the tavern, traveler.', 'Wait—you again?!'],
+      initialGreetingIndex: 0,
+      presetId: 'preset-roleplay',
+      worldInfoIds: ['wi-tavern'],
+    })
+
+    const greetingMsg = createTavernGreetingMessage({
+      cardId: 'card-aria',
+      cardName: 'Aria',
+      greetingIndex: 0,
+      greetingTotal: 2,
+      content: [{ type: 'text', text: 'Welcome to the tavern, traveler.' }],
+    })
+    const greetingEvent = session.append('tavern/greeting', {
+      cardId: 'card-aria',
+      cardName: 'Aria',
+      greetingIndex: 0,
+      greetingTotal: 2,
+      message: greetingMsg,
+    }, { surfaceOp: 'append' })
+
+    // 未发送任何用户消息即可直接投影出开场白助手消息
+    expect(session.surface.nodes).toEqual([greetingEvent.seq])
+    expect(session.deriveMessages()).toEqual([greetingMsg])
+
+    // 切换开场白到第 2 条
+    const altGreetingMsg = createTavernGreetingMessage({
+      cardId: 'card-aria',
+      cardName: 'Aria',
+      greetingIndex: 1,
+      greetingTotal: 2,
+      content: [{ type: 'text', text: 'Wait—you again?!' }],
+    })
+    session.append('tavern/swipe-selected', {
+      targetSeq: greetingEvent.seq,
+      swipeIndex: 1,
+      message: altGreetingMsg,
+    })
+    expect(session.deriveMessages()).toEqual([altGreetingMsg])
+
+    // 用户输入并生成助手主回复 + 第二条 Swipe + 原地编辑
+    const userEvent = session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: 'Pour me an ale.' }],
+      source: { kind: 'user' },
+    }), { surfaceOp: 'append' })
+
+    const assistantV1 = createAssistantMessage({
+      content: [{ type: 'text', text: 'She slides a foaming mug across the oak.' }],
+      source: { provider: 'mock', model: 'mock-rp' },
+    })
+    const assistantEvent = session.append('assistant/message', {
+      turn: 1,
+      step: 1,
+      message: assistantV1,
+      stream: [],
+    }, { surfaceOp: 'append' })
+
+    const assistantV2 = createAssistantMessage({
+      content: [{ type: 'text', text: 'She eyes your coin purse first.' }],
+      source: { provider: 'mock', model: 'mock-rp' },
+    })
+    session.append('tavern/swipe-added', {
+      targetSeq: assistantEvent.seq,
+      swipeIndex: 1,
+      turn: 1,
+      step: 1,
+      activate: true,
+      message: assistantV2,
+    })
+    expect(session.deriveMessages().map(m => m.content)).toEqual([
+      altGreetingMsg.content,
+      [{ type: 'text', text: 'Pour me an ale.' }],
+      assistantV2.content,
+    ])
+
+    // 切回 swipe 0，然后对用户消息执行原地编辑（不破坏 seq 与表面顺序）
+    session.append('tavern/swipe-selected', {
+      targetSeq: assistantEvent.seq,
+      swipeIndex: 0,
+      message: assistantV1,
+    })
+    const editedUser = createUserMessage({
+      content: [{ type: 'text', text: 'Two ales, please.' }],
+      source: { kind: 'tavern-edit', editor: 'user', baseKind: 'user' },
+    })
+    session.append('tavern/message-edited', {
+      targetSeq: userEvent.seq,
+      editor: 'user',
+      message: editedUser,
+    })
+
+    // 也支持用 tavern/message-edited 编辑带有 tavrn-edit 来源的系统消息
+    const sys = session.append('system/message', {
+      turn: 1,
+      step: 1,
+      message: createSystemMessage('Initial system.'),
+    }, { surfaceOp: 'append' })
+    const editedSys = freezeMessage({
+      id: sys.data.message.id,
+      role: 'system',
+      content: [{ type: 'text', text: 'Edited system.' }],
+      source: { kind: 'tavern-edit', editor: 'system', baseKind: 'system-prompt' },
+    })
+    session.append('tavern/message-edited', {
+      targetSeq: sys.seq,
+      editor: 'system',
+      message: editedSys,
+    })
+
+    session.append('tavern/state-committed', {
+      targetSeq: assistantEvent.seq,
+      turn: 1,
+      swipeIndex: 0,
+      variables: { gold: 10, trust: 2 },
+      summary: 'Initialized tavern ledger',
+    })
+
+    const derived = session.deriveMessages()
+    expect(derived.map(m => m.content)).toEqual([
+      altGreetingMsg.content,
+      editedUser.content,
+      assistantV1.content,
+      editedSys.content,
+    ])
+
+    // 离线 foldSurface 与 fromRestore 在未显式传递插件投影列表时也能正确重放
+    const offline = foldSurface(session.snapshotEvents())
+    expect(offline.nodes).toEqual([greetingEvent.seq, userEvent.seq, assistantEvent.seq, sys.seq])
+    expect(offline.projectedMessages.get(assistantEvent.seq)).toEqual(assistantV1)
+    expect(offline.projectedMessages.get(userEvent.seq)).toEqual(editedUser)
+  })
+
+  it('forks at an explicit swipe selection via SessionStore.forkAt without mutating parent history', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SessionStore)
+    const parent = ctx.sessions.create(SessionId('tavern-parent'))
+
+    const greeting = createTavernGreetingMessage({
+      cardId: 'card-1',
+      cardName: 'Bard',
+      greetingIndex: 0,
+      greetingTotal: 1,
+      content: [{ type: 'text', text: 'Song begins.' }],
+    })
+    parent.append('tavern/greeting', {
+      cardId: 'card-1',
+      cardName: 'Bard',
+      greetingIndex: 0,
+      greetingTotal: 1,
+      message: greeting,
+    }, { surfaceOp: 'append' })
+
+    const swipe0 = createAssistantMessage({
+      content: [{ type: 'text', text: 'Branch A reply' }],
+      source: { provider: 'mock', model: 'mock' },
+    })
+    const swipe1 = createAssistantMessage({
+      content: [{ type: 'text', text: 'Branch B reply' }],
+      source: { provider: 'mock', model: 'mock' },
+    })
+    const floor = parent.append('assistant/message', {
+      turn: 1,
+      step: 1,
+      message: swipe0,
+      stream: [],
+    }, { surfaceOp: 'append' })
+    parent.append('tavern/swipe-added', {
+      targetSeq: floor.seq,
+      swipeIndex: 1,
+      turn: 1,
+      step: 1,
+      activate: false,
+      message: swipe1,
+    })
+
+    // 父会话仍激活 Branch A
+    expect(parent.deriveMessages().map(m => m.content)).toEqual([
+      greeting.content,
+      swipe0.content,
+    ])
+
+    // 从该楼层以 Branch B 开新子会话
+    const child = ctx.sessions.forkAt(parent, {
+      boundary: floor.seq,
+      childSessionId: SessionId('tavern-child-branch-b'),
+      swipeSelection: {
+        targetSeq: floor.seq,
+        swipeIndex: 1,
+        message: swipe1,
+      },
+    })
+
+    expect(child.inheritedEventCount).toBe(SessionLogOffset(floor.seq + 1))
+    expect(child.deriveMessages().map(m => m.content)).toEqual([
+      greeting.content,
+      swipe1.content,
+    ])
+    // 父会话未被子分支修改
+    expect(parent.deriveMessages().map(m => m.content)).toEqual([
+      greeting.content,
+      swipe0.content,
+    ])
+
+    await ctx.fiber.dispose()
+  })
+})

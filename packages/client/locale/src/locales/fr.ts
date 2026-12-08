@@ -35,7 +35,7 @@ export const fr = {
   'expand': 'Développer',
   'back': 'Retour',
   'brand.localBuild': 'Version locale de DSH',
-  'workspace.defaultName': 'Espace de travail par défaut',
+  'workspace.defaultName': 'Scénario par défaut',
   'unknown': 'Inconnu',
   'none': 'Aucun',
   'truncated': 'Tronqué',

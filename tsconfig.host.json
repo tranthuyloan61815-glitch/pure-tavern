@@ -604,6 +604,9 @@
     { "path": "./apps/cli" },
     { "path": "./apps/plugin-market-generator" },
     { "path": "./apps/desktop-host" },
-    { "path": "./apps/desktop/tsconfig.host.json" }
+    { "path": "./apps/desktop/tsconfig.host.json" },
+    { "path": "./packages/tavern/asset-library" },
+    { "path": "./packages/tavern/domain-engine" },
+    { "path": "./packages/tavern/client-ui/tsconfig.host.json" }
   ]
 }

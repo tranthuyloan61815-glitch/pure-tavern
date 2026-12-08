@@ -207,6 +207,15 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'session/title-invalid': { readonly sessionId: SessionId }
     'session/fork-unavailable': { readonly sessionId: SessionId }
     'session/migration-required': { readonly sessionId: SessionId }
+    'session/truncation-conflict': {
+      readonly sessionId: SessionId
+      readonly expectedGeneration: number
+      readonly actualGeneration: number
+    }
+    'session/tavern-target-not-found': {
+      readonly sessionId: SessionId
+      readonly targetSeq: number
+    }
     'subagent/not-found': {
       readonly parentSessionId: SessionId
       readonly childSessionId: SessionId
@@ -385,6 +394,140 @@ export interface SessionOpenWorkspacePathRequest {
 /** Confirmation that the Host handed a workspace path to its native opener. */
 export interface SessionOpenWorkspacePathValue {
   readonly opened: true
+}
+
+/** 绑定角色卡并写入开场白请求。 */
+export interface SessionBindCardRequest {
+  readonly sessionId: SessionId
+  readonly cardId: string
+  readonly cardName: string
+  readonly cardRevisionId?: string
+  readonly greetings?: readonly string[]
+  readonly initialGreetingIndex?: number
+  readonly presetId?: string
+  readonly worldInfoIds?: readonly string[]
+  readonly regexIds?: readonly string[]
+  readonly characterBookName?: string
+  readonly userName?: string
+  /** 若当前会话已有开场白楼层，是否原地通过投影切换为新卡开场白（默认 true）。 */
+  readonly rebindGreeting?: boolean
+}
+
+/** 绑定角色卡响应。 */
+export interface SessionBindCardValue {
+  readonly cardBoundSeq: number
+  readonly greetingSeq?: number
+}
+
+/** 在指定开场白或助手楼层切换激活 Swipe 请求。 */
+export interface SessionSelectSwipeRequest {
+  readonly sessionId: SessionId
+  readonly targetSeq: number
+  readonly swipeIndex: number
+}
+
+/** 切换激活 Swipe 响应。 */
+export interface SessionSelectSwipeValue {
+  readonly seq: number
+  readonly swipeIndex: number
+}
+
+/** 触发对开场白或助手楼层重生成（新增激活 Swipe）请求。 */
+export interface SessionRegenerateSwipeRequest {
+  readonly sessionId: SessionId
+  readonly targetSeq: number
+  readonly guidance?: string
+}
+
+/** 重生成触发回执。 */
+export interface SessionRegenerateSwipeValue {
+  readonly accepted: true
+  readonly targetSeq: number
+  readonly swipeIndex: number
+}
+
+/** 触发楼层续写或从开场白续发回复请求。 */
+export interface SessionContinueMessageRequest {
+  readonly sessionId: SessionId
+  readonly targetSeq?: number
+  readonly swipeIndex?: number
+  /** 为 true 时从开场白等既有位置直接开启新一轮回复，而非原地续写文本。 */
+  readonly replyAsNewTurn?: boolean
+}
+
+/** 续写触发回执。 */
+export interface SessionContinueMessageValue {
+  readonly accepted: true
+}
+
+/** 原地编辑指定楼层消息内容请求。 */
+export interface SessionEditMessageRequest {
+  readonly sessionId: SessionId
+  readonly targetSeq: number
+  readonly text: string
+  readonly swipeIndex?: number
+  readonly editor?: 'user' | 'assistant' | 'system'
+  readonly preserveAttachments?: boolean
+}
+
+/** 原地编辑完成响应。 */
+export interface SessionEditMessageValue {
+  readonly seq: number
+}
+
+/** 物理截断（回滚删除楼层）请求。 */
+export interface SessionTruncateToFloorRequest {
+  readonly sessionId: SessionId
+  readonly retainedCount: number
+  readonly expectedGeneration?: number
+  readonly reactivate?: boolean
+}
+
+/** 物理截断结果响应。 */
+export interface SessionTruncateToFloorValue {
+  readonly generation: number
+  readonly retainedCount: number
+}
+
+/** 围绕指定 Swipe 边界开新分支请求。 */
+export interface SessionForkAtSwipeRequest {
+  readonly sessionId: SessionId
+  readonly atSeq?: number
+  readonly swipeSelection?: {
+    readonly targetSeq: number
+    readonly swipeIndex: number
+  }
+}
+
+/** 经典 SillyTavern 导入单楼层结构。 */
+export interface TavernImportMessageInput {
+  readonly role: 'user' | 'assistant' | 'system'
+  readonly text: string
+  readonly name?: string
+  readonly swipes?: readonly string[]
+  readonly swipeIndex?: number
+}
+
+/** 导入 SillyTavern 经典聊天记录请求。 */
+export interface SessionImportClassicChatRequest {
+  readonly sessionId?: SessionId
+  readonly cwd?: string
+  readonly format?: 'jsonl' | 'json'
+  readonly cardId?: string
+  readonly cardName?: string
+  readonly cardRevisionId?: string
+  readonly greetings?: readonly string[]
+  readonly initialGreetingIndex?: number
+  readonly presetId?: string
+  readonly worldInfoIds?: readonly string[]
+  readonly regexIds?: readonly string[]
+  readonly messages: readonly TavernImportMessageInput[]
+}
+
+/** 导入结果响应。 */
+export interface SessionImportClassicChatValue {
+  readonly sessionId: SessionId
+  readonly importedCount: number
 }
 
 /** Client-minted prompt identity used to reconcile optimistic and durable messages. */

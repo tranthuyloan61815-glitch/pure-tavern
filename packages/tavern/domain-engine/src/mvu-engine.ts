@@ -1,0 +1,366 @@
+/**
+ * Community-compatible MagVarUpdate (MVU) variable engine:
+ * 1. Extracts `[initvar]` initial state across BOTH global World Info & card books.
+ * 2. Extracts `[mvu_update]` rules across BOTH global World Info & card books.
+ * 3. Parses `<UpdateVariable>` / `<mvu>` inline commands (`_.set`, `_.add`,
+ *    `_.assign`, `_.insert`, `_.remove`, `_.unset`, JSON Patch arrays).
+ * 4. Applies commands safely against `__proto__`/`constructor`/`prototype` pollution
+ *    and computes structural semantic diffs + strips protocol blocks for display.
+ *
+ * @module @deepseek-ai/dsh-tavern-domain-engine/mvu-engine
+ */
+
+import type { MvuCommand, MvuDiffEntry, TavernJsonValue, TavernVarMap, TavernWorldInfoEntry } from './types.ts'
+
+function deepClone<T>(val: T): T {
+  return val === undefined ? val : (JSON.parse(JSON.stringify(val)) as T)
+}
+
+/** Coerce an arbitrary runtime object cleanly into a strict JSON map without undefined keys. */
+export function toTavernVarMap(input: unknown): TavernVarMap {
+  if (input === null || input === undefined || typeof input !== 'object' || Array.isArray(input)) {
+    return {}
+  }
+  const clean: unknown = JSON.parse(JSON.stringify(input))
+  return clean !== null && typeof clean === 'object' && !Array.isArray(clean)
+    ? (clean as Record<string, TavernJsonValue>)
+    : {}
+}
+
+function splitPath(rawPath: string): string[] {
+  const str = rawPath.trim()
+  if (!str) return []
+  const parts = str.startsWith('/')
+    ? str.slice(1).split('/').filter(Boolean).map(s => s.replaceAll('~1', '/').replaceAll('~0', '~'))
+    : str.split('.').filter(Boolean)
+  if (parts.some(p => p === '__proto__' || p === 'constructor' || p === 'prototype')) return []
+  return parts
+}
+
+/** Validate that `rawPath` contains no prototype-traversal segments and stays bounded. */
+export function isSafeMvuPath(rawPath: string): boolean {
+  if (typeof rawPath !== 'string' || rawPath.length > 1024) return false
+  const parts = splitPath(rawPath)
+  return parts.length > 0 && parts.length <= 32
+}
+
+function canWriteKey(container: unknown, key: string): boolean {
+  return !Array.isArray(container) || (/^(?:0|[1-9]\d*)$/u.test(key) && Number(key) <= container.length)
+}
+
+/** Safely traverse nested MVU variable paths using `Object.hasOwn`. */
+export function getByPath(obj: unknown, rawPath: string): unknown {
+  const parts = splitPath(rawPath)
+  let cur: unknown = obj
+  for (const p of parts) {
+    if (cur === null || cur === undefined || typeof cur !== 'object' || !Object.hasOwn(cur, p)) return undefined
+    cur = (cur as Record<string, unknown>)[p]
+  }
+  return cur
+}
+
+function setByPath(obj: Record<string, unknown>, rawPath: string, value: unknown): boolean {
+  const parts = splitPath(rawPath)
+  if (parts.length === 0) return false
+  let cur: Record<string, unknown> = obj
+  for (let i = 0; i < parts.length - 1; i++) {
+    const k = parts[i]
+    if (k === undefined || !canWriteKey(cur, k)) return false
+    const existing = Object.hasOwn(cur, k) ? cur[k] : undefined
+    if (existing === null || existing === undefined || typeof existing !== 'object') {
+      cur[k] = {}
+    }
+    cur = cur[k] as Record<string, unknown>
+  }
+  const last = parts.at(-1)
+  if (last === undefined || !canWriteKey(cur, last)) return false
+  cur[last] = value
+  return true
+}
+
+function removeByPath(obj: Record<string, unknown>, rawPath: string): boolean {
+  const parts = splitPath(rawPath)
+  if (parts.length === 0) return false
+  let cur: unknown = obj
+  for (let i = 0; i < parts.length - 1; i++) {
+    const k = parts[i]
+    if (k === undefined || cur === null || cur === undefined || typeof cur !== 'object' || !Object.hasOwn(cur, k)) {
+      return false
+    }
+    cur = (cur as Record<string, unknown>)[k]
+  }
+  if (cur === null || cur === undefined || typeof cur !== 'object') return false
+  const last = parts.at(-1)
+  if (last === undefined) return false
+  if (Array.isArray(cur)) {
+    const idx = Number(last)
+    if (canWriteKey(cur, last) && idx < cur.length) {
+      cur.splice(idx, 1)
+      return true
+    }
+    return false
+  }
+  if (Object.hasOwn(cur, last)) {
+    return Reflect.deleteProperty(cur, last)
+  }
+  return false
+}
+
+/**
+ * Extract merged initial MVU JSON state from World Info entries tagged with `[initvar]`
+ * across both global books and card books (even if `enabled === false`).
+ * @param entries - Merged global and card-bound World Info entries.
+ * @returns Initial variable object or null when none present.
+ */
+export function extractInitVar(entries: readonly TavernWorldInfoEntry[] = []): TavernVarMap | null {
+  let merged: TavernVarMap | null = null
+  for (const entry of entries) {
+    if (!/\[initvar\]/iu.test(entry.comment)) continue
+    const content = entry.content.trim()
+    if (!content) continue
+    try {
+      const cleaned = content.replace(/^```(?:json)?\s*/iu, '').replace(/```\s*$/iu, '').trim()
+      const parsed: unknown = JSON.parse(cleaned)
+      if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const cleanParsed = toTavernVarMap(parsed)
+        const base: TavernVarMap = merged ?? {}
+        merged = { ...base, ...cleanParsed }
+      }
+    } catch {
+      // Skip malformed initvar entry cleanly.
+    }
+  }
+  return merged
+}
+
+/**
+ * Extract all `[mvu_update]` rules across both global World Info books and card books.
+ * @param entries - Merged global and card-bound World Info entries.
+ * @returns Combined MVU rule prompt text.
+ */
+export function extractMvuUpdateRules(entries: readonly TavernWorldInfoEntry[] = []): string {
+  const rules: string[] = []
+  for (const entry of entries) {
+    if (!/\[mvu_update\]/iu.test(entry.comment)) continue
+    const content = entry.content.trim()
+    if (content) rules.push(content)
+  }
+  return rules.join('\n\n')
+}
+
+function parseJsLiteral(raw: string): unknown {
+  const s = raw.trim()
+  if (!s) return undefined
+  try {
+    return JSON.parse(s)
+  } catch {
+    const cleaned = s.replace(/;$/u, '').trim()
+    if ((cleaned.startsWith("'") && cleaned.endsWith("'")) || (cleaned.startsWith('"') && cleaned.endsWith('"'))) {
+      return cleaned.slice(1, -1).replaceAll("\\'", "'").replaceAll('\\"', '"')
+    }
+    if (cleaned === 'true') return true
+    if (cleaned === 'false') return false
+    if (cleaned === 'null') return null
+    if (/^-?\d+(?:\.\d+)?$/u.test(cleaned)) return Number(cleaned)
+    return cleaned
+  }
+}
+
+function splitTopLevelArgs(argStr: string): string[] {
+  const args: string[] = []
+  let cur = ''
+  let quote: string | null = null
+  let depth = 0
+  for (let i = 0; i < argStr.length; i++) {
+    const ch = argStr[i] ?? ''
+    const prev = i > 0 ? (argStr[i - 1] ?? '') : ''
+    if (quote !== null) {
+      cur += ch
+      if (ch === quote && prev !== '\\') quote = null
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch
+      cur += ch
+      continue
+    }
+    if (ch === '{' || ch === '[' || ch === '(') depth++
+    else if (ch === '}' || ch === ']' || ch === ')') depth = Math.max(0, depth - 1)
+    if (ch === ',' && depth === 0) {
+      args.push(cur.trim())
+      cur = ''
+      continue
+    }
+    cur += ch
+  }
+  if (cur.trim()) args.push(cur.trim())
+  return args
+}
+
+function normalizeOp(rawOp: unknown): MvuCommand | null {
+  if (rawOp === null || typeof rawOp !== 'object') return null
+  const obj = rawOp as Record<string, unknown>
+  if (typeof obj['path'] !== 'string') return null
+  const rawKind = (typeof obj['op'] === 'string' ? obj['op'] : 'set').toLowerCase()
+  const op: MvuCommand['op'] = rawKind === 'add'
+    ? 'add'
+    : rawKind === 'assign'
+      ? 'assign'
+      : rawKind === 'insert'
+        ? 'insert'
+        : (rawKind === 'remove' || rawKind === 'unset')
+          ? 'remove'
+          : 'set'
+  return op === 'remove' ? { op, path: obj['path'] } : { op, path: obj['path'], value: obj['value'] }
+}
+
+/**
+ * Parse inline MVU update directives from `<UpdateVariable>` / `<mvu>` blocks or
+ * bare `_.set/add/assign/insert/remove/unset(...)` calls.
+ * @param text - Assistant output text.
+ * @returns Normalized MVU mutation commands in source order.
+ */
+export function parseInlineMvuCommands(text: string): MvuCommand[] {
+  if (typeof text !== 'string' || !text) return []
+  const blocks: string[] = []
+  const tagRe = /<(?:UpdateVariable|mvu)>([\s\S]*?)<\/(?:UpdateVariable|mvu)>/giu
+  let m: RegExpExecArray | null
+  while ((m = tagRe.exec(text)) !== null) {
+    blocks.push(m[1] ?? '')
+  }
+
+  const scanSource = blocks.length > 0 ? blocks.join('\n') : text
+  const ops: MvuCommand[] = []
+
+  for (const blk of blocks) {
+    const trimmed = blk.trim().replace(/^```(?:json)?\s*/iu, '').replace(/```\s*$/iu, '').trim()
+    if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+      try {
+        const parsed = JSON.parse(trimmed) as { operations?: unknown } | unknown[]
+        const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed.operations) ? parsed.operations : []
+        if (list.length > 0) {
+          for (const candidate of list) {
+            const norm = normalizeOp(candidate)
+            if (norm !== null) ops.push(norm)
+          }
+          continue
+        }
+      } catch {
+        // Fall through to `_.op(...)` parser.
+      }
+    }
+  }
+
+  const callRe = /_\.(set|add|assign|insert|remove|unset)\s*\(/gu
+  let cm: RegExpExecArray | null
+  while ((cm = callRe.exec(scanSource)) !== null) {
+    const opName = cm[1] ?? ''
+    let i = cm.index + cm[0].length
+    let depth = 1
+    let quote: string | null = null
+    while (i < scanSource.length && depth > 0) {
+      const ch = scanSource[i] ?? ''
+      const prev = i > 0 ? (scanSource[i - 1] ?? '') : ''
+      if (quote !== null) {
+        if (ch === quote && prev !== '\\') quote = null
+      } else if (ch === '"' || ch === "'") {
+        quote = ch
+      } else if (ch === '(') {
+        depth++
+      } else if (ch === ')') {
+        depth--
+      }
+      i++
+    }
+    if (depth !== 0) continue
+    const inner = scanSource.slice(cm.index + cm[0].length, i - 1)
+    const args = splitTopLevelArgs(inner)
+    const firstArg = args[0]
+    if (firstArg === undefined) continue
+    const pathVal = parseJsLiteral(firstArg)
+    const path = typeof pathVal === 'string' || typeof pathVal === 'number' ? String(pathVal) : ''
+    if (!path) continue
+
+    if (opName === 'remove' || opName === 'unset') {
+      ops.push({ op: 'remove', path })
+    } else if (args.length >= 2) {
+      const valArg = (args.length >= 3 && opName === 'set' ? args[2] : args[1]) ?? ''
+      ops.push({ op: opName as MvuCommand['op'], path, value: parseJsLiteral(valArg) })
+    }
+  }
+
+  return ops
+}
+
+/** Apply MVU commands deterministically, returning the updated clone and structural diffs. */
+export function applyMvuCommands(
+  baseState: TavernVarMap,
+  commands: readonly MvuCommand[],
+): { readonly nextState: TavernVarMap; readonly changes: readonly MvuDiffEntry[] } {
+  const nextState: TavernVarMap = deepClone(toTavernVarMap(baseState))
+  const changes: MvuDiffEntry[] = []
+
+  for (const cmd of commands) {
+    if (!isSafeMvuPath(cmd.path)) continue
+    const before = getByPath(nextState, cmd.path)
+    if (cmd.op === 'remove') {
+      if (removeByPath(nextState, cmd.path)) {
+        changes.push({ kind: 'remove', path: cmd.path, before })
+      }
+      continue
+    }
+    if (cmd.op === 'add') {
+      const prevNum = typeof before === 'number' ? before : Number(before ?? 0)
+      const delta = typeof cmd.value === 'number' ? cmd.value : Number(cmd.value ?? 0)
+      const after = (Number.isFinite(prevNum) ? prevNum : 0) + (Number.isFinite(delta) ? delta : 0)
+      setByPath(nextState, cmd.path, after)
+      changes.push({ kind: 'add', path: cmd.path, before, after })
+      continue
+    }
+    if (cmd.op === 'assign') {
+      const baseObj = before !== null && typeof before === 'object' && !Array.isArray(before)
+        ? (before as Record<string, unknown>)
+        : {}
+      const patchObj = cmd.value !== null && typeof cmd.value === 'object' && !Array.isArray(cmd.value)
+        ? (cmd.value as Record<string, unknown>)
+        : {}
+      const after: Record<string, unknown> = { ...baseObj }
+      for (const [k, v] of Object.entries(patchObj)) {
+        if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue
+        after[k] = v
+      }
+      setByPath(nextState, cmd.path, after)
+      changes.push({ kind: 'change', path: cmd.path, before, after })
+      continue
+    }
+    if (cmd.op === 'insert') {
+      const arr = Array.isArray(before) ? (before as readonly unknown[]).slice() : []
+      arr.push(cmd.value)
+      setByPath(nextState, cmd.path, arr)
+      changes.push({ kind: 'add', path: cmd.path, before, after: arr })
+      continue
+    }
+    setByPath(nextState, cmd.path, cmd.value)
+    changes.push({ kind: before === undefined ? 'add' : 'set', path: cmd.path, before, after: cmd.value })
+  }
+
+  return { nextState, changes }
+}
+
+/** Remove `<UpdateVariable>` and `<mvu>` protocol blocks from visible prose. */
+export function stripMvuProtocolBlocks(text: string): string {
+  if (typeof text !== 'string' || !text) return ''
+  return text
+    .replace(/<(?:UpdateVariable|mvu)>[\s\S]*?<\/(?:UpdateVariable|mvu)>/giu, '')
+    .replace(/\n{3,}/gu, '\n\n')
+    .trim()
+}
+
+/** Summarize flattened variable changes into a human-readable line. */
+export function summarizeMvuChanges(changes: readonly MvuDiffEntry[]): string {
+  if (changes.length === 0) return ''
+  return changes
+    .slice(0, 6)
+    .map(c => c.kind === 'remove' ? `-${c.path}` : `${c.path}=${JSON.stringify(c.after)}`)
+    .join(', ')
+}

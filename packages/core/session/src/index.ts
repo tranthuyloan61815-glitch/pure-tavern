@@ -22,9 +22,10 @@ import { foldRequestHeader } from './request-header.ts'
 import { ToolHistoryProjection } from './tool-history.ts'
 import type { ToolHistory } from '@deepseek-ai/dsh-llm'
 
-import { buildForkSeed } from './fork.ts'
+import { buildForkSeed, buildSwipeForkSeed, type TavernSwipeForkSelection } from './fork.ts'
 
-export { buildForkSeed } from './fork.ts'
+export { buildForkSeed, buildSwipeForkSeed } from './fork.ts'
+export type { TavernSwipeForkSelection } from './fork.ts'
 export * from './types.ts'
 export { SessionPreparation } from './preparation.ts'
 export type { SessionPreparationOptions } from './preparation.ts'
@@ -32,6 +33,7 @@ export type { AssistantMessage, DeveloperMessage, SystemMessage, ToolResultMessa
 export { interruptedTurnClosers, ToolCallRecovery, TOOL_NOT_STARTED, TOOL_OUTCOME_UNKNOWN } from './repair.ts'
 export type { SessionSurface, SurfaceFoldReplacement, SurfaceFoldResult, SessionMessageProjection, SessionMessageProjectionContext } from './surface.ts'
 export { deriveEventMessage, foldSurface, isAppendSurfaceEvent, isReplacementSurfaceEvent, isSurfaceEvent, isSurfaceEligibleType } from './surface.ts'
+export { tavernMessageProjections, tavernMessageEditedProjection, tavernSwipeAddedProjection, tavernSwipeSelectedProjection } from './tavern-projections.ts'
 export { canonicalHeader, foldRequestHeader, headerEquals } from './request-header.ts'
 export { KNOWN_SESSION_EVENT_TYPES } from './known-event-types.ts'
 
@@ -241,6 +243,7 @@ function assertSessionEventEnvelope(value: unknown, index: number): asserts valu
     case 'assistant/attempt':
     case 'assistant/message':
     case 'tool/result':
+    case 'tavern/greeting':
       assertCurrentLlmShape(event, index)
       break
   }
@@ -322,7 +325,7 @@ function assertAdapterDefaults(
 /** The surface event types whose payload carries an identified message. */
 function isMessageEventType(type: unknown): type is SurfaceEventType {
   return type === 'developer/message' || type === 'system/message' || type === 'user/message'
-    || type === 'assistant/message' || type === 'tool/result'
+    || type === 'assistant/message' || type === 'tool/result' || type === 'tavern/greeting'
 }
 
 const MESSAGE_ROLE_BY_TYPE: Record<SurfaceEventType, Message['role']> = {
@@ -331,6 +334,7 @@ const MESSAGE_ROLE_BY_TYPE: Record<SurfaceEventType, Message['role']> = {
   'user/message': 'user',
   'assistant/message': 'assistant',
   'tool/result': 'tool',
+  'tavern/greeting': 'assistant',
 }
 
 /** Validate only the event-specific invariants needed to safely replay a message. */
@@ -363,16 +367,33 @@ function assertMessageEventShape(event: Record<string, unknown>, subject: string
   }
   const sourceRecord = source as Record<string, unknown>
   if (type === 'system/message') {
-    if (sourceRecord['kind'] !== 'system-prompt') {
+    if (sourceRecord['kind'] !== 'system-prompt'
+      && sourceRecord['kind'] !== 'tavern-edit'
+      && sourceRecord['kind'] !== 'tavern-import') {
       throw new Error(`${subject} message must have system-prompt source`)
     }
     return
   }
-  if (type === 'assistant/message') {
-    if (sourceRecord['kind'] !== 'model' || !hasProviderModel(sourceRecord)) {
-      throw new Error(`${subject} message must have model source`)
+  if (type === 'tavern/greeting') {
+    if (sourceRecord['kind'] !== 'tavern-greeting'
+      || typeof sourceRecord['cardId'] !== 'string'
+      || sourceRecord['cardId'] === '') {
+      throw new Error(`${subject} message must have tavern-greeting source`)
     }
     return
+  }
+  if (type === 'assistant/message') {
+    const kind = sourceRecord['kind']
+    if (kind === 'model') {
+      if (!hasProviderModel(sourceRecord)) {
+        throw new Error(`${subject} message must have model source`)
+      }
+      return
+    }
+    if (kind === 'tavern-import' || kind === 'tavern-edit') {
+      return
+    }
+    throw new Error(`${subject} message must have model source`)
   }
   if (type !== 'tool/result') return
   if (sourceRecord['kind'] !== 'tool'
@@ -1489,6 +1510,39 @@ export class SessionStore extends Service {
     const events = liveSource.snapshotEvents()
     const resolved = this._forkBoundary(liveSource.id, events, boundary)
     const seed = resolved === undefined ? [] : buildForkSeed(events, resolved)
+    return this.create(childSessionId, {
+      seed,
+      inheritedEventCount: SessionLogOffset(resolved === undefined ? 0 : resolved + 1),
+      meta: {
+        ...liveSource.header.cwd !== undefined ? { cwd: liveSource.header.cwd } : {},
+        isSeeded: true,
+      },
+    })
+  }
+
+  /**
+   * 纯酒馆分支创建：围绕指定事件边界与激活候选分支（Swipe）克隆独立子会话，
+   * 保留父会话分支点之前的历史与变量状态而不回流修改父日志。
+   */
+  forkAt(
+    source: SessionForkSource,
+    options?: {
+      readonly boundary?: SessionSeq
+      readonly childSessionId?: SessionId
+      readonly swipeSelection?: TavernSwipeForkSelection
+    },
+  ): Session {
+    const childSessionId = options?.childSessionId
+    if (childSessionId !== undefined && this.get(childSessionId) !== undefined) {
+      throw new SessionForkError(`session "${childSessionId}" already exists`, 'SESSION_ALREADY_EXISTS')
+    }
+    const liveSource = this._resolveForkSource(source)
+    // oxlint-disable-next-line typescript/no-deprecated -- Existing fork snapshot read; matches fork().
+    const events = liveSource.snapshotEvents()
+    const resolved = this._forkBoundary(liveSource.id, events, options?.boundary)
+    const seed = resolved === undefined
+      ? []
+      : buildSwipeForkSeed(events, resolved, options?.swipeSelection)
     return this.create(childSessionId, {
       seed,
       inheritedEventCount: SessionLogOffset(resolved === undefined ? 0 : resolved + 1),

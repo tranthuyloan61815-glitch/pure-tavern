@@ -1,0 +1,489 @@
+import type { Context as ClientContext } from '@deepseek-ai/cordis'
+import type {} from '@deepseek-ai/dsh-api-session-controller/client'
+import type {} from '@deepseek-ai/dsh-api-workspace-controller/client'
+import { workspaceDisplayTitle } from '@deepseek-ai/dsh-api-workspace-controller/default-workspace'
+import type {} from '@deepseek-ai/dsh-client-locale/client'
+import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
+import type {} from '@deepseek-ai/dsh-client-ui-context-menu'
+import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
+import { IconSlidersTwoOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
+import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
+import type {} from '@deepseek-ai/dsh-client-ui-session/client'
+import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
+import type { SidebarRightTabDefinition } from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
+import type {} from '@deepseek-ai/dsh-client-ui-slots'
+import type { DirectoryFlowSlotName } from '@deepseek-ai/dsh-client-ui-workspace/client'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import type {
+  TavernCardSummary,
+  TavernPreset,
+  TavernQuickReply,
+  TavernScenarioProfile,
+} from '@deepseek-ai/dsh-tavern-asset-library/types'
+import { applyTavernThemeToDocument, tavernApi } from './api.ts'
+import { en, TAVERN_UI_NS, zh } from './locales.ts'
+import { TavernBrandMark, TavernMvuTitle, TavernSidebarBrandName, TavernStudioTitle } from './TavernBrandMark.tsx'
+import { TavernComposerDock, TavernHeroOptions, type TavernDockInjected } from './TavernDockControls.tsx'
+import { TavernMvuPanel, type TavernMvuInjected } from './TavernMvuPanel.tsx'
+import {
+  TavernScenarioCreateModal,
+  TavernScenarioEditOverlay,
+  TavernScenarioHoverBadge,
+  type TavernScenarioEditTarget,
+} from './TavernScenarioModal.tsx'
+import { TavernQuickStartOverlay, type TavernQuickStartTarget } from './TavernQuickStartModal.tsx'
+import {
+  SCENARIOS_PANEL_ID,
+  TavernScenariosNavIcon,
+  TavernScenariosPage,
+  isDefaultWorkshopPath,
+  type TavernScenariosInjected,
+} from './TavernScenariosPage.tsx'
+import { TavernStudioPanel, type TavernStudioInjected, type TavernStudioSubTab } from './TavernStudioPanel.tsx'
+
+export type { TavernUiKey } from './locales.ts'
+export type { TavernStudioSubTab, TavernStudioInjected } from './TavernStudioPanel.tsx'
+export type { TavernMvuInjected } from './TavernMvuPanel.tsx'
+export type { TavernDockInjected } from './TavernDockControls.tsx'
+export type { TavernScenariosInjected } from './TavernScenariosPage.tsx'
+export { TavernBrandMark } from './TavernBrandMark.tsx'
+export { TavernMvuPanel } from './TavernMvuPanel.tsx'
+export { TavernStudioPanel } from './TavernStudioPanel.tsx'
+export { TavernComposerDock, TavernHeroOptions } from './TavernDockControls.tsx'
+export {
+  TavernScenarioCreateModal,
+  TavernScenarioEditOverlay,
+  TavernScenarioHoverBadge,
+} from './TavernScenarioModal.tsx'
+export { SCENARIOS_PANEL_ID, TavernScenariosNavIcon, TavernScenariosPage } from './TavernScenariosPage.tsx'
+export { applyTavernThemeToDocument, parseClassicChatClientText, tavernApi, tavernCardAvatarUrl } from './api.ts'
+
+/** 右侧栏工作室页签 Kind。 */
+export const TAVERN_STUDIO_KIND = 'tavern-studio'
+/** 右侧栏工作室注册 ID。 */
+export const TAVERN_STUDIO_ID = '@deepseek-ai/dsh-tavern-client-ui/studio'
+/** 右侧栏 MVU 面板 Kind。 */
+export const TAVERN_MVU_KIND = 'tavern-mvu'
+/** 右侧栏 MVU 面板注册 ID。 */
+export const TAVERN_MVU_ID = '@deepseek-ai/dsh-tavern-client-ui/mvu'
+
+declare module '@deepseek-ai/dsh-client-ui-sidebar-right/client' {
+  interface SidebarRightTabParamsMap {
+    'tavern-studio': { readonly tab?: TavernStudioSubTab | undefined; readonly sessionId?: SessionId | undefined }
+    'tavern-mvu': { readonly sessionId?: SessionId | undefined }
+  }
+}
+
+declare module '@deepseek-ai/cordis' {
+  interface Events {
+    /** 请求打开右侧 MVU 状态检查与手动编辑面板。 */
+    'tavern/open-mvu'(sessionId: SessionId): void
+    /** 请求打开右侧酒馆资产与世界工作室面板。 */
+    'tavern/open-studio'(sessionId: SessionId): void
+  }
+}
+
+/** 声明 Pure Tavern 浏览器 UI 插件依赖的服务列表。 */
+export const inject = [
+  'slots',
+  'locale',
+  'layout',
+  'sidebarRight',
+  'sidebarRightTabs',
+  'sessions',
+  'workspaces',
+  'contextMenus',
+  'uiConversation',
+  'uiWorkspace',
+  'uiSession',
+]
+
+/**
+ * 注册 Pure Tavern 浏览器客户端完整插件：
+ * - 右侧边栏「酒馆工作室」(`tavern-studio`) 与「MVU 状态面板」(`tavern-mvu`)
+ * - 首屏 Pure Tavern 品牌徽标 (`conversation.hero.brand.mark`)
+ * - 空白新会话快速选卡与经典记录导入入口 (`conversation.hero.options`)
+ * - 输入栏下方 Quick Replies 与快捷弹窗条目 (`conversation.composer.dock`)
+ * - 激活主题自动加载与应用
+ * @param ctx - 客户端根上下文。
+ */
+export function apply(ctx: ClientContext): void {
+  ctx.effect(
+    () => ctx.locale.register(TAVERN_UI_NS, {
+      zh,
+      en,
+      ja: en,
+      es: en,
+      fr: en,
+      de: en,
+      ru: en,
+      pt: en,
+    }),
+    'tavern-client-ui: dictionaries',
+  )
+  const t = ctx.locale.bind(TAVERN_UI_NS)
+  const quickRepliesStore = createSnapshotStore<readonly TavernQuickReply[]>([])
+  const scenariosStore = createSnapshotStore<readonly TavernScenarioProfile[]>([])
+  const cardsStore = createSnapshotStore<readonly TavernCardSummary[]>([])
+  const presetsStore = createSnapshotStore<readonly TavernPreset[]>([])
+  const scenarioEditTarget = createSnapshotStore<TavernScenarioEditTarget | null>(null)
+  const quickStartTarget = createSnapshotStore<TavernQuickStartTarget | null>(null)
+
+  const refreshScenarioMetadata = async (): Promise<void> => {
+    try {
+      const [nextScenarios, nextCards, nextPresets] = await Promise.all([
+        tavernApi.listScenarios(),
+        tavernApi.listCards(),
+        tavernApi.listPresets(),
+      ])
+      scenariosStore.set(nextScenarios)
+      cardsStore.set(nextCards)
+      presetsStore.set(nextPresets)
+    } catch {
+      // 忽略启动阶段网络暂态波动
+    }
+  }
+
+  /** 在默认工作坊下开启「剧本制作模式」共创会话，彻底替代静态新建剧本弹窗。 */
+  const startCreateScenarioSession = async (): Promise<void> => {
+    const items = ctx.workspaces.list.getSnapshot().items
+    const target = items.find(w => isDefaultWorkshopPath(w.path))
+      ?? await ctx.workspaces.initializeDefault().catch(() => undefined)
+    if (target === undefined) return
+    ctx.uiWorkspace.startSession(target.workspaceId, {
+      agentPreset: 'scenario-creator',
+      clearPreviousDraft: false,
+    })
+  }
+  const openCreateScenario = (): void => { void startCreateScenarioSession() }
+
+  // 后台静默同步初始 Quick Replies、剧本摘要与激活的视觉主题
+  void tavernApi.listQuickReplies()
+    .then((items) => { quickRepliesStore.set(items) })
+    .catch(() => {})
+  void refreshScenarioMetadata()
+  void tavernApi.listThemes()
+    .then((themes) => {
+      const active = themes.find(item => item.active === true)
+      if (active !== undefined) applyTavernThemeToDocument(active)
+    })
+    .catch(() => {})
+
+  // 当 AI 创作工具在后端发布新剧本或更新工作区时，工作区列表推送会自动触发前端刷新剧本档案
+  let lastWorkspaceSignature = ''
+  ctx.effect(() => ctx.workspaces.list.subscribe(() => {
+    const items = ctx.workspaces.list.getSnapshot().items
+    const sig = items.map(item => `${item.workspaceId}:${item.title}`).join('|')
+    if (sig !== lastWorkspaceSignature) {
+      lastWorkspaceSignature = sig
+      void refreshScenarioMetadata()
+    }
+  }), 'tavern-client-ui: sync scenarios with workspaces')
+
+  // 当任意会话结束一轮回答（从运行转空闲）时同步最新创作剧本产物，确保「立即开玩」按钮即时出现
+  const prevRunning = new Map<SessionId, boolean>()
+  ctx.effect(() => ctx.sessions.list.subscribe(() => {
+    const byId = ctx.sessions.list.getSnapshot().byId
+    let settled = false
+    for (const [sid, summary] of Object.entries(byId) as [SessionId, typeof byId[SessionId]][]) {
+      const running = summary.running
+      if (prevRunning.get(sid) === true && !running) settled = true
+      prevRunning.set(sid, running)
+    }
+    if (settled) void refreshScenarioMetadata()
+  }), 'tavern-client-ui: sync scenarios on turn idle')
+
+  const studioDef: SidebarRightTabDefinition = {
+    id: TAVERN_STUDIO_ID,
+    kind: TAVERN_STUDIO_KIND,
+    priority: 'builtin',
+    title: () => t('tab.studio.title'),
+    guide: [
+      {
+        id: 'open-studio',
+        order: 10,
+        title: () => t('tab.studio.title'),
+        description: () => t('tab.studio.desc'),
+      },
+    ],
+  }
+  const mvuDef: SidebarRightTabDefinition = {
+    id: TAVERN_MVU_ID,
+    kind: TAVERN_MVU_KIND,
+    priority: 'builtin',
+    title: () => t('tab.mvu.title'),
+    guide: [
+      {
+        id: 'open-mvu',
+        order: 15,
+        title: () => t('tab.mvu.title'),
+        description: () => t('tab.mvu.desc'),
+      },
+    ],
+  }
+
+  ctx.effect(() => ctx.sidebarRightTabs.register(studioDef), 'tavern-client-ui: studio tab')
+  ctx.effect(() => ctx.sidebarRightTabs.register(mvuDef), 'tavern-client-ui: mvu tab')
+
+  ctx.effect(() => ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
+    name: 'sidebar.right.pane.tab',
+    key: TAVERN_STUDIO_ID,
+    locale: TAVERN_UI_NS,
+    inject: (sessionId): TavernStudioInjected => {
+      const ownerWs = ctx.workspaces.list.getSnapshot().items.find(w => w.sessionIds.includes(sessionId))
+      const scenarioDisplayTitle = ownerWs === undefined
+        ? undefined
+        : workspaceDisplayTitle(ownerWs.title, ctx.locale.bind('common')('workspace.defaultName'))
+      return {
+        sessionId,
+        sessions: ctx.sessions,
+        ...(ownerWs !== undefined && scenarioDisplayTitle !== undefined
+          ? { activeScenario: { workspaceId: ownerWs.workspaceId, title: scenarioDisplayTitle } }
+          : {}),
+        onEditScenario: (workspaceId, title) => {
+          scenarioEditTarget.set({ workspaceId, displayTitle: title })
+        },
+        onCreateScenario: openCreateScenario,
+        onQuickRepliesChanged: (items) => { quickRepliesStore.set(items) },
+        onAssetsChanged: refreshScenarioMetadata,
+      }
+    },
+  }, TavernStudioPanel)), 'tavern-client-ui: studio body')
+
+  ctx.effect(() => ctx.slots.inject('sidebar.right.pane.tab.title', () => ctx.slots.register({
+    name: 'sidebar.right.pane.tab.title',
+    key: TAVERN_STUDIO_ID,
+  }, TavernStudioTitle)), 'tavern-client-ui: studio title')
+
+  const startDebugSession = async (targetSessionId: SessionId): Promise<void> => {
+    const items = ctx.workspaces.list.getSnapshot().items
+    const target = items.find(w => isDefaultWorkshopPath(w.path))
+      ?? await ctx.workspaces.initializeDefault().catch(() => undefined)
+    if (target === undefined) return
+    ctx.uiWorkspace.startSession(target.workspaceId, {
+      agentPreset: 'scenario-creator',
+      prompt: `请调用 tavern_inspect_session_diagnostics 检查游玩会话 ${targetSessionId} 的最近正则、MVU 与后台状态并帮我排查显示或生成问题。`,
+      clearPreviousDraft: false,
+    })
+  }
+
+  ctx.effect(() => ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
+    name: 'sidebar.right.pane.tab',
+    key: TAVERN_MVU_ID,
+    locale: TAVERN_UI_NS,
+    inject: (sessionId): TavernMvuInjected => ({
+      sessionId,
+      onDebugSession: (targetSid) => { void startDebugSession(targetSid) },
+    }),
+  }, TavernMvuPanel)), 'tavern-client-ui: mvu body')
+
+  ctx.effect(() => ctx.slots.inject('sidebar.right.pane.tab.title', () => ctx.slots.register({
+    name: 'sidebar.right.pane.tab.title',
+    key: TAVERN_MVU_ID,
+  }, TavernMvuTitle)), 'tavern-client-ui: mvu title')
+
+  // 首屏及侧边栏品牌徽标与名称替换，priority 50 优先于通用默认徽标
+  ctx.effect(() => ctx.slots.inject('conversation.hero.brand.mark', () => ctx.slots.register({
+    name: 'conversation.hero.brand.mark',
+    priority: 50,
+  }, TavernBrandMark)), 'tavern-client-ui: hero brand mark')
+
+  ctx.effect(() => ctx.slots.inject('sidebar.brand.mark', () => ctx.slots.register({
+    name: 'sidebar.brand.mark',
+    priority: 50,
+  }, TavernBrandMark)), 'tavern-client-ui: sidebar brand mark')
+
+  ctx.effect(() => ctx.slots.inject('sidebar.brand.name', () => ctx.slots.register({
+    name: 'sidebar.brand.name',
+    priority: 50,
+    locale: TAVERN_UI_NS,
+  }, TavernSidebarBrandName)), 'tavern-client-ui: sidebar brand name')
+
+  const openStudio = (sessionId: SessionId, tab?: TavernStudioSubTab) => {
+    ctx.sidebarRight.openTabIn(sessionId, TAVERN_STUDIO_KIND, {
+      params: { sessionId, ...(tab !== undefined ? { tab } : {}) },
+    })
+  }
+  const openMvu = (sessionId: SessionId) => {
+    ctx.sidebarRight.openTabIn(sessionId, TAVERN_MVU_KIND, { params: { sessionId } })
+  }
+  const openQuickStart = (sessionId: SessionId) => {
+    void refreshScenarioMetadata()
+    quickStartTarget.set({ sessionId })
+  }
+
+  const playScenario = (workspaceId: string): void => {
+    const target = ctx.workspaces.list.getSnapshot().items.find(w => w.workspaceId === workspaceId)
+    if (target !== undefined) {
+      ctx.uiWorkspace.startSession(target.workspaceId, {
+        agentPreset: 'standard',
+        clearPreviousDraft: false,
+      })
+    }
+  }
+  const editScenario = (workspaceId: string, displayTitle: string): void => {
+    scenarioEditTarget.set({ workspaceId, displayTitle })
+  }
+
+  ctx.effect(() => ctx.slots.inject('conversation.hero.options', () => ctx.slots.register({
+    name: 'conversation.hero.options',
+    id: 'tavern-hero-actions',
+    order: 0,
+    locale: TAVERN_UI_NS,
+    inject: (sessionId): TavernDockInjected => ({
+      sessionId,
+      sessions: ctx.sessions,
+      quickReplies: quickRepliesStore,
+      scenarios: scenariosStore,
+      openStudio,
+      openMvu,
+      openQuickStart,
+      openCreateScenario,
+      playScenario,
+      editScenario,
+    }),
+  }, TavernHeroOptions)), 'tavern-client-ui: hero options')
+
+  const fillDraft = (sessionId: SessionId, text: string): void => {
+    const conv = (ctx as unknown as { get(name: string): unknown }).get('conversation') as {
+      readonly input?: {
+        requestDraftInitialization?: (binding: unknown, opts: { prompt: string; whenDraftExists: 'append' }) => unknown
+      }
+    } | undefined
+    const binding = ctx.sessions.binding(sessionId)
+    if (binding !== undefined && conv?.input?.requestDraftInitialization !== undefined) {
+      conv.input.requestDraftInitialization(binding, { prompt: text, whenDraftExists: 'append' })
+    }
+  }
+
+  ctx.effect(() => ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
+    name: 'conversation.composer.dock',
+    id: 'tavern-quick-dock',
+    order: 20,
+    locale: TAVERN_UI_NS,
+    inject: (sessionId): TavernDockInjected => ({
+      sessionId,
+      sessions: ctx.sessions,
+      quickReplies: quickRepliesStore,
+      scenarios: scenariosStore,
+      openStudio,
+      openMvu,
+      fillDraft,
+      openCreateScenario,
+      playScenario,
+      editScenario,
+    }),
+  }, TavernComposerDock)), 'tavern-client-ui: composer dock')
+
+  // 占位全仓三个目录流程槽位：所有添加剧本入口均直接发起 AI「制作剧本会话」
+  const scenarioFlowHoles: readonly DirectoryFlowSlotName[] = [
+    'sidebar.workspaces.directoryFlow',
+    'conversation.hero.workspace.directoryFlow',
+    'workspace.picker.directoryFlow',
+  ]
+  for (const hole of scenarioFlowHoles) {
+    ctx.effect(() => ctx.slots.inject(hole, () => ctx.slots.register({
+      name: hole,
+      locale: TAVERN_UI_NS,
+      inject: () => ({
+        onStartCreateSession: openCreateScenario,
+        onScenariosChanged: refreshScenarioMetadata,
+      }),
+    }, TavernScenarioCreateModal)), `tavern-client-ui: ${hole}`)
+  }
+
+  // 注册剧本悬浮卡摘要（角色卡、预设、剧情简介）
+  ctx.effect(() => ctx.slots.inject('sidebar.workspaces.group.hover', () => ctx.slots.register({
+    name: 'sidebar.workspaces.group.hover',
+    id: 'tavern-scenario-hover',
+    order: 10,
+    locale: TAVERN_UI_NS,
+    inject: () => ({
+      hooks: {
+        scenarios: scenariosStore,
+        cards: cardsStore,
+        presets: presetsStore,
+      },
+    }),
+  }, TavernScenarioHoverBadge)), 'tavern-client-ui: scenario hover badge')
+
+  // 注册剧本「...」与右键菜单的首项动作「剧本设定」及全局编辑弹窗
+  ctx.slots.inject('contextMenu.icon', function* () {
+    yield ctx.slots.register({ name: 'contextMenu.icon', key: 'tavern.scenarioSettings' }, IconSlidersTwoOutlineRegular)
+  })
+  ctx.effect(() => ctx.contextMenus.register({
+    id: 'tavern.scenarioSettings',
+    target: 'workspace',
+    order: 50,
+    resolve: ({ workspaceId, displayTitle }) => [{
+      id: 'scenario-settings',
+      label: t('scenario.menuSettings'),
+      icon: { key: 'tavern.scenarioSettings' },
+      run: () => { scenarioEditTarget.set({ workspaceId, displayTitle }) },
+    }],
+  }), 'tavern-client-ui: scenario context menu')
+  ctx.effect(() => ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+    name: 'shell.overlay',
+    id: 'tavern.scenario-edit',
+    locale: TAVERN_UI_NS,
+    inject: () => ({
+      hooks: { editTarget: scenarioEditTarget },
+      closeEdit: () => { scenarioEditTarget.set(null) },
+      onScenariosChanged: refreshScenarioMetadata,
+    }),
+  }, TavernScenarioEditOverlay)), 'tavern-client-ui: scenario edit modal')
+
+  ctx.effect(() => ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+    name: 'shell.overlay',
+    id: 'tavern.quick-start',
+    locale: TAVERN_UI_NS,
+    inject: () => ({
+      hooks: { target: quickStartTarget, cards: cardsStore },
+      sessions: ctx.sessions,
+      onClose: () => { quickStartTarget.set(null) },
+      onCardsChanged: refreshScenarioMetadata,
+    }),
+  }, TavernQuickStartOverlay)), 'tavern-client-ui: quick start modal')
+
+  const deleteScenario = async (workspaceId: string): Promise<void> => {
+    await tavernApi.deleteScenario(workspaceId, true)
+    await refreshScenarioMetadata()
+  }
+
+  // 注册左侧边栏「剧本库」入口与主视图全量剧本管理面板
+  ctx.effect(() => ctx.slots.inject('main', () => ctx.slots.register({
+    name: 'main',
+    key: SCENARIOS_PANEL_ID,
+    locale: TAVERN_UI_NS,
+    inject: (): TavernScenariosInjected => ({
+      hooks: {
+        scenarios: scenariosStore,
+        cards: cardsStore,
+        presets: presetsStore,
+      },
+      defaultWorkspaceTitle: ctx.locale.bind('common')('workspace.defaultName'),
+      onPlayScenario: playScenario,
+      onEditScenario: editScenario,
+      onCreateScenario: openCreateScenario,
+      onDeleteScenario: deleteScenario,
+      onRefresh: refreshScenarioMetadata,
+    }),
+  }, TavernScenariosPage)), 'tavern-client-ui: scenarios main panel')
+
+  ctx.effect(() => ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+    name: 'sidebar.panellist',
+    id: SCENARIOS_PANEL_ID,
+    order: 25,
+    locale: TAVERN_UI_NS,
+    label: () => t('nav.scenariosLibrary'),
+  }, TavernScenariosNavIcon)), 'tavern-client-ui: scenarios sidebar nav')
+
+  ctx.effect(() => ctx.layout.panelInfo.subscribe(() => {
+    if (ctx.layout.panelInfo.getSnapshot().activePanelId === SCENARIOS_PANEL_ID) {
+      void refreshScenarioMetadata()
+    }
+  }), 'tavern-client-ui: refresh scenarios when library panel opens')
+
+  ctx.on('tavern/open-mvu', openMvu)
+  ctx.on('tavern/open-studio', openStudio)
+}

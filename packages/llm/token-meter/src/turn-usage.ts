@@ -70,6 +70,7 @@ function safeSum(values: readonly number[]): number | undefined {
 }
 
 function messageRoute(message: AssistantMessage): TurnTokenUsageRoute | undefined {
+  if (!('provider' in message.source) || !('model' in message.source)) return undefined
   const { provider, model } = message.source
   return provider.length > 0 && model.length > 0 ? { provider, model } : undefined
 }

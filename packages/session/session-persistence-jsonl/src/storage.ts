@@ -21,6 +21,7 @@ import {
   SessionPersistenceNotFoundError,
   SessionPersistenceRevision,
   SessionReadOnlyError,
+  SessionTruncationConflictError,
 } from '@deepseek-ai/dsh-session-persistence'
 import type {
   SessionAccess,
@@ -29,6 +30,8 @@ import type {
   SessionHandleFlushOptions,
   SessionHandleReadOptions,
   SessionHandleReadResult,
+  SessionHandleTruncateOptions,
+  SessionHandleTruncateResult,
 } from '@deepseek-ai/dsh-session-persistence'
 import type { SessionWriteLease } from './lease.ts'
 
@@ -58,6 +61,19 @@ export interface JsonlHandleStorage {
   acquireWriteLease(header: SessionHeader): Promise<SessionWriteLease>
   /** Drop the handle's bookkeeping on close. */
   releaseHandle(handle: JsonlSessionHandle, materialized: boolean): void
+  /** 获取会话当前物理 Epoch/Generation 代次。 */
+  getTruncationEpoch(id: SessionId): number
+  /** 在持有单写锁条件下，原子将已持久化日志物理截断到前 `retainedCount` 条事件并递增 Epoch。 */
+  truncateStoredLog(
+    header: SessionHeader,
+    retainedCount: number,
+    inheritedEventCount: SessionLogOffset,
+    options?: {
+      readonly isMaterialized: boolean
+      readonly expectedGeneration?: number
+      readonly signal?: AbortSignal
+    },
+  ): Promise<SessionHandleTruncateResult>
 }
 
 /** Mutable per-handle log state; a write handle is its session's single mutator. */
@@ -92,16 +108,24 @@ export class JsonlSessionHandle implements SessionHandle {
   /** Set when a drain failed; the automatic timer stays quiet until the next drain. */
   private drainPaused = false
   private draining: Promise<void> | undefined
+  private observedGeneration: number
 
   constructor(
     private readonly storage: JsonlHandleStorage,
     readonly id: SessionId,
-    readonly header: SessionHeader,
+    public header: SessionHeader,
     readonly access: SessionAccess,
     private readonly state: StorageHandleState,
     /** The cross-process write lock; a create handle acquires it lazily at first materialization. */
     private lease?: SessionWriteLease,
-  ) {}
+  ) {
+    this.observedGeneration = this.storage.getTruncationEpoch(id)
+  }
+
+  /** 当前会话物理日志的 Epoch/Generation 代次。 */
+  get generation(): number {
+    return this.storage.getTruncationEpoch(this.id)
+  }
 
   /** Exact fork-inherited prefix length stored with this session's log. */
   get inheritedEventCount(): SessionLogOffset {
@@ -168,11 +192,17 @@ export class JsonlSessionHandle implements SessionHandle {
     length: number,
     signal?: AbortSignal,
   ): Promise<SessionHandleReadResult> {
+    const epoch = this.storage.getTruncationEpoch(this.id)
     const source = await this.storage.readStoredLog(path, this.id, signal)
-    if (source.events.length < this.observedLength) {
+    if (epoch !== this.observedGeneration) {
+      // 合法的 truncateTo 切换了代次，重新校准当前观察的前缀深度而非误判损坏
+      this.observedGeneration = epoch
+      this.observedLength = source.events.length
+    } else if (source.events.length < this.observedLength) {
       throw new Error(`session "${this.id}": stored log shrank below a previously observed prefix (${source.events.length} < ${this.observedLength})`)
+    } else {
+      this.observedLength = source.events.length
     }
-    this.observedLength = source.events.length
     return {
       eventState: source.eventState,
       events: source.events.slice(offset, offset + length),
@@ -208,6 +238,77 @@ export class JsonlSessionHandle implements SessionHandle {
       await this.ensureLease()
       await this.storage.persistHeader(this.header, this.state.inheritedEventCount)
       this.state.materialized = true
+    })
+  }
+
+  /**
+   * 原子将日志物理截断至前 `retainedCount` 条事件（无墓碑残留），校验 Generation/Epoch 后递增代次。
+   */
+  truncateTo(retainedCount: number, options?: SessionHandleTruncateOptions): Promise<SessionHandleTruncateResult> {
+    this.assertOpen('truncateTo')
+    if (!Number.isSafeInteger(retainedCount) || retainedCount < 0 || Object.is(retainedCount, -0)) {
+      return Promise.reject(new RangeError(`truncateTo retainedCount must be a non-negative safe integer, got ${String(retainedCount)}`))
+    }
+    return this.run('truncateTo', async () => {
+      options?.signal?.throwIfAborted()
+      if (this.access !== 'write') throw new SessionReadOnlyError(this.id, 'truncateTo')
+      if (this.batchTimer !== undefined) {
+        clearTimeout(this.batchTimer)
+        this.batchTimer = undefined
+      }
+      this.drainPaused = false
+
+      const currentGeneration = this.storage.getTruncationEpoch(this.id)
+      if (options?.expectedGeneration !== undefined && options.expectedGeneration !== currentGeneration) {
+        throw new SessionTruncationConflictError(this.id, options.expectedGeneration, currentGeneration)
+      }
+
+      // 将尚未落盘但位于保留前缀内的 live 缓冲事件先行提交，其余超出的待写缓冲直接丢弃
+      const keepBuffered = this.buffered.filter(event => event.seq < retainedCount)
+      this.buffered = []
+      if (keepBuffered.length > 0) {
+        await this.persistContiguous(materializeAppendBatch(keepBuffered))
+      }
+
+      // 若存在遗留未修补的破损尾字节/恢复事件，在重写前先合并清理
+      if (this.state.tornTruncateTo !== undefined) {
+        await this.ensureLease()
+        await this.storage.truncateTornTail(this.header, this.state.tornTruncateTo)
+        this.state.tornTruncateTo = undefined
+      }
+      if (this.state.recoveredTail !== undefined) {
+        if (this.state.recoveredTail.length > 0) {
+          await this.ensureLease()
+          await this.storage.persistBatch(this.header, this.state.recoveredTail, this.state.materialized, this.state.inheritedEventCount)
+          this.state.materialized = true
+        }
+        this.state.recoveredTail = undefined
+      }
+
+      if (retainedCount > this.state.cursor) {
+        throw new RangeError(`session "${this.id}": truncateTo(${retainedCount}) exceeds current length ${this.state.cursor}`)
+      }
+
+      if (this.state.materialized) {
+        await this.ensureLease()
+      }
+      const crossedSeedBoundary = this.header.isSeeded && retainedCount <= this.state.inheritedEventCount
+      const nextInherited = (crossedSeedBoundary ? 0 : this.state.inheritedEventCount) as SessionLogOffset
+      const result = await this.storage.truncateStoredLog(this.header, retainedCount, nextInherited, {
+        isMaterialized: this.state.materialized,
+        expectedGeneration: currentGeneration,
+        ...(options?.signal === undefined ? {} : { signal: options.signal }),
+      })
+
+      if (crossedSeedBoundary && this.header.isSeeded) {
+        this.header = { ...this.header, isSeeded: false }
+      }
+      this.state.cursor = retainedCount
+      this.state.inheritedEventCount = nextInherited
+      this.state.primed = undefined
+      this.observedLength = retainedCount
+      this.observedGeneration = result.generation
+      return result
     })
   }
 
@@ -361,12 +462,14 @@ export class JsonlSessionHandle implements SessionHandle {
   }
 
   /** Serialize one public mutating operation onto this handle's chain. */
-  private async run(operation: string, op: () => Promise<void>): Promise<void> {
+  private async run<T>(operation: string, op: () => Promise<T>): Promise<T> {
     this.assertOpen(operation)
-    return this.enqueueChain(async () => {
+    const next = this.chain.then(() => {
       this.assertOpen(operation)
       return op()
     })
+    this.chain = next.then(() => undefined, () => undefined)
+    return next
   }
 
   private assertOpen(operation: string): void {
@@ -394,10 +497,23 @@ export class JsonlBackendTracker {
   /** `null` marks a claim whose handle is still being constructed. */
   private readonly writers = new Map<SessionId, JsonlSessionHandle | null>()
   private readonly pending = new Map<SessionId, PendingSession>()
+  private readonly truncationEpochs = new Map<SessionId, number>()
   private counter = 0
 
   /** @param name - backend label used in in-memory revision tokens and teardown errors. */
   constructor(private readonly name: string) {}
+
+  /** 返回会话当前的物理截断 Epoch 编号（初始为 0）。 */
+  epochOf(id: SessionId): number {
+    return this.truncationEpochs.get(id) ?? 0
+  }
+
+  /** 成功执行物理截断后单调递增会话 Epoch 编号并返回新值。 */
+  bumpEpoch(id: SessionId): number {
+    const next = this.epochOf(id) + 1
+    this.truncationEpochs.set(id, next)
+    return next
+  }
 
   /**
    * Claim write ownership and record the created session as pending, making

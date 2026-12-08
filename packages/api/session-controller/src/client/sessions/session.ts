@@ -671,6 +671,13 @@ export class Session implements SessionFace {
     this.notifier.markDirty()
   }
 
+  /** Clear `removed` when the Host re-attaches (e.g. truncate reactivation or reconnect). */
+  handleRestored(): void {
+    if (!this.removed) return
+    this.removed = false
+    this.notifier.markDirty()
+  }
+
   /**
    * `api-session/error` relay: the outlet for live failures with no turn position.
    * @param message - the stringified error.
@@ -778,7 +785,15 @@ export class Session implements SessionFace {
       this.pendingHistory.hasMore = hasMore
       this.pendingHistory.pages.length = 0
     }
-    if (visible.some(entry => entry.event.type === 'turn/start')) this.firstPromptPendingTurn = false
+    if (visible.some(entry =>
+      entry.event.type === 'turn/start'
+      || entry.event.type === 'tavern/card-bound'
+      || entry.event.type === 'tavern/greeting')) {
+      this.firstPromptPendingTurn = false
+    }
+    if (visible.some(entry => entry.event.type === 'tavern/card-bound' || entry.event.type === 'tavern/greeting')) {
+      this.blankBit = false
+    }
     if (projections !== undefined) this.projections.seed(projections)
     this.eventSource.replace(visible, hasMore)
     // A new follow baseline replaces confirmed optimistic inputs with Host-owned rows.
@@ -848,13 +863,18 @@ export class Session implements SessionFace {
   private appendLive(entry: SessionLiveEventEntry): boolean {
     const event = entry.event
     const awaitingFirstTurn = this.firstPromptPendingTurn
+    const wasBlank = this.blankBit
     if (event.type === 'turn/start') this.firstPromptPendingTurn = false
+    if (event.type === 'tavern/card-bound' || event.type === 'tavern/greeting') {
+      this.firstPromptPendingTurn = false
+      this.blankBit = false
+    }
     this.eventSource.append(entry)
     // After the feed append: the conversation assembly's animation frame is
     // registered by the feed subscribers above, so the echo-retirement frame
     // scheduled here always runs after the durable node became renderable.
     this.observeSubmissionEvent(event)
-    return awaitingFirstTurn !== this.firstPromptPendingTurn
+    return awaitingFirstTurn !== this.firstPromptPendingTurn || wasBlank !== this.blankBit
   }
 
   /** Observe durable acceptance even when insertion and claim share one projection notification. */

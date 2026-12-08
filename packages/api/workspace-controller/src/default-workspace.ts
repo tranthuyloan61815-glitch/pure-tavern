@@ -15,16 +15,17 @@
  */
 export const DEFAULT_WORKSPACE_DIRECTORY = 'default-workspace'
 
+/** 默认剧本在 `$DSH_HOME/scenarios/` 下使用的固定末段目录名。 */
+export const DEFAULT_SCENARIO_DIRECTORY = 'default-scenario'
+
 /**
- * The text one Workspace is labeled with. A Workspace still carrying the
- * automatic first-use title reads as the caller's localized default name; every
- * other title reads verbatim in every language. A title the user typed as
- * exactly {@link DEFAULT_WORKSPACE_DIRECTORY} is labeled as the default too;
- * nothing else depends on the distinction.
- * @param title - stored Workspace title.
- * @param localizedDefault - the default Workspace name in the active language.
- * @returns the title to display.
+ * 按读取端语言显示默认目录标题；其余用户命名的剧本/工作区保持原标题不变。
+ * @param title - 持久化存储的标题。
+ * @param localizedDefault - 当前语言下的默认标题文本。
+ * @returns 界面展示标题。
  */
 export function workspaceDisplayTitle(title: string, localizedDefault: string): string {
-  return title === DEFAULT_WORKSPACE_DIRECTORY ? localizedDefault : title
+  return title === DEFAULT_WORKSPACE_DIRECTORY || title === DEFAULT_SCENARIO_DIRECTORY
+    ? localizedDefault
+    : title
 }

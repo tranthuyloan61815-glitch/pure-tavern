@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Motor de dominio de taberna",
+    "description": "Motor de ensamblaje de prompts, vínculos de escenarios, libros de mundo, flujo regex, estado MVU y rutas HTTP."
+  }
+}

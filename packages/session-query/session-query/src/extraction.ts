@@ -1,6 +1,13 @@
 /** First-party semantic text extraction for session-query consumers. */
 
-import type { SessionEvent } from '@deepseek-ai/dsh-session'
+import type {
+  AssistantMessage,
+  DeveloperMessage,
+  SessionEvent,
+  SystemMessage,
+  ToolResultMessage,
+  UserMessage,
+} from '@deepseek-ai/dsh-session'
 // Type-only: includes the first-party todo event consumed below.
 import type {} from '@deepseek-ai/dsh-tool-todo'
 
@@ -18,6 +25,17 @@ export function extractSessionEventText(event: SessionEvent): string {
       return contentText(event.data.content)
     case 'assistant/message':
       return contentText(event.data.message.content)
+    case 'tavern/card-bound':
+      return joinText([event.data.cardName, ...event.data.greetings])
+    case 'tavern/greeting':
+      return joinText([event.data.cardName, contentText(event.data.message.content)])
+    case 'tavern/swipe-added':
+    case 'tavern/swipe-selected':
+      return contentText(event.data.message.content)
+    case 'tavern/message-edited':
+      return contentText(event.data.message.content)
+    case 'tavern/state-committed':
+      return event.data.summary ?? ''
     case 'tool/call':
       return joinText([event.data.name, event.data.arguments])
     case 'tool/result':
@@ -61,7 +79,13 @@ function turnEndText(reason: SessionEvent<'turn/end'>['data']['reason']): string
   }
 }
 
-type SessionContentBlock = SessionEvent<'user/message'>['data']['content'][number]
+type SessionContentBlock = (
+  | UserMessage
+  | AssistantMessage
+  | SystemMessage
+  | DeveloperMessage
+  | ToolResultMessage
+)['content'][number]
 
 function contentText(content: readonly SessionContentBlock[]): string {
   return joinText(content.flatMap(blockText))

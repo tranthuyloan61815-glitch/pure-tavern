@@ -570,7 +570,8 @@ function assertCurrentAssistantStreams(events: readonly SessionEvent[]): void {
     if (!isDeepStrictEqual(event.data.usage, assembler.usage)) {
       throw new Error(`seed assistant/message at index ${index} usage disagrees with its embedded stream`)
     }
-    if (!isDeepStrictEqual(event.data.message.source.replayState, assembler.replayState)) {
+    if (event.data.message.source.kind === 'model'
+      && !isDeepStrictEqual(event.data.message.source.replayState, assembler.replayState)) {
       throw new Error(`seed assistant/message at index ${index} replay state disagrees with its embedded stream`)
     }
   }

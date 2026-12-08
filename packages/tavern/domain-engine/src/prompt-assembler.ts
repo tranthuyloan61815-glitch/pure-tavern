@@ -1,0 +1,689 @@
+/**
+ * Dynamic SillyTavern outbound prompt assembly (`agent/assemble-request`) and MVU
+ * projection derivation from durable DSH session logs + global/card assets.
+ *
+ * @module @deepseek-ai/dsh-tavern-domain-engine/prompt-assembler
+ */
+
+import {
+  createAssistantMessage,
+  createSystemMessage,
+  createUserMessage,
+  freezeMessage,
+  type Message,
+} from '@deepseek-ai/dsh-llm'
+import {
+  deriveEventMessage,
+  foldSurface,
+  tavernMessageProjections,
+  type Session,
+  type SessionEvent,
+  type SessionSeq,
+  type SurfaceFoldResult,
+} from '@deepseek-ai/dsh-session'
+import {
+  TAVERN_REGEX_PLACEMENT,
+  TavernAssetStore,
+  type TavernCardRecord,
+  type TavernPreset,
+  type TavernRegexRule,
+  type TavernScenarioProfile,
+  type TavernWorldInfoEntry,
+} from '@deepseek-ai/dsh-tavern-asset-library'
+import type { Workspace } from '@deepseek-ai/dsh-workspace'
+import { expandDynamicMacros } from './macro-slash.ts'
+import {
+  applyMvuCommands,
+  extractInitVar,
+  extractMvuUpdateRules,
+  stripMvuProtocolBlocks,
+  toTavernVarMap,
+} from './mvu-engine.ts'
+import {
+  compilePresetSegments,
+  evaluateNarrativeDamper,
+  mergeWorldInfoEntries,
+} from './preset-engine.ts'
+import { applyTavernRegex } from './regex-engine.ts'
+import type {
+  MvuDiffEntry,
+  TavernBackgroundTaskStatus,
+  TavernCandidateItem,
+  TavernPostureSnapshot,
+  TavernSessionMvuProjection,
+  TavernSessionSettings,
+  TavernVarMap,
+  TavernWorldTimedState,
+} from './types.ts'
+import { evaluateWorldInfo } from './world-info.ts'
+
+/** Settlement shape matching `@deepseek-ai/dsh-agent` `'agent/assemble-request'` payload. */
+export type TavernStepSettlementLike =
+  | { readonly kind: 'append' }
+  | { readonly kind: 'swipe'; readonly targetSeq: SessionSeq; readonly swipeIndex: number; readonly guidance?: string }
+  | { readonly kind: 'continue'; readonly targetSeq: SessionSeq; readonly swipeIndex?: number }
+
+function extractMessageText(message: Pick<Message, 'content'>): string {
+  const parts: string[] = []
+  for (const block of message.content) {
+    if (block.type === 'text') parts.push(block.text)
+  }
+  return parts.join('')
+}
+
+/** Resolve active card binding event from session log (latest `tavern/card-bound`). */
+export function findActiveCardBinding(events: readonly SessionEvent[]): SessionEvent<'tavern/card-bound'> | undefined {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const event = events[i]
+    if (event?.type === 'tavern/card-bound') return event
+  }
+  return undefined
+}
+
+/** 从会话事件流中解析当前生效的玩家称呼（优先 `tavern/player-updated`，其次绑卡时设置）。 */
+export function resolveSessionUserName(events: readonly SessionEvent[], fallback = 'Traveler'): string {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const event = events[i]
+    if (event?.type === 'tavern/player-updated' && event.data.userName.trim() !== '') {
+      return event.data.userName.trim()
+    }
+    if (event?.type === 'tavern/card-bound' && typeof event.data.userName === 'string' && event.data.userName.trim() !== '') {
+      return event.data.userName.trim()
+    }
+  }
+  return fallback
+}
+
+/** 从会话事件流中读取最新持续导演指引（Guide）列表。 */
+export function resolveSessionGuides(
+  events: readonly SessionEvent[],
+  enabledOnly = true,
+): readonly { readonly id: string; readonly text: string; readonly enabled: boolean; readonly createdAt: number }[] {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const event = events[i]
+    if (event?.type === 'tavern/guide-updated') {
+      return enabledOnly
+        ? event.data.guides.filter(g => g.enabled && g.text.trim() !== '')
+        : event.data.guides
+    }
+  }
+  return []
+}
+
+/** 从会话事件流中读取纯酒馆开关与后台模型设置（默认开启完整提示词注入与自动候选项）。 */
+export function resolveSessionSettings(events: readonly SessionEvent[]): TavernSessionSettings {
+  let autoCandidates = true
+  let mvuInjectMode: 'summary' | 'display-only' = 'summary'
+  let promptMode: 'full' | 'high-freedom' | 'minimal' = 'full'
+  let injectWorldInfo = true
+  let injectPreset = true
+  let injectPosture = true
+  let injectGuides = true
+  let backgroundModel: { readonly provider: string; readonly model: string } | null | undefined
+  for (const event of events) {
+    if (event.type !== 'tavern/settings-updated') continue
+    if (typeof event.data.autoCandidates === 'boolean') autoCandidates = event.data.autoCandidates
+    if (event.data.mvuInjectMode === 'summary' || event.data.mvuInjectMode === 'display-only') {
+      mvuInjectMode = event.data.mvuInjectMode
+    }
+    if (
+      event.data.promptMode === 'full'
+      || event.data.promptMode === 'high-freedom'
+      || event.data.promptMode === 'minimal'
+    ) {
+      promptMode = event.data.promptMode
+    }
+    if (typeof event.data.injectWorldInfo === 'boolean') injectWorldInfo = event.data.injectWorldInfo
+    if (typeof event.data.injectPreset === 'boolean') injectPreset = event.data.injectPreset
+    if (typeof event.data.injectPosture === 'boolean') injectPosture = event.data.injectPosture
+    if (typeof event.data.injectGuides === 'boolean') injectGuides = event.data.injectGuides
+    if (event.data.backgroundModel !== undefined) backgroundModel = event.data.backgroundModel
+  }
+  return {
+    autoCandidates,
+    mvuInjectMode,
+    promptMode,
+    injectWorldInfo,
+    injectPreset,
+    injectPosture,
+    injectGuides,
+    ...(backgroundModel !== undefined ? { backgroundModel } : {}),
+  }
+}
+
+/** 读取最新有效的人物姿势快照。 */
+export function resolveSessionPosture(events: readonly SessionEvent[]): TavernPostureSnapshot | null {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const event = events[i]
+    if (event?.type === 'tavern/posture-updated') {
+      return event.data
+    }
+  }
+  return null
+}
+
+/** 读取最新一轮行动候选项列表。 */
+export function resolveSessionCandidates(events: readonly SessionEvent[]): {
+  readonly targetSeq?: number | undefined
+  readonly candidates: readonly TavernCandidateItem[]
+  readonly guidance?: string | undefined
+} {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const event = events[i]
+    if (event?.type === 'tavern/candidates-ready') {
+      return {
+        targetSeq: event.data.targetSeq,
+        candidates: event.data.candidates,
+        ...(event.data.guidance !== undefined ? { guidance: event.data.guidance } : {}),
+      }
+    }
+  }
+  return { candidates: [] }
+}
+
+/** 读取最新后台任务状态（候选项 / 变量结算）。 */
+export function resolveLatestBackgroundStatus(events: readonly SessionEvent[]): {
+  readonly candidates?: TavernBackgroundTaskStatus | undefined
+  readonly settlement?: TavernBackgroundTaskStatus | undefined
+} {
+  let candidates: TavernBackgroundTaskStatus | undefined
+  let settlement: TavernBackgroundTaskStatus | undefined
+  for (let i = events.length - 1; i >= 0; i--) {
+    const event = events[i]
+    if (event?.type !== 'tavern/background-status') continue
+    if (event.data.task === 'candidates' && candidates === undefined) candidates = event.data
+    if (event.data.task === 'settlement' && settlement === undefined) settlement = event.data
+    if (candidates !== undefined && settlement !== undefined) break
+  }
+  return {
+    ...(candidates !== undefined ? { candidates } : {}),
+    ...(settlement !== undefined ? { settlement } : {}),
+  }
+}
+
+/** 按会话 ID 与工作目录定位其所属的纯酒馆剧本档案。 */
+export async function resolveScenarioForSession(
+  workspaces: readonly Workspace[] | undefined,
+  session: Pick<Session, 'id' | 'header'>,
+  assetStore: TavernAssetStore,
+): Promise<TavernScenarioProfile | null> {
+  const ownerWorkspace = workspaces?.find(w => w.sessionIds.includes(session.id))
+  if (ownerWorkspace !== undefined) {
+    const scenario = await assetStore.getScenario(ownerWorkspace.id)
+    if (scenario !== null) return scenario
+  }
+  if (session.header.cwd !== undefined) {
+    return assetStore.getScenarioByDirectory(session.header.cwd)
+  }
+  return null
+}
+
+/**
+ * Derive current MVU variables across `[initvar]` entries (merged global + card WI)
+ * and durable `tavern/state-committed` events in `events`, stopping optionally before
+ * `stopBeforeTargetSeq` (or filtering out uncommitted state on regenerated branches).
+ */
+export function deriveSessionMvuProjection(
+  events: readonly SessionEvent[],
+  mergedWorldEntries: readonly TavernWorldInfoEntry[],
+  options: { readonly stopAtSeqExclusive?: number; readonly targetSwipeMap?: ReadonlyMap<number, number> } = {},
+): TavernSessionMvuProjection {
+  let variables: TavernVarMap = extractInitVar(mergedWorldEntries) ?? {}
+  let lastDiff: readonly MvuDiffEntry[] = []
+  let summary = ''
+  let targetSeq: number | undefined
+  let swipeIndex: number | undefined
+
+  const activeSwipes = new Map<number, number>()
+  for (const event of events) {
+    if (options.stopAtSeqExclusive !== undefined && event.seq >= options.stopAtSeqExclusive) break
+    if (event.type === 'tavern/greeting') {
+      activeSwipes.set(event.seq, event.data.greetingIndex)
+    } else if (event.type === 'assistant/message') {
+      activeSwipes.set(event.seq, 0)
+    } else if (event.type === 'tavern/swipe-added' && event.data.activate) {
+      activeSwipes.set(event.data.targetSeq, event.data.swipeIndex)
+    } else if (event.type === 'tavern/swipe-selected') {
+      activeSwipes.set(event.data.targetSeq, event.data.swipeIndex)
+    }
+  }
+  if (options.targetSwipeMap) {
+    for (const [k, v] of options.targetSwipeMap) activeSwipes.set(k, v)
+  }
+
+  for (const event of events) {
+    if (options.stopAtSeqExclusive !== undefined && event.seq >= options.stopAtSeqExclusive) break
+    if (event.type !== 'tavern/state-committed') continue
+    if (event.data.swipeIndex !== undefined) {
+      const selected = activeSwipes.get(event.data.targetSeq)
+      if (selected !== undefined && selected !== event.data.swipeIndex) continue
+    }
+    variables = toTavernVarMap(event.data.variables)
+    lastDiff = event.data.changes ?? []
+    summary = event.data.summary ?? ''
+    targetSeq = event.data.targetSeq
+    swipeIndex = event.data.swipeIndex
+  }
+
+  return { variables, lastDiff, summary, targetSeq, swipeIndex }
+}
+
+/** Helper converting committed diffs when storing `tavern/state-committed`. */
+export function computeNextMvuCommit(
+  events: readonly SessionEvent[],
+  mergedWorldEntries: readonly TavernWorldInfoEntry[],
+  floorSeq: number,
+  swipeIndex: number,
+  commands: readonly { readonly op: 'set' | 'add' | 'assign' | 'insert' | 'remove'; readonly path: string; readonly value?: unknown }[],
+): { readonly nextVariables: TavernVarMap; readonly summary: string; readonly changes: readonly MvuDiffEntry[] } | null {
+  if (commands.length === 0) return null
+  const current = deriveSessionMvuProjection(events, mergedWorldEntries, { stopAtSeqExclusive: floorSeq })
+  const applied = applyMvuCommands(current.variables, commands)
+  if (applied.changes.length === 0) return null
+  const summary = applied.changes
+    .slice(0, 6)
+    .map(c => c.kind === 'remove' ? `-${c.path}` : `${c.path}=${JSON.stringify(c.after)}`)
+    .join(', ')
+  void swipeIndex
+  return { nextVariables: applied.nextState, summary, changes: applied.changes }
+}
+
+/** Build effective surface message sequence strictly before or through a settlement target. */
+function buildSlicedTranscript(
+  events: readonly SessionEvent[],
+  settlement: TavernStepSettlementLike | undefined,
+): { readonly messages: readonly Message[]; readonly regenerationNote?: string; readonly continueTarget?: Message } {
+  if (settlement?.kind === 'swipe') {
+    const targetSeq = settlement.targetSeq
+    const prefixEvents = events.filter(e => e.seq < targetSeq)
+    const folded = foldSurface(prefixEvents, [...tavernMessageProjections])
+    const msgs: Message[] = []
+    for (const seq of folded.nodes) {
+      const projected = resolveFoldedFloorMessage(prefixEvents, folded, seq)
+      if (projected !== undefined) msgs.push(projected)
+    }
+    const targetEvent = events.find(e => e.seq === targetSeq)
+    const guidance = settlement.guidance?.trim()
+    let note: string
+    if (guidance) {
+      const throughEvents = events.filter(e => e.seq <= targetSeq)
+      const throughFolded = foldSurface(throughEvents, [...tavernMessageProjections])
+      const fallbackMsg = targetEvent !== undefined && (targetEvent.type === 'assistant/message' || targetEvent.type === 'tavern/greeting')
+        ? targetEvent.data.message
+        : undefined
+      const currentDraft = resolveFoldedFloorMessage(throughEvents, throughFolded, targetSeq) ?? fallbackMsg
+      const draftText = currentDraft !== undefined ? extractMessageText(currentDraft).trim() : ''
+      note = draftText
+        ? `[Current Draft to Revise]\n${draftText}\n\n[Revision Guidance]\n${guidance}\nRevise the current draft above according to the user's guidance while preserving continuity with the conversation.`
+        : `[Regenerate Response Guidance]\n${guidance}\nGenerate an alternative response following the user's guidance above.`
+    } else {
+      note = targetEvent?.type === 'tavern/greeting'
+        ? '[Generate an alternative opening scene greeting matching the character profile and scenario.]'
+        : '[Regenerate a fresh alternative response continuing naturally from the above conversation.]'
+    }
+    return { messages: msgs, regenerationNote: note }
+  }
+
+  if (settlement?.kind === 'continue') {
+    const targetSeq = settlement.targetSeq
+    const prefixEvents = events.filter(e => e.seq <= targetSeq)
+    const folded = foldSurface(prefixEvents, [...tavernMessageProjections])
+    const msgs: Message[] = []
+    let targetMessage: Message | undefined
+    for (const seq of folded.nodes) {
+      const projected = resolveFoldedFloorMessage(prefixEvents, folded, seq)
+      if (projected !== undefined) {
+        msgs.push(projected)
+        if (seq === targetSeq) targetMessage = projected
+      }
+    }
+    return {
+      messages: msgs,
+      ...(targetMessage !== undefined ? { continueTarget: targetMessage } : {}),
+    }
+  }
+
+  const folded = foldSurface(events, [...tavernMessageProjections])
+  const msgs: Message[] = []
+  for (const seq of folded.nodes) {
+    const projected = resolveFoldedFloorMessage(events, folded, seq)
+    if (projected !== undefined) msgs.push(projected)
+  }
+  return { messages: msgs }
+}
+
+/** Resolved active preset, scenario & card context used by request assembly and sampling waterfalls. */
+export interface ActiveTavernRuntimeAssets {
+  readonly boundEvent: SessionEvent<'tavern/card-bound'> | undefined
+  readonly card: TavernCardRecord | null
+  readonly preset: TavernPreset
+  readonly scenario: TavernScenarioProfile | null
+  readonly mergedWorldEntries: readonly TavernWorldInfoEntry[]
+  readonly rules: readonly TavernRegexRule[]
+  readonly userName: string
+}
+
+/** Load card, scenario, preset, merged global+scenario+card World Info, and regex rules for a session. */
+export async function resolveSessionTavernAssets(
+  events: readonly SessionEvent[],
+  assetStore: TavernAssetStore,
+  scenario: TavernScenarioProfile | null = null,
+): Promise<ActiveTavernRuntimeAssets> {
+  const boundEvent = findActiveCardBinding(events)
+  const card = boundEvent !== undefined ? await assetStore.getCard(boundEvent.data.cardId) : null
+  const preset = await assetStore.getPreset(boundEvent?.data.presetId ?? scenario?.defaultPresetId)
+  const globalWi = await assetStore.listEnabledGlobalWorldEntries()
+  const scenarioWi = scenario !== null && scenario.worldInfoIds.length > 0
+    ? await assetStore.listWorldEntriesByBookIds(scenario.worldInfoIds)
+    : []
+  const cardWi = card?.worldInfoEntries ?? []
+  const mergedWorldEntries = mergeWorldInfoEntries([...globalWi, ...scenarioWi], cardWi)
+  const scopedRegex = await assetStore.listRegexRules(boundEvent?.data.cardId, scenario?.regexIds)
+  const rules = [...scopedRegex, ...(card?.embeddedRegex ?? [])]
+
+  return {
+    boundEvent,
+    card,
+    preset,
+    scenario,
+    mergedWorldEntries,
+    rules,
+    userName: resolveSessionUserName(events),
+  }
+}
+
+/** Assemble full dynamic Pure Tavern messages for `agent/assemble-request`. */
+export async function assembleTavernMessages(opts: {
+  readonly session: Session
+  readonly baseMessages: readonly Message[]
+  readonly settlement?: TavernStepSettlementLike | undefined
+  readonly assetStore: TavernAssetStore
+  readonly timedStates: Map<string, TavernWorldTimedState>
+  readonly scenario?: TavernScenarioProfile | null | undefined
+  readonly prescreenWorldInfo?: (
+    entries: readonly TavernWorldInfoEntry[],
+    recentTexts: readonly string[],
+  ) => Promise<readonly string[] | null>
+}): Promise<readonly Message[]> {
+  // oxlint-disable-next-line typescript/no-deprecated -- 完整回放当前前缀构造动态提示词
+  const events = opts.session.snapshotEvents()
+  const assets = await resolveSessionTavernAssets(events, opts.assetStore, opts.scenario ?? null)
+  const { boundEvent, card, preset, scenario, mergedWorldEntries, rules, userName } = assets
+
+  const hasBound = boundEvent !== undefined
+  const charName = card?.name ?? boundEvent?.data.cardName ?? scenario?.title ?? 'Character'
+
+  // Preserve non-tavern behavior seamlessly when neither card nor scenario is bound.
+  if (!hasBound && scenario === null) {
+    return opts.baseMessages
+  }
+
+  const sliced = opts.settlement !== undefined
+    ? buildSlicedTranscript(events, opts.settlement)
+    : { messages: opts.baseMessages.filter(m => m.role !== 'system') }
+
+  const rawTranscript = sliced.messages.filter(m => m.role === 'user' || m.role === 'assistant')
+  const sessionSettings = resolveSessionSettings(events)
+  const isMinimal = sessionSettings.promptMode === 'minimal'
+  const effectiveWorldInfo = !isMinimal && sessionSettings.injectWorldInfo
+  const effectivePreset = !isMinimal && sessionSettings.injectPreset
+  const effectivePosture = !isMinimal && sessionSettings.injectPosture
+  const effectiveGuides = !isMinimal && sessionSettings.injectGuides
+  const effectiveMvu = sessionSettings.promptMode === 'full' && sessionSettings.mvuInjectMode !== 'display-only'
+  const effectiveMemoryCast = !isMinimal
+
+  const recentTexts = rawTranscript.map(extractMessageText)
+  const prevTimed = opts.timedStates.get(opts.session.id)
+  let candidateWorldEntries = effectiveWorldInfo ? mergedWorldEntries : []
+  if (effectiveWorldInfo && candidateWorldEntries.length > 12 && opts.prescreenWorldInfo !== undefined) {
+    const keptIds = await opts.prescreenWorldInfo(candidateWorldEntries, recentTexts)
+    if (keptIds !== null && keptIds.length > 0) {
+      const keptSet = new Set(keptIds)
+      candidateWorldEntries = candidateWorldEntries.filter(e => e.constant || keptSet.has(e.id))
+    }
+  }
+  const wi = evaluateWorldInfo({
+    entries: candidateWorldEntries,
+    messages: recentTexts,
+    scanDepth: preset.wiScanDepth ?? 6,
+    recursive: preset.wiRecursive ?? true,
+    charName,
+    userName,
+    timedState: prevTimed,
+  })
+  opts.timedStates.set(opts.session.id, wi.nextTimedState)
+
+  const mvuProj = deriveSessionMvuProjection(events, mergedWorldEntries)
+  const mvuRules = extractMvuUpdateRules(mergedWorldEntries)
+  const mvuContextLines: string[] = []
+  if (effectiveMvu && Object.keys(mvuProj.variables).length > 0) {
+    mvuContextLines.push(`[Current Story Variables (MVU)]\n${JSON.stringify(mvuProj.variables)}`)
+  }
+  if (effectiveMvu && mvuRules) {
+    mvuContextLines.push(`[Variable Update Protocol (<UpdateVariable>)]\n${mvuRules}`)
+  }
+
+  const scriptBlock = !isMinimal
+    ? (scenario?.scriptId
+      ? await opts.assetStore.buildScriptPromptBlockById(scenario.scriptId)
+      : boundEvent !== undefined
+        ? await opts.assetStore.buildScriptPromptBlock(boundEvent.data.cardId)
+        : '')
+    : ''
+  const frozenProfile = !isMinimal ? await opts.assetStore.getSessionUserProfile(opts.session.id) : null
+  const activeGuides = effectiveGuides ? resolveSessionGuides(events, true) : []
+  const posture = effectivePosture ? resolveSessionPosture(events) : null
+  const memories = effectiveMemoryCast ? await opts.assetStore.listMemories(opts.session.id) : []
+  const cast = effectiveMemoryCast ? await opts.assetStore.listCast(opts.session.id) : []
+
+  // 稳定前缀部分仅包含开局冻结的用户偏好，避免每轮动态内容变动破坏 KV/Prompt 缓存。
+  const stablePrefixBlocks: string[] = []
+  if (frozenProfile?.enabled && frozenProfile.frozenText) {
+    stablePrefixBlocks.push(`[Player Preference Profile (Session Frozen)]\n${frozenProfile.frozenText}`)
+  }
+
+  // 每轮动态增量统一放在历史消息之后（postHistory 之前），保持前置对话历史缓存稳定。
+  const tailIncrementalBlocks: string[] = []
+  if (activeGuides.length > 0) {
+    tailIncrementalBlocks.push(
+      `[Ongoing Session Guide (Follow on every turn)]\n${activeGuides.map(g => `- ${g.text}`).join('\n')}`,
+    )
+  }
+  if (posture !== null && posture.summary.trim() !== '') {
+    tailIncrementalBlocks.push(`[Current Character Posture & Scene Position]\n${posture.summary.trim()}`)
+  }
+  if (scriptBlock) tailIncrementalBlocks.push(scriptBlock)
+  if (memories.length > 0) {
+    const pinnedFirst = [...memories].sort((a, b) => Number(b.pinned) - Number(a.pinned))
+    tailIncrementalBlocks.push(
+      `[Long-Term Story Memory]\n${pinnedFirst.slice(0, 8).map(m => `- ${m.title}: ${m.content}`).join('\n')}`,
+    )
+  }
+  if (cast.length > 0) {
+    tailIncrementalBlocks.push(
+      `[Active Cast Profiles]\n${cast.slice(0, 8).map(c => `- ${c.name}: ${c.roleSummary} (${c.speechStyle})`).join('\n')}`,
+    )
+  }
+
+  const applyPromptRegex = (text: string): string =>
+    applyTavernRegex({
+      text,
+      placement: TAVERN_REGEX_PLACEMENT.PROMPT,
+      rules,
+      charName,
+      userName,
+      promptOnly: true,
+    })
+
+  const lastUserMsg = [...rawTranscript].reverse().find(m => m.role === 'user')
+  const damper = !isMinimal && lastUserMsg !== undefined
+    ? evaluateNarrativeDamper(extractMessageText(lastUserMsg), userName)
+    : undefined
+
+  const scenarioText = [
+    scenario?.synopsis.trim() ? `[Scenario Synopsis: ${scenario.title}]\n${scenario.synopsis.trim()}` : '',
+    card?.data.scenario ?? '',
+  ].filter(Boolean).join('\n\n')
+
+  const activePreset = effectivePreset
+    ? preset
+    : { ...preset, prompts: preset.prompts.filter(p => p.marker === true) }
+
+  const compiled = compilePresetSegments({
+    preset: activePreset,
+    charName,
+    userName,
+    charDescription: card?.data.description ?? '',
+    charPersonality: isMinimal ? '' : (card?.data.personality ?? ''),
+    scenario: scenarioText,
+    personaDescription: stablePrefixBlocks.join('\n\n'),
+    dialogueExamples: isMinimal ? '' : (card?.data.mes_example ?? ''),
+    worldInfoBefore: applyPromptRegex([...wi.beforeChar, ...wi.beforeAn].join('\n\n')),
+    worldInfoAfter: applyPromptRegex([...wi.afterChar, ...wi.afterAn].join('\n\n')),
+    postHistoryCardInstructions: isMinimal ? '' : (card?.data.post_history_instructions ?? ''),
+    mvuSummary: [
+      ...tailIncrementalBlocks,
+      ...mvuContextLines,
+      ...(damper?.shouldInject ? [damper.injectionText] : []),
+    ].join('\n\n'),
+    vars: mvuProj.variables,
+  })
+
+  // Apply regex to transcript turns without modifying stored session log, and strip internal protocol tags if appropriate.
+  const historyOut: Message[] = rawTranscript.map((msg, idx) => {
+    const depth = rawTranscript.length - 1 - idx
+    const rawText = extractMessageText(msg)
+    const stripped = msg.role === 'assistant' ? stripMvuProtocolBlocks(rawText) : rawText
+    const formatted = applyTavernRegex({
+      text: expandDynamicMacros(stripped, { charName, userName, vars: mvuProj.variables }),
+      placement: TAVERN_REGEX_PLACEMENT.PROMPT,
+      rules,
+      charName,
+      userName,
+      depth,
+      promptOnly: true,
+    })
+    if (msg.role === 'user') {
+      return freezeMessage({
+        id: msg.id,
+        role: 'user',
+        content: [{ type: 'text', text: formatted }],
+        source: msg.source,
+      })
+    }
+    return freezeMessage({
+      id: msg.id,
+      role: 'assistant',
+      content: [{ type: 'text', text: formatted }],
+      source: msg.source,
+    })
+  })
+
+  // Insert `atDepth` World Info entries directly into history relative to chat tail.
+  for (const depthItem of wi.atDepth) {
+    const insertAt = Math.max(0, historyOut.length - depthItem.depth)
+    const cleanText = applyPromptRegex(depthItem.content)
+    if (!cleanText) continue
+    const msg: Message = depthItem.role === 'user'
+      ? createUserMessage({ content: [{ type: 'text', text: cleanText }], source: { kind: 'user' } })
+      : depthItem.role === 'assistant'
+        ? createAssistantMessage({ content: [{ type: 'text', text: cleanText }], source: { provider: 'tavern', model: 'world-info' } })
+        : createSystemMessage(cleanText)
+    historyOut.splice(insertAt, 0, msg)
+  }
+
+  const out: Message[] = []
+  if (card?.data.system_prompt) {
+    out.push(createSystemMessage(expandDynamicMacros(card.data.system_prompt, { charName, userName, vars: mvuProj.variables })))
+  }
+  for (const pre of compiled.preHistory) {
+    out.push(
+      pre.role === 'user'
+        ? createUserMessage({ content: [{ type: 'text', text: applyPromptRegex(pre.text) }], source: { kind: 'user' } })
+        : pre.role === 'assistant'
+          ? createAssistantMessage({ content: [{ type: 'text', text: applyPromptRegex(pre.text) }], source: { provider: 'tavern', model: 'preset' } })
+          : createSystemMessage(applyPromptRegex(pre.text)),
+    )
+  }
+  out.push(...historyOut)
+  for (const post of compiled.postHistory) {
+    out.push(
+      post.role === 'user'
+        ? createUserMessage({ content: [{ type: 'text', text: applyPromptRegex(post.text) }], source: { kind: 'user' } })
+        : post.role === 'assistant'
+          ? createAssistantMessage({ content: [{ type: 'text', text: applyPromptRegex(post.text) }], source: { provider: 'tavern', model: 'preset' } })
+          : createSystemMessage(applyPromptRegex(post.text)),
+    )
+  }
+
+  const hasNonSystem = out.some(m => m.role !== 'system')
+  if (sliced.regenerationNote) {
+    if (hasNonSystem) {
+      out.push(createSystemMessage(sliced.regenerationNote))
+    } else {
+      out.push(createUserMessage({ content: [{ type: 'text', text: sliced.regenerationNote }], source: { kind: 'user' } }))
+    }
+  } else if (opts.settlement?.kind === 'continue') {
+    const tailText = sliced.continueTarget ? extractMessageText(sliced.continueTarget) : ''
+    out.push(createSystemMessage(
+      `[Continue seamlessly right after the exact ending of ${charName}'s last reply ("${tailText.slice(-160)}"). Do not repeat existing text.]`,
+    ))
+  } else if (!hasNonSystem) {
+    out.push(createUserMessage({ content: [{ type: 'text', text: '[Begin the scene naturally.]' }], source: { kind: 'user' } }))
+  }
+
+  return out
+}
+
+/** Safely locate the latest assistant/greeting floor message text and targetSeq in a turn. */
+export function findLatestAssistantFloor(events: readonly SessionEvent[]): {
+  readonly targetSeq: SessionSeq
+  readonly swipeIndex: number
+  readonly text: string
+} | null {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const e = events[i]
+    if (e === undefined) continue
+    if (e.type === 'tavern/swipe-added') {
+      return {
+        targetSeq: e.data.targetSeq,
+        swipeIndex: e.data.swipeIndex,
+        text: extractMessageText(e.data.message),
+      }
+    }
+    if (e.type === 'tavern/message-edited' && e.data.message.role === 'assistant') {
+      return {
+        targetSeq: e.data.targetSeq,
+        swipeIndex: e.data.swipeIndex ?? 0,
+        text: extractMessageText(e.data.message),
+      }
+    }
+    if (e.type === 'assistant/message' && e.surfaceOp === 'append') {
+      return {
+        targetSeq: e.seq,
+        swipeIndex: 0,
+        text: extractMessageText(e.data.message),
+      }
+    }
+    if (e.type === 'tavern/greeting' && e.surfaceOp === 'append') {
+      return {
+        targetSeq: e.seq,
+        swipeIndex: e.data.greetingIndex,
+        text: extractMessageText(e.data.message),
+      }
+    }
+  }
+  return null
+}
+
+/** 从 foldSurface 结果中解析指定 seq 对应的消息（兼容酒馆投影消息与标准 user/assistant 消息）。 */
+export function resolveFoldedFloorMessage(
+  events: readonly SessionEvent[],
+  folded: SurfaceFoldResult,
+  seq: SessionSeq,
+): Message | undefined {
+  const projected = folded.projectedMessages.get(seq)
+  if (projected !== undefined) return projected
+  const ev = events.find(item => item.seq === seq)
+  return ev !== undefined ? (deriveEventMessage(ev) ?? undefined) : undefined
+}

@@ -34,6 +34,16 @@ export type ChatNode<Kind extends ChatNodeKind = ChatNodeKind> = {
   }
 }[Kind]
 
+/** Tavern swipe, inline-edit, and MVU commit metadata attached onto projected chat floors. */
+export interface TavernFloorMeta {
+  readonly targetSeq: number
+  readonly activeSwipe: number
+  readonly totalSwipes: number
+  readonly isEdited: boolean
+  readonly mvuSummary?: string | undefined
+  readonly mvuVariables?: Record<string, unknown> | undefined
+}
+
 /** Final Assistant row payload shared by streaming and settled states. */
 export interface AssistantChatData {
   readonly status: 'running' | 'settled' | 'interrupted'
@@ -43,6 +53,7 @@ export interface AssistantChatData {
   readonly time: number
   readonly usage?: unknown
   readonly finalNode?: AssistantMessageNode
+  readonly tavernFloor?: TavernFloorMeta | undefined
 }
 
 /** Settled or interrupted Assistant payload with its durable presentation node. */
@@ -101,6 +112,8 @@ export interface TurnTailChatData {
   readonly branchUnavailable: boolean
   /** Exact per-Turn accounting; absent when the loaded evidence is incomplete. */
   readonly tokenUsage?: TurnTokenUsage
+  /** Resolved Pure Tavern swipe/edit/MVU metadata of `closing`. */
+  readonly tavernFloor?: TavernFloorMeta | undefined
 }
 
 /** Turn-level process disclosure projected before the finalized answer. */

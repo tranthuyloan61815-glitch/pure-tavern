@@ -1628,4 +1628,46 @@ describe('Session summary projection replacement', () => {
     expect(entry?.projectionValues).toEqual({ title: 'fresh' })
     expect(entry?.title).toBe('fresh')
   })
+
+  it('restores removed flag and resets projection watermark after truncateToFloor and reconnect', async ({ mock, remote }) => {
+    const manager = makeManager(mock, remote)
+    onTestFinished(() => manager.dispose())
+    remote.session.list.mockResolvedValue(ok({ items: [summary(S1)] }))
+    await manager.refreshList()
+
+    const session = manager.get(S1)
+    manager.handleControlFrame({
+      type: 'projection',
+      sessionId: S1,
+      seq: 12,
+      changes: [{ key: 'title', val: 'Before Truncate' }],
+    })
+    expect(session.projections.get('title')).toBe('Before Truncate')
+
+    // 模拟截断过程中 Host disposeAgent -> api-session/removed -> resolveAgent -> api-session/added，且新水位回退到 seq 4
+    remote.session.truncateToFloor.mockImplementationOnce(async () => {
+      manager.handleSessionRemoved(S1)
+      expect(session.getSnapshot().removed).toBe(true)
+      manager.handleSessionAdded(summary(S1))
+      return ok({ generation: 1, retainedCount: 4 })
+    })
+    const truncRes = await manager.truncateToFloor({ sessionId: S1, retainedCount: 4, reactivate: true })
+    expect(truncRes).toMatchObject({ ok: true })
+    expect(session.getSnapshot().removed).toBe(false)
+
+    // 由于旧高水位 (seq 12) 已在 truncateToFloor 成功后清零，新落地的低序号投影 (seq 4) 应直接生效并同步到 resident.projections
+    manager.handleControlFrame({
+      type: 'projection',
+      sessionId: S1,
+      seq: 4,
+      changes: [{ key: 'title', val: 'After Truncate' }],
+    })
+    expect(session.projections.get('title')).toBe('After Truncate')
+
+    // 若因服务端重启短暂触发 removed，断线重连后的 refreshList 发现会话仍在线时同样应解除 removed
+    manager.handleSessionRemoved(S1)
+    expect(session.getSnapshot().removed).toBe(true)
+    await manager.refreshList()
+    expect(session.getSnapshot().removed).toBe(false)
+  })
 })

@@ -264,6 +264,21 @@ describe('product icon set', () => {
     expect(container.querySelector('[clip-path]')).toBeNull()
   })
 
+  it('exports book scenario glyphs with uniform stroke weight and no global ids', () => {
+    for (const [glyph, Icon] of [
+      ['book-outline', primitives.IconBookOutlineRegular],
+      ['book-open-outline', primitives.IconBookOpenOutlineRegular],
+      ['book-add-outline', primitives.IconBookAddOutlineRegular],
+    ] as const) {
+      expect(artwork(glyph, 'regular').documentElement.getAttribute('stroke-width')).toBe('1')
+      expect(artwork(glyph, 'medium').documentElement.getAttribute('stroke-width')).toBe('1.3')
+      const rendered = render(<Icon />)
+      expect(rendered.container.querySelector('svg')).toBeTruthy()
+      expect(rendered.container.querySelector('[id]')).toBeNull()
+      rendered.unmount()
+    }
+  })
+
   it('draws the apps-add tiles closer together in the compact variant', () => {
     const tiles = (glyph: IconGlyph) => {
       const doc = artwork(glyph, 'regular')

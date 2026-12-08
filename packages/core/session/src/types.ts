@@ -7,6 +7,7 @@ import type {
   LlmCallConfig,
   LlmCallConfigAdapterDefaults,
   LlmFailure,
+  Message,
   SystemMessage,
   SystemPromptUpdate,
   TokenUsage,
@@ -433,6 +434,171 @@ export interface SessionEventMap {
    * so tolerating concurrent writers needs a signal beyond the log.
    */
   'session/end-seed': { inherited?: true }
+  /** 酒馆会话绑定角色卡及其关联世界书、预设与正则资产元数据。 */
+  'tavern/card-bound': {
+    /** 角色卡在本地资产库中的唯一标识。 */
+    cardId: string
+    /** 角色卡展示名称。 */
+    cardName: string
+    /** 角色卡快照版本号或内容摘要，用于变更检测与回放校准。 */
+    cardRevisionId?: string
+    /** 卡片内含的开场白原文列表（首条为主开场白，其余为备用开场白）。 */
+    greetings: string[]
+    /** 绑定时激活的开场白索引（从 0 开始）。 */
+    initialGreetingIndex: number
+    /** 绑定的提示词预设标识（为空时使用全局默认预设）。 */
+    presetId?: string
+    /** 绑定的世界书标识列表。 */
+    worldInfoIds?: string[]
+    /** 绑定的正则脚本标识列表。 */
+    regexIds?: string[]
+    /** 角色卡内嵌世界书名称（如有）。 */
+    characterBookName?: string
+    /** 本局玩家称呼（{{user}}）。 */
+    userName?: string
+  }
+  /** 酒馆开场白楼层事件，作为对话表面的首个可用助手消息参与后续续写与分支切换。 */
+  'tavern/greeting': {
+    /** 所属角色卡唯一标识。 */
+    cardId: string
+    /** 所属角色卡名称。 */
+    cardName: string
+    /** 当前开场白索引（从 0 开始）。 */
+    greetingIndex: number
+    /** 角色卡候选开场白总数。 */
+    greetingTotal: number
+    /** 当前激活开场白对应的不可变助手消息。 */
+    message: AssistantMessage
+  }
+  /**
+   * 向既有的开场白或助手楼层追加一条候选分支（Swipe），并可选将其激活为当前楼层内容。
+   * @messageProjection
+   */
+  'tavern/swipe-added': {
+    /** 被追加候选分支的目标楼层事件序列号。 */
+    targetSeq: SessionSeq
+    /** 本次新增候选分支的从 0 开始索引。 */
+    swipeIndex: number
+    /** 产生该候选分支时的对话回合编号。 */
+    turn: number
+    /** 产生该候选分支时的模型步数。 */
+    step: number
+    /** 是否在落盘同时将目标楼层切换激活到本分支。 */
+    activate: boolean
+    /** 新增候选分支的完整不可变助手消息。 */
+    message: AssistantMessage
+    /** 本次生成消耗的 Token 统计（可选）。 */
+    usage?: TokenUsage
+    /** 可选的模型推理文本。 */
+    reasoning?: string
+  }
+  /**
+   * 将指定开场白或助手楼层切换到指定的候选分支（Swipe），刷新模型可见消息内容。
+   * @messageProjection
+   */
+  'tavern/swipe-selected': {
+    /** 目标楼层事件序列号。 */
+    targetSeq: SessionSeq
+    /** 激活的候选分支索引（从 0 开始）。 */
+    swipeIndex: number
+    /** 切换后目标楼层对外呈现的不可变助手消息。 */
+    message: AssistantMessage
+  }
+  /**
+   * 原地编辑既有对话楼层（用户消息、助手回复、开场白或系统消息）文本或内容块，保持序列位置不变。
+   * @messageProjection
+   */
+  'tavern/message-edited': {
+    /** 被编辑楼层的原始事件序列号。 */
+    targetSeq: SessionSeq
+    /** 若目标楼层存在多 Swipe 且编辑针对特定 Swipe，则记录其索引。 */
+    swipeIndex?: number
+    /** 执行编辑的角色视角。 */
+    editor: 'user' | 'assistant' | 'system'
+    /** 编辑完成后的完整不可变消息体。 */
+    message: Message
+  }
+  /** 提交并持久化酒馆状态快照（如 MVU 变量表），在真截断与 Swipe 分支时跟随回滚。 */
+  'tavern/state-committed': {
+    /** 绑定的对话楼层序列号。 */
+    targetSeq: SessionSeq
+    /** 可选的对应回合号。 */
+    turn?: number
+    /** 可选的对应激活 Swipe 索引。 */
+    swipeIndex?: number
+    /** 可序列化变量状态快照。 */
+    variables: JsonValue
+    /** 状态变更说明或摘要。 */
+    summary?: string
+    /** 本轮变更明细（用于前端变量结算回执）。 */
+    changes?: {
+      kind: 'set' | 'add' | 'remove' | 'change'
+      path: string
+      before?: JsonValue
+      after?: JsonValue
+    }[]
+  }
+  /** 本局持续生效的导演指引（Guide）列表快照。 */
+  'tavern/guide-updated': {
+    guides: {
+      id: string
+      text: string
+      enabled: boolean
+      createdAt: number
+    }[]
+    updatedAt: number
+  }
+  /** 本局玩家称呼（{{user}}）变更记录。 */
+  'tavern/player-updated': {
+    userName: string
+    updatedAt: number
+  }
+  /** 后台生成的行动候选项与场景变化建议。 */
+  'tavern/candidates-ready': {
+    targetSeq: SessionSeq
+    candidates: {
+      id: string
+      kind: 'action' | 'scene'
+      text: string
+    }[]
+    guidance?: string
+    updatedAt: number
+  }
+  /** 后台总结的在场人物姿势、动作与衣着状态。 */
+  'tavern/posture-updated': {
+    targetSeq: SessionSeq
+    summary: string
+    characters: {
+      name: string
+      location?: string
+      posture: string
+      outfit?: string
+    }[]
+    updatedAt: number
+  }
+  /** 后台任务执行状态（候选项 / 变量结算），用于单独重试与提示。 */
+  'tavern/background-status': {
+    targetSeq: SessionSeq
+    task: 'candidates' | 'settlement'
+    status: 'running' | 'done' | 'failed'
+    error?: string
+    updatedAt: number
+  }
+  /** 本局酒馆行为开关与后台模型配置。 */
+  'tavern/settings-updated': {
+    autoCandidates?: boolean
+    mvuInjectMode?: 'summary' | 'display-only'
+    promptMode?: 'full' | 'high-freedom' | 'minimal'
+    injectWorldInfo?: boolean
+    injectPreset?: boolean
+    injectPosture?: boolean
+    injectGuides?: boolean
+    backgroundModel?: {
+      provider: string
+      model: string
+    } | null
+    updatedAt: number
+  }
 }
 
 /** The appendable event-type keys of {@link SessionEventMap}, plugin-merged extensions included. */
@@ -450,6 +616,7 @@ export type SurfaceEventType =
   | 'user/message'
   | 'assistant/message'
   | 'tool/result'
+  | 'tavern/greeting'
 
 /** A message-producing event carrying its required surface operation. */
 export type SurfaceEvent = SessionEvent<SurfaceEventType>
@@ -477,8 +644,8 @@ export type SurfaceOp =
  */
 export type SurfaceIntent<T extends SurfaceEventType = SurfaceEventType> = {
   surfaceOp: SurfaceOp
-} & (T extends 'assistant/message' ? {
-  /** Assistant messages embed their provider stream instead of citing source events. */
+} & (T extends 'assistant/message' | 'tavern/greeting' ? {
+  /** Assistant messages and tavern greetings embed their payload directly instead of citing source events. */
   sourceEventSeqs?: never
 } : {
   /** Complete non-empty set of known earlier source-event seqs. */

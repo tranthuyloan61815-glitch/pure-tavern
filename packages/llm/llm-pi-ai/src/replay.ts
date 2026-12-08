@@ -181,8 +181,8 @@ function foreignAssistant(message: HarnessAssistantMessage): AssistantMessage {
     // Deliberately never equals a catalog API: absent replay state is foreign
     // even if source names the same provider/model as this request.
     api: 'dsh-foreign',
-    provider: source.provider,
-    model: source.model,
+    provider: 'provider' in source ? source.provider : 'tavern',
+    model: 'model' in source ? source.model : source.kind,
     usage: emptyPiUsage(),
     stopReason: content.some(piece => piece.type === 'toolCall') ? 'toolUse' : 'stop',
     timestamp: 0,
@@ -264,7 +264,7 @@ export function toPiAssistant(
   prefixDigests?: PrefixDigests,
 ): AssistantMessage {
   const source = message.source
-  if (source.replayState === undefined) return foreignAssistant(message)
+  if (source.kind !== 'model' || source.replayState === undefined) return foreignAssistant(message)
   try {
     return replayedAssistant(message, source, source.replayState, prefixDigests)
   } catch (error: unknown) {

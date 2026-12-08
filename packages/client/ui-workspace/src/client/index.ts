@@ -372,6 +372,7 @@ export function apply(ctx: Context): void {
         'sidebar.session.row.leading': { kind: 'list', scope: 'root', inline: true },
         'sidebar.session.row.trailing': { kind: 'list', scope: 'root', inline: true },
         'sidebar.session.row.hover': { kind: 'list', scope: 'root' },
+        'sidebar.workspaces.group.hover': { kind: 'list', scope: 'root' },
       },
       store: viewStore,
       inject: browserInjected,

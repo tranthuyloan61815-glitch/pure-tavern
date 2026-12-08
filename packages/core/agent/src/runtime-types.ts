@@ -8,9 +8,9 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Scoped } from '@deepseek-ai/dsh-scope'
 import type {
-  LlmAttemptId, LlmCallConfig, LlmFailure, MessageId, ReasoningEffortId, ResolvedRetryPolicy, StreamChunk,
+  LlmAttemptId, LlmCallConfig, LlmFailure, Message, MessageId, ReasoningEffortId, ResolvedRetryPolicy, StreamChunk,
 } from '@deepseek-ai/dsh-llm'
-import type { AgentCancelCause, Session, SessionSeq, UserMessage } from '@deepseek-ai/dsh-session'
+import type { AgentCancelCause, EpochHeader, Session, SessionSeq, UserMessage } from '@deepseek-ai/dsh-session'
 export type { AgentCancelCause } from '@deepseek-ai/dsh-session'
 import type { Agent, InboxTarget, ModelSelection } from './types.ts'
 export type { Agent } from './types.ts'
@@ -135,6 +135,12 @@ export interface Inbox {
  */
 export type AgentStatus = 'idle' | 'running'
 
+/** 纯酒馆单步模型输出结算目标：正常追加楼层、追加候选 Swipe，或合并续写既有楼层。 */
+export type TavernStepSettlementTarget =
+  | { readonly kind: 'append' }
+  | { readonly kind: 'swipe'; readonly targetSeq: SessionSeq; readonly swipeIndex: number; readonly guidance?: string }
+  | { readonly kind: 'continue'; readonly targetSeq: SessionSeq; readonly swipeIndex?: number }
+
 /** Whether and with which messages the loop enters a proposed step. */
 export type PreStepDecision =
   | { kind: 'reject' }
@@ -143,6 +149,10 @@ export type PreStepDecision =
     messages: UserMessage[]
     /** Start a distinct model-message series before this step's admitted messages. */
     startsRequestSeries?: true
+    /** 允许无新增用户文本直接进入请求与模型生成（开场白触发、重生成、续写）。 */
+    allowEmptyPrompt?: true
+    /** 完成后落盘结算目标；缺省按普通 `assistant/message` 追加。 */
+    settlement?: TavernStepSettlementTarget
   }
 
 /** Action returned by a listener that owns model-request recovery. */
@@ -372,6 +382,26 @@ declare module '@deepseek-ai/cordis' {
      * @mode waterfall
     */
     'agent/request'(this: Scoped<Agent>, payload: { agent: Agent; turn: number; step: number; signal: AbortSignal }, next: () => Promise<LlmCallConfig>): Promise<LlmCallConfig>
+    /**
+     * Outbound LLM request message-list assembly waterfall.
+     * Receives `session.deriveMessages()` and lets Tavern prompt/world-info/regex
+     * assemblers construct final outbound messages without polluting session logs.
+     * @mode waterfall
+     */
+    'agent/assemble-request'(
+      this: Scoped<Agent>,
+      payload: {
+        readonly agent: Agent
+        readonly session: Session
+        readonly turn: number
+        readonly step: number
+        readonly signal: AbortSignal
+        readonly messages: readonly Message[]
+        readonly header: EpochHeader
+        readonly settlement?: TavernStepSettlementTarget
+      },
+      next: () => Promise<readonly Message[]>,
+    ): Promise<readonly Message[]>
     /**
      * Handle one failed model-request attempt before the loop retries or closes
      * its step. A listener returns `{ kind: 'retry' }` without calling `next()`

@@ -1,5 +1,8 @@
 import type { Context } from '@deepseek-ai/cordis'
+import type {} from '@deepseek-ai/dsh-api-session-controller/client'
+import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { PerformanceUsageMode } from '../../chat-settings.ts'
 import type { ChatPresentationPolicy } from '../presentation-policy.ts'
 import { NS } from '../locale.ts'
@@ -12,9 +15,28 @@ import {
 } from './MessageItem.tsx'
 import { DefaultReasoningBody, ReasoningContent } from './ReasoningContent.tsx'
 import { SystemPromptNodeView } from './SystemPromptRow.tsx'
+import {
+  TavernCardBannerView, TavernGreetingNodeView, TavernOverlayNodeView, type TavernFloorHost,
+} from './TavernNodes.tsx'
 import { TurnProcessNodeView } from './TurnProcessNodeView.tsx'
 import { TurnTailNodeView } from './TurnTailNodeView.tsx'
 import { TurnTriggerNodeView } from './TurnTriggerNodeView.tsx'
+
+function tavernHostFor(ctx: Context, sessionId: SessionId): TavernFloorHost {
+  const sessions = ctx.get('sessions')
+  const workspace = ctx.get('uiWorkspace')
+  return {
+    sessionId,
+    running: {
+      getSnapshot: () => sessions?.binding(sessionId)?.session.getSnapshot().running ?? false,
+      subscribe: listener => sessions?.binding(sessionId)?.session.subscribe(listener) ?? (() => {}),
+    },
+    actions: sessions?.tavern,
+    openSession: (id) => { workspace?.openSession(id) },
+    openMvu: (id) => { ctx.emit('tavern/open-mvu', id) },
+    openStudio: (id) => { ctx.emit('tavern/open-studio', id) },
+  }
+}
 
 /**
  * Register this package's business renderers behind the keyed Chat Node seat.
@@ -41,6 +63,7 @@ export function registerChatNodeRenderers(
   ctx.slots.inject('conversation.chat.node', () => ctx.slots.register({
     name: 'conversation.chat.node', key: 'user', locale: NS,
     children: { 'conversation.chat.user.before': { kind: 'chain', scope: 'session' } },
+    inject: sessionId => ({ tavernHost: tavernHostFor(ctx, sessionId) }),
   }, UserMessageNodeView))
   // Steering rows share the renderer without owning the message-source seat.
   ctx.slots.inject('conversation.chat.node', () => ctx.slots.register({
@@ -89,12 +112,29 @@ export function registerChatNodeRenderers(
     name: 'conversation.chat.node',
     key: 'turn-tail',
     locale: NS,
-    inject: () => ({ hooks: { performanceUsage } }),
+    inject: sessionId => ({
+      hooks: { performanceUsage },
+      tavernHost: tavernHostFor(ctx, sessionId),
+    }),
     children: {
       'conversation.chat.turnTail': { kind: 'list', scope: 'session' },
       'conversation.chat.assistant-actions': { kind: 'list', scope: 'session' },
     },
   }, TurnTailNodeView))
+  ctx.slots.inject('conversation.chat.node', () => ctx.slots.register({
+    name: 'conversation.chat.node',
+    key: 'tavern-card',
+    locale: NS,
+    inject: sessionId => ({ tavernHost: tavernHostFor(ctx, sessionId) }),
+  }, TavernCardBannerView))
+  ctx.slots.inject('conversation.chat.node', () => ctx.slots.register({
+    name: 'conversation.chat.node',
+    key: 'tavern-greeting',
+    locale: NS,
+    inject: sessionId => ({ tavernHost: tavernHostFor(ctx, sessionId) }),
+  }, TavernGreetingNodeView))
+  ctx.slots.inject('conversation.chat.node', () => ctx.slots.register(
+    { name: 'conversation.chat.node', key: 'tavern-overlay', locale: NS }, TavernOverlayNodeView))
   ctx.slots.inject('conversation.chat.node', () => ctx.slots.register(
     { name: 'conversation.chat.node', key: 'unknown', locale: NS }, UnknownNodeView))
 }

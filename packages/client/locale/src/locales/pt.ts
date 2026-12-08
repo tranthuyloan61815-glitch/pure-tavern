@@ -35,7 +35,7 @@ export const pt = {
   'expand': 'Expandir',
   'back': 'Voltar',
   'brand.localBuild': 'Versão local do DSH',
-  'workspace.defaultName': 'Espaço de trabalho padrão',
+  'workspace.defaultName': 'Cenário padrão',
   'unknown': 'Desconhecido',
   'none': 'Nenhum',
   'truncated': 'Truncado',

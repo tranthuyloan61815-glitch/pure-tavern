@@ -17,9 +17,10 @@ import type {
   InboxState,
   PreStepDecision,
   RequestErrorAction,
+  TavernStepSettlementTarget,
 } from '@deepseek-ai/dsh-agent'
 import { AgentModel, agentEvents, assembleContextFor } from '@deepseek-ai/dsh-agent'
-import type { GenerateOptions, LlmCallConfig, Message, PreparedLlmCall } from '@deepseek-ai/dsh-llm'
+import type { ContentBlock, GenerateOptions, LlmCallConfig, Message, PreparedLlmCall, RequestMessage } from '@deepseek-ai/dsh-llm'
 import {
   LlmError,
   createAssistantMessage,
@@ -68,11 +69,29 @@ type PreparedStep =
     kind: 'enter'
     messages: UserMessage[]
     startsRequestSeries?: true
+    allowEmptyPrompt?: true
+    settlement?: TavernStepSettlementTarget
     assembly: PromptAssembly
     selection: Readonly<ModelSelection>
     /** Admission shared by the step's declarations and dispatch; the turn disposes it after the step. */
     toolSet: ResolvedToolSet
   }
+
+/** 将既有楼层内容与续写新生成的块拼接合并，连续纯文本块自动融合避免碎片化。 */
+function mergeContinuationBlocks(
+  existing: Message | null,
+  continuation: readonly ContentBlock[],
+): ContentBlock[] {
+  const base = existing === null ? [] : existing.content.map(block => structuredClone(block))
+  if (continuation.length === 0) return base
+  const tail = base.at(-1)
+  const head = continuation[0]
+  if (tail?.type === 'text' && head?.type === 'text') {
+    base[base.length - 1] = { type: 'text', text: `${tail.text}${head.text}` }
+    return [...base, ...continuation.slice(1)]
+  }
+  return [...base, ...continuation]
+}
 
 /** Remove adapter-derived values before plugins propose the next request config. */
 function requestProposal(header: EpochHeader): LlmCallConfig {
@@ -216,7 +235,7 @@ export class ReactLoopAgent implements Agent {
       try {
         return await job(maintenance.abort.signal)
       } finally {
-        this.setPhase({ kind: 'idle', lastTurn: maintenance.lastTurn })
+        this.setPhase({ kind: 'idle', lastTurn: this.loopCtx.agents.turnBoundaryOf(this.session).lastTurn })
         const cause = abortedCancelCause(maintenance.abort.signal)
         if (cause?.kind !== 'disposed' && maintenance.wakeRequested && this.inbox.hasPending) this.wakeDriver()
         done.resolve()
@@ -291,6 +310,34 @@ export class ReactLoopAgent implements Agent {
     if (this.phase.kind !== 'running') throw new Error(`agent "${this.id}": pre-step outside running phase`)
     const signal = this.phase.abort.signal
     const claimed = this.inbox.claim(target, position.turn)
+    const triggerMessage = claimed.findLast(
+      (message): message is UserMessage & {
+        readonly source: Extract<UserMessage['source'], { readonly kind: 'tavern-trigger' }>
+      } => message.source.kind === 'tavern-trigger',
+    )
+    const ordinaryClaimed = triggerMessage === undefined
+      ? claimed
+      : claimed.filter(message => message.source.kind !== 'tavern-trigger')
+    let triggerSettlement: TavernStepSettlementTarget | undefined
+    if (triggerMessage !== undefined) {
+      const src = triggerMessage.source
+      if (src.mode === 'regenerate' && src.targetSeq !== undefined) {
+        triggerSettlement = {
+          kind: 'swipe',
+          targetSeq: src.targetSeq,
+          swipeIndex: src.swipeIndex ?? 1,
+          ...(src.guidance !== undefined && src.guidance.trim() !== '' ? { guidance: src.guidance.trim() } : {}),
+        }
+      } else if (src.mode === 'continue' && src.targetSeq !== undefined) {
+        triggerSettlement = {
+          kind: 'continue',
+          targetSeq: src.targetSeq,
+          ...(src.swipeIndex === undefined ? {} : { swipeIndex: src.swipeIndex }),
+        }
+      } else {
+        triggerSettlement = { kind: 'append' }
+      }
+    }
     const selection = this.model.current()
     if (selection === undefined) {
       throw new Error(`agent "${this.id}" has no provider/model: set AgentOptions.provider and AgentOptions.model or record a model selection`)
@@ -300,13 +347,17 @@ export class ReactLoopAgent implements Agent {
       const assembly = await this.loopCtx.systemPrompt.assemble({ ...assembleContextFor(this, signal), modelSelection: selection, toolSet })
       signal.throwIfAborted()
       const decision = await this.dispatch.waterfall(
-        'agent/pre-step', { messages: claimed, ...position, signal, modelSelection: selection },
+        'agent/pre-step', { messages: ordinaryClaimed, ...position, signal, modelSelection: selection },
         (): Promise<PreStepDecision> => {
           const sections = renderContextSections(assembly)
           const context = this.runtimeContext.project(sections)
           return Promise.resolve<PreStepDecision>({
             kind: 'enter',
-            messages: context === undefined ? claimed : [...claimed, context],
+            messages: context === undefined ? ordinaryClaimed : [...ordinaryClaimed, context],
+            ...(triggerMessage === undefined ? {} : {
+              allowEmptyPrompt: true as const,
+              ...(triggerSettlement === undefined ? {} : { settlement: triggerSettlement }),
+            }),
           })
         },
       )
@@ -315,7 +366,18 @@ export class ReactLoopAgent implements Agent {
         toolSet.dispose()
         return decision
       }
-      return { ...decision, assembly, selection, toolSet }
+      return {
+        ...decision,
+        ...(triggerMessage === undefined ? {} : {
+          allowEmptyPrompt: decision.allowEmptyPrompt ?? (true as const),
+          ...(decision.settlement === undefined && triggerSettlement !== undefined
+            ? { settlement: triggerSettlement }
+            : {}),
+        }),
+        assembly,
+        selection,
+        toolSet,
+      }
     } catch (error: unknown) {
       toolSet.dispose()
       throw error
@@ -359,7 +421,7 @@ export class ReactLoopAgent implements Agent {
           if (turnEnds && decision.messages.length === 0) break
           // A removed waking message or an enter decision rewritten to empty
           // still owns the initial turn boundary, but it spends no model call.
-          if (phase.step === 0 && decision.messages.length === 0) {
+          if (phase.step === 0 && decision.messages.length === 0 && decision.allowEmptyPrompt !== true) {
             turnEnds = { kind: 'completed' }
             return false
           }
@@ -468,6 +530,7 @@ export class ReactLoopAgent implements Agent {
       let contextAdmitted = false
       if (firstAttempt) {
         for (const message of decision.messages) {
+          if (message.source.kind === 'tavern-trigger') continue
           if (message.source.kind === 'runtime-context') {
             if (context !== undefined && !contextAdmitted) {
               this.session.append('user/message', context, { surfaceOp: 'append' })
@@ -482,7 +545,15 @@ export class ReactLoopAgent implements Agent {
         this.session.append('user/message', context, { surfaceOp: 'append' })
       }
       firstAttempt = false
-      const request = this.buildRequest(config, preparedCall, assembly.tools, { turn, step }, startsRequestSeries, signal)
+      const request = await this.buildRequest(
+        config,
+        preparedCall,
+        assembly.tools,
+        { turn, step },
+        startsRequestSeries,
+        signal,
+        decision.settlement,
+      )
       const live = new AssistantStreamAttempt(
         this.session.id,
         ++this.assistantAttemptCounter,
@@ -577,16 +648,53 @@ export class ReactLoopAgent implements Agent {
             ...live.replayState !== undefined ? { replayState: live.replayState } : {},
           },
         })
-        live.settle(
-          'assistant/message',
-          () => this.session.append('assistant/message', {
-            turn,
-            step,
-            message,
-            ...live.usage === undefined ? {} : { usage: live.usage },
-            stream: live.stream,
-          }, { surfaceOp: 'append' }).seq,
-        )
+        const settlement = decision.settlement
+        if (settlement?.kind === 'swipe') {
+          live.settle(
+            'assistant/message',
+            () => this.session.append('tavern/swipe-added', {
+              targetSeq: settlement.targetSeq,
+              swipeIndex: settlement.swipeIndex,
+              turn,
+              step,
+              activate: true,
+              message,
+              ...live.usage === undefined ? {} : { usage: live.usage },
+            }).seq,
+          )
+        } else if (settlement?.kind === 'continue') {
+          // oxlint-disable-next-line typescript/no-deprecated -- Existing floor lookup for continuation merge.
+          const targetEvent = this.session.snapshotEvents().find(event => event.seq === settlement.targetSeq)
+          const existingMessage = targetEvent === undefined ? null : this.session.deriveEventMessage(targetEvent)
+          const mergedMessage = createAssistantMessage({
+            content: mergeContinuationBlocks(existingMessage, live.blocks()),
+            source: {
+              provider: request.provider,
+              model: request.model,
+              ...live.replayState !== undefined ? { replayState: live.replayState } : {},
+            },
+          })
+          live.settle(
+            'assistant/message',
+            () => this.session.append('tavern/message-edited', {
+              targetSeq: settlement.targetSeq,
+              ...settlement.swipeIndex === undefined ? {} : { swipeIndex: settlement.swipeIndex },
+              editor: 'assistant',
+              message: mergedMessage,
+            }).seq,
+          )
+        } else {
+          live.settle(
+            'assistant/message',
+            () => this.session.append('assistant/message', {
+              turn,
+              step,
+              message,
+              ...live.usage === undefined ? {} : { usage: live.usage },
+              stream: live.stream,
+            }, { surfaceOp: 'append' }).seq,
+          )
+        }
         if (finish.kind === 'max-tokens') return { kind: 'max-tokens' }
 
         const toolCalls = message.content.filter(block => block.type === 'tool-call')
@@ -658,15 +766,16 @@ export class ReactLoopAgent implements Agent {
     return { config, ...preparedCall === undefined ? {} : { preparedCall } }
   }
 
-  /** Log the resolved envelope and derive a frozen request from the admitted surface. */
-  private buildRequest(
+  /** Log the resolved envelope and derive a frozen request from the admitted surface and assembler hooks. */
+  private async buildRequest(
     config: LlmCallConfig,
     preparedCall: PreparedLlmCall | undefined,
     tools: GenerateOptions['tools'] & object,
     position: { turn: number; step: number },
     startsRequestSeries: boolean,
     signal: AbortSignal,
-  ): GenerateOptions {
+    settlement?: TavernStepSettlementTarget,
+  ): Promise<GenerateOptions> {
     const { session } = this
     const surfaceGeneration = session.surface.contentGeneration
     const header = canonicalHeader({
@@ -738,9 +847,30 @@ export class ReactLoopAgent implements Agent {
       this.frozenMessages.add(message)
     }
     Object.freeze(boundaryMessages)
+    const assembledMessages = await this.dispatch.waterfall(
+      'agent/assemble-request',
+      {
+        session,
+        turn: position.turn,
+        step: position.step,
+        signal,
+        messages: boundaryMessages,
+        header,
+        ...settlement === undefined ? {} : { settlement },
+      },
+      () => Promise.resolve(boundaryMessages),
+    )
+    signal.throwIfAborted()
+    const frozenAssembled: RequestMessage[] = assembledMessages.map((message) => {
+      if (this.frozenMessages.has(message)) return message
+      const copy = Object.isFrozen(message) ? message : deepFreeze(structuredClone(message))
+      this.frozenMessages.add(copy)
+      return copy
+    })
+    Object.freeze(frozenAssembled)
     const request = markAgentLoopRequest(Object.freeze({
       ...header.config,
-      messages: boundaryMessages,
+      messages: frozenAssembled,
       toolHistory: session.toolHistory(),
       ...header.tools !== undefined ? { tools: header.tools } : {},
       sessionId: this.session.id,

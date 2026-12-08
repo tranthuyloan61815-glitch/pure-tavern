@@ -13,6 +13,7 @@ import { registerTurnErrorConversationNode } from './turn-error.ts'
 import { registerTurnMaxTokensConversationNode } from './turn-max-tokens.ts'
 import { registerTurnProcess } from './turn-process.ts'
 import { registerTurnTailConversationNode } from './turn-tail.ts'
+import { registerTavernConversationNodes } from './tavern.ts'
 import { processGroupDefinition } from './process-groups.ts'
 
 /**
@@ -32,6 +33,7 @@ export function registerConversationNodes(ctx: Context): void {
   registerTurnErrorConversationNode(ctx)
   registerTurnMaxTokensConversationNode(ctx)
   registerTurnTailConversationNode(ctx)
+  registerTavernConversationNodes(ctx)
   registerUnknownConversationFallback(ctx)
   registerChatConversationView(ctx)
   ctx.uiConversation.groups.register(processGroupDefinition)

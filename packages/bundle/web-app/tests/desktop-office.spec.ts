@@ -46,9 +46,9 @@ function presetPlugins(preset: string): { id: string; name: string }[] {
   return (row!.config as { plugins: { id: string; name: string }[] }).plugins
 }
 
-it('mounts the Office tools in the standard and PTC presets and omits it from the minimal preset', () => {
+it('mounts the Office tools in the PTC preset and omits it from the Pure Tavern standard and minimal presets', () => {
   const office = (preset: string) => presetPlugins(preset).filter(row => row.id === 'tool-office').map(row => row.name)
-  expect(office('standard')).toEqual(['@deepseek-ai/dsh-tool-office'])
+  expect(office('standard')).toEqual([])
   expect(office('ptc')).toEqual(['@deepseek-ai/dsh-tool-office'])
   expect(office('minimal')).toEqual([])
   const host = loadOverlayPatches('desktop-office', fileURLToPath(new URL('../cordis.patch.yml', import.meta.url)))
@@ -92,7 +92,7 @@ async function boot(profile: string, primaryRuntime: (root: string) => string | 
   }
   const hostRows = loadOverlayPatches('desktop-office', fileURLToPath(new URL('../cordis.patch.yml', import.meta.url)))
     .flatMap(patch => patch.insert ?? []).filter(row => ROWS.includes(row.id))
-  const rows = [...hostRows.slice(0, 1), presetPlugins('standard').find(row => row.id === 'tool-office')!, ...hostRows.slice(1)]
+  const rows = [...hostRows.slice(0, 1), presetPlugins('ptc').find(row => row.id === 'tool-office')!, ...hostRows.slice(1)]
   expect(rows.map(row => row.id)).toEqual(ROWS)
   const entries = rows.map(row => ({ ...row, name: builtin[row.id]! }))
   await ctx.loader.root.update(entries.filter(row => mounted.includes(row.id)))

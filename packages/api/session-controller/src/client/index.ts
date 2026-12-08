@@ -50,8 +50,26 @@ export type {
   SubmissionHandle,
 } from './contract/session.ts'
 export type {
-  ISessions, SessionReference, SessionRetainInfo, SessionRetainOptions, SessionTarget,
+  ISessions, SessionReference, SessionRetainInfo, SessionRetainOptions, SessionTarget, TavernClientActions,
 } from './contract/sessions.ts'
+export type {
+  SessionBindCardRequest,
+  SessionBindCardValue,
+  SessionContinueMessageRequest,
+  SessionContinueMessageValue,
+  SessionEditMessageRequest,
+  SessionEditMessageValue,
+  SessionForkAtSwipeRequest,
+  SessionImportClassicChatRequest,
+  SessionImportClassicChatValue,
+  SessionRegenerateSwipeRequest,
+  SessionRegenerateSwipeValue,
+  SessionSelectSwipeRequest,
+  SessionSelectSwipeValue,
+  SessionTruncateToFloorRequest,
+  SessionTruncateToFloorValue,
+  TavernImportMessageInput,
+} from '../types.ts'
 export { MutableSessionEventSource } from './contract/events.ts'
 export type {
   AssistantLiveChunkEvent,

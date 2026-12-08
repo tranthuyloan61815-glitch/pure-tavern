@@ -14,6 +14,7 @@ import type { SessionEventSource } from '../contract/events.ts'
 import type { SessionFace } from '../contract/session.ts'
 import type {
   AgentContext, ISessions, SessionReference, SessionRetainInfo, SessionRetainOptions, SessionTarget,
+  TavernClientActions,
 } from '../contract/sessions.ts'
 import type { SessionReferenceSource } from '../index.ts'
 import { createScope, scopeIdentityOf, scopeOf as scopeTagOf } from '../scope.ts'
@@ -257,6 +258,8 @@ export class ClientSessions implements ISessions {
   readonly searchResultLimit = SESSION_SEARCH_RESULT_LIMIT
   /** Catalog metadata and local reference-source projection. */
   readonly list: SnapshotStore<SessionListState>
+  /** Pure Tavern extensions over session Remote commands. */
+  readonly tavern: TavernClientActions
   /** The object-layer instance cluster and frame dispatch entry. */
   private readonly manager: SessionManager
   private readonly scopes = new Map<SessionId, ScopeRecord>()
@@ -274,6 +277,32 @@ export class ClientSessions implements ISessions {
     remote: SessionRemotes,
   ) {
     this.manager = new SessionManager(remote)
+    this.tavern = {
+      bindCard: async (req) => {
+        const res = await this.manager.bindCard(req)
+        if (res.ok) this.projectList()
+        return res
+      },
+      selectSwipe: req => this.manager.selectSwipe(req),
+      regenerateSwipe: req => this.manager.regenerateSwipe(req),
+      continueMessage: req => this.manager.continueMessage(req),
+      editMessage: req => this.manager.editMessage(req),
+      truncateToFloor: async (req) => {
+        const res = await this.manager.truncateToFloor(req)
+        if (res.ok) this.projectList()
+        return res
+      },
+      forkAtSwipe: async (req) => {
+        const res = await this.manager.forkAtSwipe(req)
+        if (res.ok) this.projectList()
+        return res
+      },
+      importClassicChat: async (req) => {
+        const res = await this.manager.importClassicChat(req)
+        if (res.ok) this.projectList()
+        return res
+      },
+    }
     this.list = createSnapshotStore<SessionListState>({
       ids: [], byId: {}, phase: 'pending', projectionsBySession: {},
     })

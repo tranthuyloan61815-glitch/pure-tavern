@@ -1,0 +1,146 @@
+/**
+ * Browser-safe shared domain types for Pure Tavern evaluation, MVU state, and runtime telemetry.
+ *
+ * @module @deepseek-ai/dsh-tavern-domain-engine/types
+ */
+
+export * from '@deepseek-ai/dsh-tavern-asset-library/types'
+
+/** Individual MVU mutation command. */
+export interface MvuCommand {
+  readonly op: 'set' | 'add' | 'assign' | 'insert' | 'remove'
+  readonly path: string
+  readonly value?: unknown
+}
+
+/** Semantic diff entry between two MVU state trees. */
+export interface MvuDiffEntry {
+  readonly kind: 'set' | 'add' | 'remove' | 'change'
+  readonly path: string
+  readonly before?: unknown
+  readonly after?: unknown
+}
+
+/** Persistent timed World Info state for sticky/cooldown/delay entries. */
+export interface TavernWorldTimedEntryState {
+  readonly stickyUntilTurn: number
+  readonly cooldownUntilTurn: number
+}
+
+/** Accumulated timed state map keyed by World Info entry id. */
+export interface TavernWorldTimedState {
+  readonly turn: number
+  readonly entries: Readonly<Record<string, TavernWorldTimedEntryState>>
+}
+
+/** World Info activation result sorted by insertion order and depth. */
+export interface WorldInfoEvaluationResult {
+  readonly activatedIds: readonly string[]
+  readonly beforeChar: readonly string[]
+  readonly afterChar: readonly string[]
+  readonly beforeAn: readonly string[]
+  readonly afterAn: readonly string[]
+  readonly atDepth: readonly {
+    readonly depth: number
+    readonly role: 'system' | 'user' | 'assistant'
+    readonly order: number
+    readonly content: string
+  }[]
+  readonly combinedText: string
+  readonly nextTimedState: TavernWorldTimedState
+}
+
+/** Narrative pacing & anti-impersonation damper assessment. */
+export interface NarrativeDamperResult {
+  readonly shouldInject: boolean
+  readonly reason: string
+  readonly score: number
+  readonly userActionSignal: boolean
+  readonly userDialogueSignal: boolean
+  readonly injectionText: string
+}
+
+/** Strict JSON scalar & container values compatible with DSH event payloads. */
+export type TavernJsonPrimitive = string | number | boolean | null
+export type TavernJsonValue = TavernJsonPrimitive | TavernJsonValue[] | { [key: string]: TavernJsonValue }
+export type TavernVarMap = Record<string, TavernJsonValue>
+
+/** Session-scoped Tavern state projection derived from durable events. */
+export interface TavernSessionMvuProjection {
+  readonly variables: TavernVarMap
+  readonly lastDiff: readonly MvuDiffEntry[]
+  readonly summary: string
+  readonly targetSeq?: number | undefined
+  readonly swipeIndex?: number | undefined
+}
+
+/** 单个会话级持续导演指引（Guide）条目。 */
+export interface TavernSessionGuideItem {
+  readonly id: string
+  readonly text: string
+  readonly enabled: boolean
+  readonly createdAt: number
+}
+
+/** 行动候选项或场景变化条目。 */
+export interface TavernCandidateItem {
+  readonly id: string
+  readonly kind: 'action' | 'scene'
+  readonly text: string
+}
+
+/** 单个人物姿势与当前位置/衣着摘要。 */
+export interface TavernPostureCharacter {
+  readonly name: string
+  readonly location?: string
+  readonly posture: string
+  readonly outfit?: string
+}
+
+/** 本局人物姿势快照。 */
+export interface TavernPostureSnapshot {
+  readonly targetSeq: number
+  readonly summary: string
+  readonly characters: readonly TavernPostureCharacter[]
+  readonly updatedAt: number
+}
+
+/** 后台任务运行状态。 */
+export interface TavernBackgroundTaskStatus {
+  readonly targetSeq: number
+  readonly task: 'candidates' | 'settlement'
+  readonly status: 'running' | 'done' | 'failed'
+  readonly error?: string | undefined
+  readonly updatedAt: number
+}
+
+/** 前台提示词注入模式：完整酒馆 / 高自由文笔 / 极简纯对话。 */
+export type TavernPromptMode = 'full' | 'high-freedom' | 'minimal'
+
+/** 会话级纯酒馆开关与后台模型偏好。 */
+export interface TavernSessionSettings {
+  readonly autoCandidates: boolean
+  readonly mvuInjectMode: 'summary' | 'display-only'
+  readonly promptMode: TavernPromptMode
+  readonly injectWorldInfo: boolean
+  readonly injectPreset: boolean
+  readonly injectPosture: boolean
+  readonly injectGuides: boolean
+  readonly backgroundModel?: {
+    readonly provider: string
+    readonly model: string
+  } | null | undefined
+}
+
+/** 供右侧栏「酒馆状态」与底部候选项面板消费的聚合视图。 */
+export interface TavernBackgroundView {
+  readonly candidates: readonly TavernCandidateItem[]
+  readonly candidatesTargetSeq?: number | undefined
+  readonly candidatesGuidance?: string | undefined
+  readonly posture: TavernPostureSnapshot | null
+  readonly statuses: {
+    readonly candidates?: TavernBackgroundTaskStatus | undefined
+    readonly settlement?: TavernBackgroundTaskStatus | undefined
+  }
+  readonly settings: TavernSessionSettings
+}

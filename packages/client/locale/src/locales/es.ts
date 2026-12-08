@@ -35,7 +35,7 @@ export const es = {
   'expand': 'Expandir',
   'back': 'Atrás',
   'brand.localBuild': 'Compilación local de DSH',
-  'workspace.defaultName': 'Espacio de trabajo predeterminado',
+  'workspace.defaultName': 'Escenario predeterminado',
   'unknown': 'Desconocido',
   'none': 'Ninguno',
   'truncated': 'Truncado',
