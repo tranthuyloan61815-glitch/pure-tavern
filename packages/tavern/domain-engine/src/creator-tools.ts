@@ -569,7 +569,7 @@ export function buildTavernCreatorTools(ctx: Context): ToolDefinition[] {
       placement: {
         type: 'array',
         items: { type: 'number' },
-        description: '生效时机枚举数组：1=用户输入, 2=AI输出(默认), 3=斜杠命令, 4=世界书, 6=Prompt。',
+        description: '生效时机枚举数组：0=Markdown展示(已废弃), 1=用户输入, 2=AI输出(默认), 3=斜杠命令, 5=世界书, 6=推理。',
       },
       trimStrings: { type: 'array', items: { type: 'string' }, description: '捕获组需裁掉的多余前缀/后缀字符列表。' },
       markdownOnly: { type: 'boolean', description: '是否仅用于界面展示而不污染记忆历史，默认 true。' },

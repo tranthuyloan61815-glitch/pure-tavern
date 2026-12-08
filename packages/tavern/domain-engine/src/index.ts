@@ -148,7 +148,7 @@ export class TavernDomainService extends Service {
           agent.session.append('tavern/state-committed', {
             targetSeq: floor.targetSeq,
             turn,
-            swipeIndex: floor.swipeIndex,
+            swipeIndex: commit.swipeIndex,
             variables: commit.nextVariables,
             summary: commit.summary,
             changes: commit.changes.map(c => ({
@@ -158,6 +158,14 @@ export class TavernDomainService extends Service {
               ...(c.after !== undefined ? { after: c.after as TavernJsonValue } : {}),
             })),
           })
+          if (commit.rejected.length > 0) {
+            ctx.logger('tavern').warn(
+              'MVU floor %d rejected %d command(s): %s',
+              floor.targetSeq,
+              commit.rejected.length,
+              commit.rejected.map(r => `${r.op} ${r.path} (${r.reason})`).join('; '),
+            )
+          }
         }
       }
 

@@ -22,7 +22,7 @@ import {
   type SurfaceFoldResult,
 } from '@deepseek-ai/dsh-session'
 import {
-  TAVERN_REGEX_PLACEMENT,
+  TAVERN_PROMPT_PLACEMENT,
   TavernAssetStore,
   type TavernCardRecord,
   type TavernPreset,
@@ -38,6 +38,7 @@ import {
   extractMvuUpdateRules,
   stripMvuProtocolBlocks,
   toTavernVarMap,
+  type MvuRejectedCommand,
 } from './mvu-engine.ts'
 import {
   compilePresetSegments,
@@ -268,14 +269,32 @@ export function deriveSessionMvuProjection(
   return { variables, lastDiff, summary, targetSeq, swipeIndex }
 }
 
-/** Helper converting committed diffs when storing `tavern/state-committed`. */
+/**
+ * Helper converting committed diffs when storing `tavern/state-committed`.
+ *
+ * `swipeIndex` is returned alongside the commit so the caller records the same
+ * branch this projection was computed against; passing it separately let the
+ * two disagree.
+ * @param events - Full session event log.
+ * @param mergedWorldEntries - World Info entries supplying `[initvar]` defaults.
+ * @param floorSeq - Target floor sequence number this commit belongs to.
+ * @param swipeIndex - Active swipe index of that floor.
+ * @param commands - Parsed inline MVU commands for the floor.
+ * @returns The commit to append, or `null` when no command applied.
+ */
 export function computeNextMvuCommit(
   events: readonly SessionEvent[],
   mergedWorldEntries: readonly TavernWorldInfoEntry[],
   floorSeq: number,
   swipeIndex: number,
   commands: readonly { readonly op: 'set' | 'add' | 'assign' | 'insert' | 'remove'; readonly path: string; readonly value?: unknown }[],
-): { readonly nextVariables: TavernVarMap; readonly summary: string; readonly changes: readonly MvuDiffEntry[] } | null {
+): {
+  readonly nextVariables: TavernVarMap
+  readonly summary: string
+  readonly changes: readonly MvuDiffEntry[]
+  readonly swipeIndex: number
+  readonly rejected: readonly MvuRejectedCommand[]
+} | null {
   if (commands.length === 0) return null
   const current = deriveSessionMvuProjection(events, mergedWorldEntries, { stopAtSeqExclusive: floorSeq })
   const applied = applyMvuCommands(current.variables, commands)
@@ -284,8 +303,13 @@ export function computeNextMvuCommit(
     .slice(0, 6)
     .map(c => c.kind === 'remove' ? `-${c.path}` : `${c.path}=${JSON.stringify(c.after)}`)
     .join(', ')
-  void swipeIndex
-  return { nextVariables: applied.nextState, summary, changes: applied.changes }
+  return {
+    nextVariables: applied.nextState,
+    summary,
+    changes: applied.changes,
+    swipeIndex,
+    rejected: applied.rejected,
+  }
 }
 
 /** Build effective surface message sequence strictly before or through a settlement target. */
@@ -508,7 +532,7 @@ export async function assembleTavernMessages(opts: {
   const applyPromptRegex = (text: string): string =>
     applyTavernRegex({
       text,
-      placement: TAVERN_REGEX_PLACEMENT.PROMPT,
+      placement: TAVERN_PROMPT_PLACEMENT,
       rules,
       charName,
       userName,
@@ -556,7 +580,7 @@ export async function assembleTavernMessages(opts: {
     const stripped = msg.role === 'assistant' ? stripMvuProtocolBlocks(rawText) : rawText
     const formatted = applyTavernRegex({
       text: expandDynamicMacros(stripped, { charName, userName, vars: mvuProj.variables }),
-      placement: TAVERN_REGEX_PLACEMENT.PROMPT,
+      placement: TAVERN_PROMPT_PLACEMENT,
       rules,
       charName,
       userName,

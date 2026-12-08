@@ -12,6 +12,7 @@ import { createHash } from 'node:crypto'
 import { inflateRawSync, inflateSync } from 'node:zlib'
 import {
   TAVERN_REGEX_PLACEMENT,
+  isSillyTavernPlacement,
   type TavernCardData,
   type TavernParsedCard,
   type TavernRegexRule,
@@ -192,6 +193,26 @@ function asString(value: unknown, fallback = ''): string {
   return typeof value === 'string' ? value : fallback
 }
 
+/**
+ * Normalize a World Info / Regex entry identifier.
+ *
+ * SillyTavern writes lorebook entry `uid` as a **number**, so `asString` would
+ * discard it and force every entry onto the positional fallback, which collides
+ * across independently authored books. Accept finite numbers as their decimal
+ * text and keep any non-blank string verbatim.
+ * @param value - Untyped raw identifier (`uid` or `id`).
+ * @param fallback - Identifier used when the raw value carries no usable id.
+ * @returns The normalized identifier.
+ */
+function asId(value: unknown, fallback: string): string {
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    if (trimmed !== '') return trimmed
+  }
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value)
+  return fallback
+}
+
 function asStringArray(value: unknown): string[] {
   if (!Array.isArray(value)) return []
   return value.map(item => (typeof item === 'string' ? item : String(item ?? ''))).filter(Boolean)
@@ -255,7 +276,7 @@ export function normalizeWorldInfoEntry(raw: unknown, index: number = 0): Tavern
     typeof v === 'number' && Number.isFinite(v) ? v : undefined
 
   return {
-    id: asString(obj['uid'] ?? obj['id'], `wi-${index}`),
+    id: asId(obj['uid'] ?? obj['id'], `wi-card-${index}`),
     comment: asString(obj['comment'] ?? obj['name']),
     keys,
     secondaryKeys,
@@ -286,16 +307,17 @@ function normalizeRegexRule(raw: unknown, index: number): TavernRegexRule | null
   const findRegex = asString(obj['findRegex'])
   if (!findRegex) return null
   const rawPlacement = Array.isArray(obj['placement']) ? obj['placement'] : [TAVERN_REGEX_PLACEMENT.AI_OUTPUT]
-  const placement = rawPlacement
-    .map(Number)
-    .filter(n => Number.isInteger(n) && n >= 1 && n <= 6)
+  const numeric = rawPlacement.map(Number)
+  const placement = numeric.filter(n => Number.isInteger(n) && isSillyTavernPlacement(n))
+  const droppedPlacements = numeric.filter(n => !Number.isInteger(n) || !isSillyTavernPlacement(n))
   return {
-    id: asString(obj['id'], `rx-card-${index}`),
+    id: asId(obj['id'], `rx-card-${index}`),
     scriptName: asString(obj['scriptName'], `Rule ${index + 1}`),
     findRegex,
     replaceString: asString(obj['replaceString']),
     trimStrings: asStringArray(obj['trimStrings']),
     placement: placement.length > 0 ? placement : [TAVERN_REGEX_PLACEMENT.AI_OUTPUT],
+    ...(droppedPlacements.length > 0 ? { droppedPlacements } : {}),
     disabled: Boolean(obj['disabled']),
     markdownOnly: Boolean(obj['markdownOnly']),
     promptOnly: Boolean(obj['promptOnly']),

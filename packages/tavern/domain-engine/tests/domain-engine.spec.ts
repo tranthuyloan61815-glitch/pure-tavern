@@ -30,11 +30,13 @@ import TavernDomainEngine, {
   expandDynamicMacros,
   extractInitVar,
   extractMvuUpdateRules,
+  mergeWorldInfoEntries,
   parseInlineMvuCommands,
   sanitizeTavernCss,
   sanitizeTavernHtml,
   sanitizeTavernRichContent,
 } from '../src/index.ts'
+import type { TavernWorldInfoEntry } from '../src/types.ts'
 
 class RecordingAdapter extends LlmAdapter {
   readonly requests: GenerateOptions[] = []
@@ -130,6 +132,83 @@ describe('@deepseek-ai/dsh-tavern-domain-engine security & core domain', () => {
     const res = evaluateNarrativeDamper('User[1]+(ok): Hello?', 'User[1]+(ok)')
     expect(res.userDialogueSignal).toBe(true)
     expect(res.shouldInject).toBe(true)
+  })
+
+  it('keeps both World Info entries when a card book and a global book share an id', () => {
+    const entry = (id: string, content: string): TavernWorldInfoEntry => ({
+      id,
+      comment: content,
+      keys: [],
+      secondaryKeys: [],
+      content,
+      enabled: true,
+      constant: true,
+      selective: false,
+      selectiveLogic: 0,
+      order: 100,
+      depth: 4,
+      position: 'before_char',
+      role: 'system',
+      probability: 100,
+    })
+    const merged = mergeWorldInfoEntries(
+      [entry('wi-0', 'Global lore.'), entry('wi-1', 'More global lore.')],
+      [entry('wi-0', 'Card lore.'), entry('wi-1', 'More card lore.')],
+    )
+    expect(merged).toHaveLength(4)
+    expect(merged.map(e => e.id)).toEqual(['wi-0', 'wi-1', 'wi-0#2', 'wi-1#2'])
+    expect(merged.map(e => e.content)).toContain('Global lore.')
+    expect(merged.map(e => e.content)).toContain('More global lore.')
+  })
+
+  it('still dedupes a genuinely identical World Info entry across card and global books', () => {
+    const entry: TavernWorldInfoEntry = {
+      id: 'shared',
+      comment: 'Shared',
+      keys: ['lantern'],
+      secondaryKeys: [],
+      content: 'Identical lore.',
+      enabled: true,
+      constant: false,
+      selective: false,
+      selectiveLogic: 0,
+      order: 100,
+      depth: 4,
+      position: 'before_char',
+      role: 'system',
+      probability: 100,
+    }
+    expect(mergeWorldInfoEntries([entry], [{ ...entry }])).toHaveLength(1)
+  })
+
+  it('reports an MVU command it could not apply instead of faking a diff entry', () => {
+    const base = { bag: ['a', 'b'] }
+    const applied = applyMvuCommands(base, [
+      { op: 'set', path: 'bag.9', value: 'hole' },
+      { op: 'add', path: 'bag.5.deep', value: 1 },
+    ])
+    expect(applied.changes).toHaveLength(0)
+    expect(applied.rejected).toHaveLength(2)
+    expect(applied.rejected.map(r => r.reason)).toEqual(['path not writable', 'path not writable'])
+    expect(applied.nextState).toEqual(base)
+  })
+
+  it('still creates a missing intermediate path, which is writable by design', () => {
+    const applied = applyMvuCommands({}, [{ op: 'add', path: 'missing.deep.path', value: 1 }])
+    expect(applied.rejected).toHaveLength(0)
+    expect(applied.changes).toHaveLength(1)
+    expect(applied.nextState).toEqual({ missing: { deep: { path: 1 } } })
+  })
+
+  it('rejects an unsafe MVU path with a reason rather than dropping it silently', () => {
+    const applied = applyMvuCommands({}, [
+      { op: 'set', path: '__proto__.polluted', value: 1 },
+      { op: 'set', path: 'a'.repeat(2000), value: 1 },
+    ])
+    expect(applied.changes).toHaveLength(0)
+    expect(applied.rejected).toHaveLength(2)
+    expect(applied.rejected.every(r => r.reason === 'unsafe path')).toBe(true)
+    expect(({} as Record<string, unknown>)['polluted']).toBeUndefined()
   })
 
   it('evaluates recursive World Info, Regex placements, Macros/EJS, and MVU rules across global + card WI', () => {

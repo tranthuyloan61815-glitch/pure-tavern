@@ -1,6 +1,7 @@
 /**
- * SillyTavern Regex Scripts engine supporting placements 1-6, markdownOnly/promptOnly,
- * edit triggers, depth filters, and macro interpolation inside find patterns.
+ * SillyTavern Regex Scripts engine supporting the SillyTavern placements plus Pure
+ * Tavern's own prompt-stage placement, markdownOnly/promptOnly, edit triggers,
+ * depth filters, and macro interpolation inside find patterns.
  *
  * @module @deepseek-ai/dsh-tavern-domain-engine/regex-engine
  */

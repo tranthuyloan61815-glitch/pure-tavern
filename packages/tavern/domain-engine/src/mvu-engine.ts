@@ -292,20 +292,37 @@ export function parseInlineMvuCommands(text: string): MvuCommand[] {
   return ops
 }
 
+/** One MVU command the engine could not apply, with the reason it was refused. */
+export interface MvuRejectedCommand {
+  readonly op: MvuCommand['op']
+  readonly path: string
+  readonly reason: string
+}
+
 /** Apply MVU commands deterministically, returning the updated clone and structural diffs. */
 export function applyMvuCommands(
   baseState: TavernVarMap,
   commands: readonly MvuCommand[],
-): { readonly nextState: TavernVarMap; readonly changes: readonly MvuDiffEntry[] } {
+): {
+  readonly nextState: TavernVarMap
+  readonly changes: readonly MvuDiffEntry[]
+  readonly rejected: readonly MvuRejectedCommand[]
+} {
   const nextState: TavernVarMap = deepClone(toTavernVarMap(baseState))
   const changes: MvuDiffEntry[] = []
+  const rejected: MvuRejectedCommand[] = []
 
   for (const cmd of commands) {
-    if (!isSafeMvuPath(cmd.path)) continue
+    if (!isSafeMvuPath(cmd.path)) {
+      rejected.push({ op: cmd.op, path: cmd.path, reason: 'unsafe path' })
+      continue
+    }
     const before = getByPath(nextState, cmd.path)
     if (cmd.op === 'remove') {
       if (removeByPath(nextState, cmd.path)) {
         changes.push({ kind: 'remove', path: cmd.path, before })
+      } else {
+        rejected.push({ op: cmd.op, path: cmd.path, reason: 'nothing to remove' })
       }
       continue
     }
@@ -313,8 +330,11 @@ export function applyMvuCommands(
       const prevNum = typeof before === 'number' ? before : Number(before ?? 0)
       const delta = typeof cmd.value === 'number' ? cmd.value : Number(cmd.value ?? 0)
       const after = (Number.isFinite(prevNum) ? prevNum : 0) + (Number.isFinite(delta) ? delta : 0)
-      setByPath(nextState, cmd.path, after)
-      changes.push({ kind: 'add', path: cmd.path, before, after })
+      if (setByPath(nextState, cmd.path, after)) {
+        changes.push({ kind: 'add', path: cmd.path, before, after })
+      } else {
+        rejected.push({ op: cmd.op, path: cmd.path, reason: 'path not writable' })
+      }
       continue
     }
     if (cmd.op === 'assign') {
@@ -329,22 +349,31 @@ export function applyMvuCommands(
         if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue
         after[k] = v
       }
-      setByPath(nextState, cmd.path, after)
-      changes.push({ kind: 'change', path: cmd.path, before, after })
+      if (setByPath(nextState, cmd.path, after)) {
+        changes.push({ kind: 'change', path: cmd.path, before, after })
+      } else {
+        rejected.push({ op: cmd.op, path: cmd.path, reason: 'path not writable' })
+      }
       continue
     }
     if (cmd.op === 'insert') {
       const arr = Array.isArray(before) ? (before as readonly unknown[]).slice() : []
       arr.push(cmd.value)
-      setByPath(nextState, cmd.path, arr)
-      changes.push({ kind: 'add', path: cmd.path, before, after: arr })
+      if (setByPath(nextState, cmd.path, arr)) {
+        changes.push({ kind: 'add', path: cmd.path, before, after: arr })
+      } else {
+        rejected.push({ op: cmd.op, path: cmd.path, reason: 'path not writable' })
+      }
       continue
     }
-    setByPath(nextState, cmd.path, cmd.value)
-    changes.push({ kind: before === undefined ? 'add' : 'set', path: cmd.path, before, after: cmd.value })
+    if (setByPath(nextState, cmd.path, cmd.value)) {
+      changes.push({ kind: before === undefined ? 'add' : 'set', path: cmd.path, before, after: cmd.value })
+    } else {
+      rejected.push({ op: cmd.op, path: cmd.path, reason: 'path not writable' })
+    }
   }
 
-  return { nextState, changes }
+  return { nextState, changes, rejected }
 }
 
 /** Remove `<UpdateVariable>` and `<mvu>` protocol blocks from visible prose. */

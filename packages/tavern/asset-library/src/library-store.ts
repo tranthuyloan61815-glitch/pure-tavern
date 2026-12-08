@@ -361,8 +361,11 @@ export class TavernAssetStore {
     if (avatarBuffer !== undefined) {
       await atomicWriteFile(join(this.dirs.avatars, `${cardId}.png`), avatarBuffer)
     }
+    // Keep one immutable backup per card id, whatever import path supplied it: the
+    // explicit-cardId route used to skip this entirely, so `restoreCardOriginal`
+    // answered 404 for every card re-imported over a chosen id.
     const origPath = join(this.rootDir, 'cards-original', `${cardId}.json`)
-    if (!explicitCardId && (await readJsonSafe<TavernCardRecord>(origPath)) === null) {
+    if ((await readJsonSafe<TavernCardRecord>(origPath)) === null) {
       await mkdir(join(this.rootDir, 'cards-original'), { recursive: true })
       await atomicWriteFile(origPath, JSON.stringify(record, null, 2))
     }
@@ -418,14 +421,17 @@ export class TavernAssetStore {
     }
   }
 
-  /** Delete a card record and its avatar image. */
+  /** Delete a card record, its avatar image, and its immutable original backup. */
   async deleteCard(cardId: string): Promise<boolean> {
     await this.ensureReady()
     const id = safeId(cardId)
     const existed = (await this.getCard(id)) !== null
+    // Drop the backup too: a surviving original would silently become the restore
+    // target of an unrelated card re-imported under the same id later.
     await Promise.all([
       rm(join(this.dirs.cards, `${id}.json`), { force: true }),
       rm(join(this.dirs.avatars, `${id}.png`), { force: true }),
+      rm(join(this.rootDir, 'cards-original', `${id}.json`), { force: true }),
     ])
     return existed
   }

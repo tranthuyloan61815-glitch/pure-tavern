@@ -55,15 +55,49 @@ export interface TavernWorldInfoBook {
   readonly updatedAt: number
 }
 
-/** SillyTavern Regex script placement target flags. */
+/**
+ * SillyTavern Regex script placement target flags.
+ *
+ * Values mirror SillyTavern's `regex_placement` exactly, including its gaps:
+ * `4` is the retired sendAs placement and `5`/`6` are WORLD_INFO/REASONING, not
+ * the 4/5/6 an earlier revision of this constant used. Importing a rule with the
+ * wrong table silently reroutes world-info rules into reasoning and drops
+ * markdown-display rules.
+ */
 export const TAVERN_REGEX_PLACEMENT = {
+  /** Deprecated in SillyTavern; migrated on load to `markdownOnly` + `promptOnly`. */
+  MD_DISPLAY: 0,
   USER_INPUT: 1,
   AI_OUTPUT: 2,
   SLASH_COMMAND: 3,
-  WORLD_INFO: 4,
-  REASONING: 5,
-  PROMPT: 6,
+  WORLD_INFO: 5,
+  REASONING: 6,
 } as const
+
+/**
+ * Pure Tavern's own placement for rules that rewrite the outbound prompt.
+ *
+ * SillyTavern has no prompt-stage placement, so this value lives outside the
+ * SillyTavern number space on purpose: a rule carrying it must never be exported
+ * as a SillyTavern `placement`, and an imported SillyTavern rule can never
+ * accidentally claim it.
+ */
+export const TAVERN_PROMPT_PLACEMENT = 100
+
+/** Every placement value SillyTavern itself can produce. */
+export const TAVERN_SILLYTAVERN_PLACEMENTS: readonly number[] = [
+  TAVERN_REGEX_PLACEMENT.MD_DISPLAY,
+  TAVERN_REGEX_PLACEMENT.USER_INPUT,
+  TAVERN_REGEX_PLACEMENT.AI_OUTPUT,
+  TAVERN_REGEX_PLACEMENT.SLASH_COMMAND,
+  TAVERN_REGEX_PLACEMENT.WORLD_INFO,
+  TAVERN_REGEX_PLACEMENT.REASONING,
+]
+
+/** Whether a raw placement value is one SillyTavern can produce. */
+export function isSillyTavernPlacement(value: number): boolean {
+  return TAVERN_SILLYTAVERN_PLACEMENTS.includes(value)
+}
 
 /** Compiled-ready SillyTavern Regex transformation script. */
 export interface TavernRegexRule {
@@ -73,6 +107,12 @@ export interface TavernRegexRule {
   readonly replaceString: string
   readonly trimStrings: readonly string[]
   readonly placement: readonly number[]
+  /**
+   * Raw placement values this rule carried that SillyTavern cannot produce and
+   * Pure Tavern therefore discarded on import. Recorded so a wrong enum table
+   * shows up as data instead of a silently rerouted rule.
+   */
+  readonly droppedPlacements?: readonly number[] | undefined
   readonly disabled: boolean
   readonly markdownOnly: boolean
   readonly promptOnly: boolean

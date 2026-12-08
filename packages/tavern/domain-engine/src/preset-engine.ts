@@ -174,17 +174,42 @@ export function extractPresetSamplingOverrides(sampling: TavernPresetSampling): 
   }
 }
 
-/** Collect merged World Info entries combining global enabled books and active card book entries. */
+/**
+ * Collect merged World Info entries combining global enabled books and active card book entries.
+ *
+ * Card entries win an exact `id` match, because a card's embedded lorebook is the
+ * version bound to the running session. An id shared by entries with *different*
+ * content is not a real match: independently authored books number their entries
+ * from zero, so a card book and a global book routinely both carry `wi-0`. Silently
+ * dropping the loser there loses the whole global book, so such a collision keeps
+ * both entries by renaming the later one.
+ * @param globalEntries - Entries from globally enabled and scenario-bound World Info books.
+ * @param cardEntries - Entries embedded in the active character card.
+ * @returns Card entries first, then global entries, each with a unique id.
+ */
 export function mergeWorldInfoEntries(
   globalEntries: readonly TavernWorldInfoEntry[],
   cardEntries: readonly TavernWorldInfoEntry[],
 ): TavernWorldInfoEntry[] {
-  const seen = new Set<string>()
+  const byId = new Map<string, TavernWorldInfoEntry>()
   const merged: TavernWorldInfoEntry[] = []
   for (const entry of [...cardEntries, ...globalEntries]) {
-    if (seen.has(entry.id)) continue
-    seen.add(entry.id)
-    merged.push(entry)
+    const existing = byId.get(entry.id)
+    if (existing === undefined) {
+      byId.set(entry.id, entry)
+      merged.push(entry)
+      continue
+    }
+    if (existing.content === entry.content && existing.keys.join('\u0000') === entry.keys.join('\u0000')) continue
+    let suffix = 2
+    let renamed = `${entry.id}#${String(suffix)}`
+    while (byId.has(renamed)) {
+      suffix += 1
+      renamed = `${entry.id}#${String(suffix)}`
+    }
+    const renamedEntry: TavernWorldInfoEntry = { ...entry, id: renamed }
+    byId.set(renamed, renamedEntry)
+    merged.push(renamedEntry)
   }
   return merged
 }

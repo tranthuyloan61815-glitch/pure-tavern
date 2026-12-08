@@ -4,9 +4,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
+  TAVERN_PROMPT_PLACEMENT,
+  TAVERN_REGEX_PLACEMENT,
   TavernAssetStore,
   exportSillyTavernJsonl,
   isPngBuffer,
+  isSillyTavernPlacement,
   parseCharacterCardBuffer,
   parseSillyTavernChat,
   stripTavernPreviewMarkup,
@@ -130,6 +133,71 @@ describe('@deepseek-ai/dsh-tavern-asset-library', () => {
     expect(parsed1.card.cardRevisionId).toBe(parsed2.card.cardRevisionId)
   })
 
+  it('keeps numeric SillyTavern lorebook uid as the entry id instead of a positional fallback', () => {
+    const payload = {
+      spec: 'chara_card_v2',
+      spec_version: '2.0',
+      data: {
+        name: 'Lyra Nocturne',
+        first_mes: 'Rain taps on the stained glass.',
+        character_book: {
+          name: 'Lantern Lore',
+          entries: [
+            { uid: 7, keys: ['lantern'], content: 'The ember burns blue.' },
+            { uid: 9, keys: ['ember'], content: 'Embers never lie.' },
+          ],
+        },
+      },
+    }
+    const parsed = parseCharacterCardBuffer(makeFakeCardPng(payload), 'lyra.png')
+    expect(parsed.card.worldInfoEntries.map(e => e.id)).toEqual(['7', '9'])
+  })
+
+  it('falls back to a card-scoped id so a card book cannot collide with a global book', () => {
+    const payload = {
+      spec: 'chara_card_v2',
+      spec_version: '2.0',
+      data: {
+        name: 'No Uid',
+        first_mes: 'Hello.',
+        character_book: { name: 'No Uid Lore', entries: [{ keys: ['a'], content: 'A.' }] },
+      },
+    }
+    const parsed = parseCharacterCardBuffer(makeFakeCardPng(payload), 'no-uid.png')
+    expect(parsed.card.worldInfoEntries[0]!.id).toBe('wi-card-0')
+  })
+
+  it('maps SillyTavern regex placements by their real enum values', () => {
+    const payload = {
+      spec: 'chara_card_v2',
+      spec_version: '2.0',
+      data: {
+        name: 'Placements',
+        first_mes: 'Hello.',
+        extensions: {
+          regex_scripts: [
+            { id: 'wi', scriptName: 'World Info', findRegex: '/a/g', replaceString: '', placement: [5] },
+            { id: 'reason', scriptName: 'Reasoning', findRegex: '/b/g', replaceString: '', placement: [6] },
+            { id: 'md', scriptName: 'Markdown', findRegex: '/c/g', replaceString: '', placement: [0] },
+            { id: 'legacy', scriptName: 'Legacy sendAs', findRegex: '/d/g', replaceString: '', placement: [4] },
+          ],
+        },
+      },
+    }
+    const parsed = parseCharacterCardBuffer(makeFakeCardPng(payload), 'placements.png')
+    const byId = new Map(parsed.card.embeddedRegex.map(r => [r.id, r]))
+    expect(byId.get('wi')?.placement).toEqual([5])
+    expect(byId.get('reason')?.placement).toEqual([6])
+    expect(byId.get('md')?.placement).toEqual([0])
+    expect(byId.get('legacy')?.placement).toEqual([TAVERN_REGEX_PLACEMENT.AI_OUTPUT])
+    expect(byId.get('legacy')?.droppedPlacements).toEqual([4])
+  })
+
+  it('never lets a SillyTavern placement claim the Pure Tavern prompt stage', () => {
+    expect(isSillyTavernPlacement(TAVERN_PROMPT_PLACEMENT)).toBe(false)
+    expect(isSillyTavernPlacement(TAVERN_REGEX_PLACEMENT.WORLD_INFO)).toBe(true)
+  })
+
   it('parses CHARX zip containers including card.json and main icon PNG', () => {
     const json = Buffer.from(JSON.stringify({
       spec: 'chara_card_v3',
@@ -146,6 +214,40 @@ describe('@deepseek-ai/dsh-tavern-asset-library', () => {
     expect(parsed.card.name).toBe('Vesper')
     expect(parsed.card.hasAvatar).toBe(true)
     expect(parsed.avatarBuffer?.length).toBe(icon.length)
+  })
+
+  it('backs up the original card on every import path and drops the backup on delete', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-tavern-backup-'))
+    tempDirs.push(dir)
+    const store = new TavernAssetStore(dir)
+    await store.ensureReady()
+
+    const first = await store.importCardBuffer(
+      Buffer.from(JSON.stringify({ name: 'Explicit', first_mes: 'Original opening.' })),
+      'explicit.json',
+      'chosen-id',
+    )
+    expect(first.cardId).toBe('chosen-id')
+    const restored = await store.restoreCardOriginal('chosen-id')
+    expect(restored?.greetings).toEqual(['Original opening.'])
+
+    // Re-importing over the same id must not overwrite the first backup.
+    await store.importCardBuffer(
+      Buffer.from(JSON.stringify({ name: 'Explicit', first_mes: 'Rewritten opening.' })),
+      'explicit.json',
+      'chosen-id',
+    )
+    expect((await store.restoreCardOriginal('chosen-id'))?.greetings).toEqual(['Original opening.'])
+
+    // After deletion the backup is gone, so a later import starts a fresh backup.
+    expect(await store.deleteCard('chosen-id')).toBe(true)
+    expect(await store.restoreCardOriginal('chosen-id')).toBeNull()
+    await store.importCardBuffer(
+      Buffer.from(JSON.stringify({ name: 'Explicit', first_mes: 'Brand new opening.' })),
+      'explicit.json',
+      'chosen-id',
+    )
+    expect((await store.restoreCardOriginal('chosen-id'))?.greetings).toEqual(['Brand new opening.'])
   })
 
   it('round-trips SillyTavern JSONL transcripts preserving multi-swipe selection', () => {

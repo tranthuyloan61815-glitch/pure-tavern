@@ -123,7 +123,7 @@ export class TavernBackgroundRunner {
   ) {}
 
   /** 等待当前会话正在运行的后台场记/MVU结算完成（受超时保护，失败不阻塞前台）。 */
-  async waitForSettlement(sessionId: string, timeoutMs = 8000): Promise<void> {
+  async waitForSettlement(sessionId: string, timeoutMs: number = 8000): Promise<void> {
     const pending = this.settlementPromises.get(sessionId)
     if (pending === undefined) return
     await Promise.race([
@@ -375,7 +375,7 @@ export class TavernBackgroundRunner {
             if (commit !== null) {
               session.append('tavern/state-committed', {
                 targetSeq,
-                swipeIndex,
+                swipeIndex: commit.swipeIndex,
                 variables: commit.nextVariables,
                 summary: commit.summary,
                 changes: commit.changes.map(c => ({
@@ -385,6 +385,14 @@ export class TavernBackgroundRunner {
                   ...(c.after !== undefined ? { after: c.after as TavernJsonValue } : {}),
                 })),
               })
+              if (commit.rejected.length > 0) {
+                this.ctx.logger('tavern').warn(
+                  'MVU settlement for floor %d rejected %d command(s): %s',
+                  targetSeq,
+                  commit.rejected.length,
+                  commit.rejected.map(r => `${r.op} ${r.path} (${r.reason})`).join('; '),
+                )
+              }
             }
           }
         }

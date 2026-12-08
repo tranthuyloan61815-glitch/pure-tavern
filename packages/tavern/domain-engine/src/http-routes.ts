@@ -607,8 +607,10 @@ export function registerTavernHttpRoutes(
                 summary = asString(body['summary'], summary)
               }
               const anchorSeq = findLatestAssistantFloor(events)?.targetSeq ?? events.at(-1)?.seq ?? SessionSeq(0)
+              const anchorSwipe = findLatestAssistantFloor(events)?.swipeIndex
               session.append('tavern/state-committed', {
                 targetSeq: anchorSeq,
+                ...(anchorSwipe !== undefined ? { swipeIndex: anchorSwipe } : {}),
                 variables: nextVariables,
                 summary,
               })
@@ -838,13 +840,16 @@ export function registerTavernHttpRoutes(
           const session = sessionId ? ctx.sessions.get(sessionId) : undefined
           let currentVars: TavernVarMap = {}
           let slashAnchorSeq = SessionSeq(0)
+          let slashAnchorSwipe: number | undefined
           if (session !== undefined) {
             // oxlint-disable-next-line typescript/no-deprecated -- 读取当前 MVU 快照供命令执行
             const events = session.snapshotEvents()
             const scenario = await resolveScenarioForSession(ctx.get('workspaceRegistry')?.list(), session, assetStore)
             const assets = await resolveSessionTavernAssets(events, assetStore, scenario)
             currentVars = deriveSessionMvuProjection(events, assets.mergedWorldEntries).variables
-            slashAnchorSeq = findLatestAssistantFloor(events)?.targetSeq ?? events.at(-1)?.seq ?? SessionSeq(0)
+            const slashFloor = findLatestAssistantFloor(events)
+            slashAnchorSeq = slashFloor?.targetSeq ?? events.at(-1)?.seq ?? SessionSeq(0)
+            slashAnchorSwipe = slashFloor?.swipeIndex
           }
           const result = executeSlashCommand(line, currentVars)
           if (session !== undefined && result.varOps.length > 0) {
@@ -852,6 +857,7 @@ export function registerTavernHttpRoutes(
             if (applied.changes.length > 0) {
               session.append('tavern/state-committed', {
                 targetSeq: slashAnchorSeq,
+                ...(slashAnchorSwipe !== undefined ? { swipeIndex: slashAnchorSwipe } : {}),
                 variables: applied.nextState,
                 summary: `STscript: ${line.slice(0, 80)}`,
               })
