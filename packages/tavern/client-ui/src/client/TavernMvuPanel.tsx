@@ -8,8 +8,15 @@ import type {
   TavernSessionMvuProjection,
 } from '@deepseek-ai/dsh-tavern-domain-engine/types'
 import { tavernApi } from './api.ts'
-import type { TAVERN_UI_NS } from './locales.ts'
+import type { TAVERN_UI_NS, TavernUiKey } from './locales.ts'
 import css from './tavern-ui.module.css'
+
+/** Background settlement status values mapped to their localized labels. */
+const SETTLEMENT_STATUS_KEYS = {
+  running: 'status.settlementRunning',
+  done: 'status.settlementDone',
+  failed: 'status.settlementFailed',
+} as const satisfies Record<'running' | 'done' | 'failed', TavernUiKey>
 
 /** 右栏「酒馆状态 / MVU」面板宿主注入属性。 */
 export interface TavernMvuInjected {
@@ -49,10 +56,10 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, t }: Tav
   const [background, setBackground] = useState<TavernBackgroundView | null>(null)
   const [guides, setGuides] = useState<TavernSessionGuideItem[]>([])
   const [guideInput, setGuideInput] = useState('')
-  const [playerName, setPlayerName] = useState('Traveler')
+  const [playerName, setPlayerName] = useState(t('status.defaultPlayerName'))
   const [scripts, setScripts] = useState<TavernScriptRecord[]>([])
   const [scriptInput, setScriptInput] = useState('')
-  const [slashInput, setSlashInput] = useState('/roll 1d20')
+  const [slashInput, setSlashInput] = useState(t('status.slashPlaceholder'))
   const [slashOutput, setSlashOutput] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [errorText, setErrorText] = useState<string | null>(null)
@@ -65,20 +72,20 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, t }: Tav
         tavernApi.getMvu(activeSessionId),
         tavernApi.getBackground(activeSessionId).catch(() => null),
         tavernApi.getGuides(activeSessionId).catch(() => []),
-        tavernApi.getPlayerName(activeSessionId).catch(() => 'Traveler'),
+        tavernApi.getPlayerName(activeSessionId).catch(() => t('status.defaultPlayerName')),
         tavernApi.listScripts().catch(() => []),
       ])
       setProjection(nextMvu)
       setBackground(nextBg !== null && typeof nextBg === 'object' && 'settings' in nextBg ? nextBg : null)
       setGuides(Array.isArray(nextGuides) ? nextGuides : [])
-      setPlayerName(typeof nextName === 'string' && nextName ? nextName : 'Traveler')
+      setPlayerName(typeof nextName === 'string' && nextName ? nextName : t('status.defaultPlayerName'))
       setScripts(Array.isArray(nextScripts) ? nextScripts : [])
     } catch (error: unknown) {
       setErrorText(error instanceof Error ? error.message : String(error))
     } finally {
       setLoading(false)
     }
-  }, [activeSessionId])
+  }, [activeSessionId, t])
 
   useEffect(() => {
     void reload()
@@ -151,14 +158,14 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, t }: Tav
     setErrorText(null)
     try {
       const res = await tavernApi.executeSlash(slashInput, activeSessionId)
-      setSlashOutput(res.output || (res.handled ? 'OK' : 'Unhandled'))
+      setSlashOutput(res.output || (res.handled ? t('status.slashHandled') : t('status.slashUnhandled')))
       if (res.varOps.length > 0) await reload()
     } catch (error: unknown) {
       setErrorText(error instanceof Error ? error.message : String(error))
     } finally {
       setLoading(false)
     }
-  }, [activeSessionId, reload, slashInput])
+  }, [activeSessionId, reload, slashInput, t])
 
   const flatRows = projection?.variables ? flattenVariables(projection.variables) : []
   const settings = background?.settings
@@ -283,7 +290,14 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, t }: Tav
                 <input type="checkbox" checked={g.enabled} onChange={() => { void toggleGuide(g.id) }} />
                 <span className={css.cardPreview} style={{ opacity: g.enabled ? 1 : 0.5 }}>{g.text}</span>
               </label>
-              <button type="button" className={`${css.btn} ${css.btnDanger}`} onClick={() => { void removeGuide(g.id) }}>×</button>
+              <button
+                type="button"
+                className={`${css.btn} ${css.btnDanger}`}
+                aria-label={t('status.remove')}
+                onClick={() => { void removeGuide(g.id) }}
+              >
+                ×
+              </button>
             </div>
           ))}
         </div>
@@ -323,7 +337,8 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, t }: Tav
           </div>
           {settlementStatus !== undefined && (
             <div className={css.statusLine}>
-              {settlementStatus.status}{settlementStatus.error ? `: ${settlementStatus.error}` : ''}
+              {t(SETTLEMENT_STATUS_KEYS[settlementStatus.status])}
+              {settlementStatus.error ? `: ${settlementStatus.error}` : ''}
             </div>
           )}
           {projection?.summary !== undefined && projection.summary !== '' && (

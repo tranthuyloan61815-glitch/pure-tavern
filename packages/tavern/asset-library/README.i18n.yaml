@@ -1,0 +1,52 @@
+# Bilingual-pair consistency record for README.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write packages/tavern/asset-library/README.md
+/:
+  en: 3e7bed11d46ec163
+  zh: 8efd8fd9bea25278
+/deepseek-ai-dsh-tavern-asset-library:
+  en: 827c84321414061e
+  zh: 48e800bdd0cf1c06
+/deepseek-ai-dsh-tavern-asset-library/summary:
+  en: 2aa6fe49338fd698
+  zh: db2c343532aa42be
+/deepseek-ai-dsh-tavern-asset-library/table-of-contents:
+  en: 3460b3e585e0c020
+  zh: bb83d3d282b286d8
+/deepseek-ai-dsh-tavern-asset-library/use-this-package:
+  en: 1342f5ef9eb6929f
+  zh: d4ac954ae032fc75
+/deepseek-ai-dsh-tavern-asset-library/use-this-package/configure-the-storage-directory:
+  en: 48a5199568993780
+  zh: 9f434bec0be3bd99
+/deepseek-ai-dsh-tavern-asset-library/use-this-package/import-a-character-card:
+  en: d0174d56dc42d331
+  zh: 88a1635f77610619
+/deepseek-ai-dsh-tavern-asset-library/use-this-package/read-and-write-assets:
+  en: f444c8505b58660f
+  zh: 2b6d77a92760bc6b
+/deepseek-ai-dsh-tavern-asset-library/use-this-package/restore-an-original-card:
+  en: 43aa930190f54402
+  zh: 4f67b867e4244594
+/deepseek-ai-dsh-tavern-asset-library/understand-the-implementation:
+  en: ee4615a04fa6503d
+  zh: ee2c5fb2204a43cf
+/deepseek-ai-dsh-tavern-asset-library/understand-the-implementation/source-map:
+  en: 827d60d4a6f7115f
+  zh: a5265a2842c63011
+/deepseek-ai-dsh-tavern-asset-library/understand-the-implementation/storage-layout:
+  en: d05b2cc9a7f9487b
+  zh: 0a345f0376399147
+/deepseek-ai-dsh-tavern-asset-library/understand-the-implementation/entry-identity:
+  en: 447ac7971d960a9e
+  zh: 74983e8734abfa6e
+/deepseek-ai-dsh-tavern-asset-library/model-experience:
+  en: 02d48d416225ed88
+  zh: 3bbbbbf593c5ba17
+/deepseek-ai-dsh-tavern-asset-library/model-experience/kv-cache-effect:
+  en: 953475b063b8c192
+  zh: b985826428fe13c5
+/deepseek-ai-dsh-tavern-asset-library/known-limitations-and-deferred-work:
+  en: 3e2c000e5f2e5beb
+  zh: 7b3d723ce5bf43b8

@@ -50,6 +50,8 @@ const NO_MODEL_EXPERIENCE_SECTION: Readonly<Record<string, string>> = {
  * blocks. A package moves on or off this list with its context behavior.
  */
 const SENTENCE_MODEL_EXPERIENCE: Readonly<Record<string, SentenceContract>> = {
+  'packages/tavern/asset-library': { kind: 'none', reason: 'The package parses and stores caller-supplied SillyTavern assets and registers no prompt, tool, or session event; the domain engine owns every model-visible use of an asset.' },
+  'packages/tavern/client-ui': { kind: 'none', reason: 'Browser-side roleplay asset and state panels; they register no prompt, tool, or session event, and the domain engine owns every model-visible use of what they edit.' },
   'packages/client/ui-context-menu': { kind: 'none', reason: 'Client menu presentation and contributed callbacks add no model input.' },
   'packages/client/ui-file-actions': { kind: 'none', reason: 'Explicit user file saves and clipboard operations add no model input.' },
   'packages/client/ui-entry-customization': { kind: 'none', reason: 'Controls browser launchers and prepares a reviewable Creator draft without submitting model input.' },

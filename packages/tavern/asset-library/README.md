@@ -1,0 +1,110 @@
+---
+description: "The local SillyTavern asset repository for Pure Tavern: character card parsing, on-disk storage, and read APIs for cards, presets, World Info books, regex rules, scripts, scenarios, memories, cast, themes, quick replies, and user profiles."
+kind: "package-reference"
+---
+
+# @deepseek-ai/dsh-tavern-asset-library
+
+English | [中文](README.zh.md)
+
+## Summary
+
+Use `dsh-tavern-asset-library` to parse SillyTavern character cards and persist Pure Tavern assets on the local filesystem. It reads PNG (`tEXt`/`iTXt`/`zTXt`), raw JSON, and CHARX ZIP containers into one normalized card shape, computes a deterministic `cardRevisionId`, and stores every asset under a configured directory. The `ctx.tavernAssets` service exposes typed reads and writes for cards, presets, World Info books, regex rules, themes, quick replies, story scripts, scenario profiles, memories, cast, and user profiles.
+
+## Table of Contents
+
+- [Use this package](#use-this-package)
+- [Understand the implementation](#understand-the-implementation)
+- [Model Experience](#model-experience)
+- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+
+-----
+
+<a id="use-this-package"></a>
+## Use this package
+
+Mount `dsh-tavern-asset-library` wherever a composition needs local SillyTavern assets. The plugin provides `ctx.tavernAssets`; its `store` is a `TavernAssetStore` bound to one directory.
+
+### Configure the storage directory
+
+`dataDir` overrides the default `~/.dsh/tavern-assets`. The shipped base bundle passes `dshHomePath('tavern-assets')` so a profile's assets follow its `DSH_HOME`:
+
+```text
+- name: '@deepseek-ai/dsh-tavern-asset-library'
+  config:
+    dataDir: !!js dshHomePath('tavern-assets')
+```
+
+`Service.init` calls `ensureReady()`, which creates the directory layout and seeds a built-in default preset and theme when the library is empty.
+
+### Import a character card
+
+`parseCharacterCardBuffer(buf, filename)` accepts PNG, JSON, and CHARX bytes and returns a normalized `TavernParsedCard` plus, for CHARX, the extracted avatar PNG. `store.importCardBuffer(buf, filename, explicitCardId?)` persists it. A card imported without an explicit id is named `<slug>-<revision digest>`; an explicit id replaces that derivation.
+
+```text
+const { card, avatarBuffer } = parseCharacterCardBuffer(buf, 'vesper.charx')
+const record = await ctx.tavernAssets.store.importCardBuffer(buf, 'vesper.charx')
+```
+
+`cardRevisionId` is a SHA-256 prefix over the normalized `spec`, `specVersion`, `data`, and avatar bytes, so the same file always produces the same revision and a re-exported card produces a different one.
+
+### Read and write assets
+
+The store exposes one read and one write per asset kind, all asynchronous and directory-scoped:
+
+```text
+const cards = await ctx.tavernAssets.store.listCards()
+const book = await ctx.tavernAssets.store.upsertWorldBook({ name: 'Global Lore', entries: [] })
+const merged = mergeWorldInfoEntries(globalEntries, cardEntries)
+```
+
+Session-scoped assets key on `sessionId`: `listMemories`, `listCast`, and `getSessionUserProfile`. `freezeUserProfileForSession(sessionId)` snapshots the confirmed global profile for one session.
+
+### Restore an original card
+
+Every import writes one immutable backup per card id under `cards-original/<cardId>.json`. `restoreCardOriginal(cardId)` copies that backup back over the working record and returns it, or `null` when no backup exists. `deleteCard` removes the working record, the avatar, and the backup together.
+
+## Understand the implementation
+
+### Source map
+
+| File | Role |
+|---|---|
+| [`src/index.ts`](src/index.ts) | Plugin entry: `TavernAssetLibraryService`, `Config`, and the `ctx.tavernAssets` declaration |
+| [`src/types.ts`](src/types.ts) | Asset data model, `TAVERN_REGEX_PLACEMENT`, and `stripTavernPreviewMarkup` |
+| [`src/card-parser.ts`](src/card-parser.ts) | PNG/JSON/CHARX parsing, entry normalization, and `cardRevisionId` |
+| [`src/library-store.ts`](src/library-store.ts) | Directory layout, atomic writes, and every asset read/write |
+| [`src/jsonl.ts`](src/jsonl.ts) | SillyTavern JSONL chat transcript import and export |
+
+### Storage layout
+
+`rootDir` holds one directory per asset kind: `cards`, `avatars`, `presets`, `worldbooks`, `regex`, `themes`, `quick-replies`, `scripts`, `scenarios`, `memories`, `cast`, `profile`, and `session-profiles`, plus the lazily created `cards-original`. Files are named `<safeId>.json` except avatars (`<cardId>.png`), the global profile (`default.json`), and the per-session arrays and snapshots.
+
+`atomicWriteFile` writes a `<file>.<pid>.<uuid>.tmp` sibling and renames it into place. A `EPERM` or `EACCES` rename failure falls back to a direct `writeFile` after removing the temporary file, so a file held open by another process on Windows still gets written.
+
+### Entry identity
+
+`normalizeWorldInfoEntry` keeps a SillyTavern numeric `uid` as its decimal text. An entry with no usable id falls back to `wi-card-<index>`, which is card-scoped so a card book cannot collide with a global book numbered from zero.
+
+## Model Experience
+
+None, as the package parses and stores caller-supplied assets and registers no prompt, tool, or session event; the domain engine owns every model-visible use of an asset.
+
+#### KV Cache effect
+
+None; the store never assembles or sends provider requests.
+
+## Known Limitations and Deferred Work
+
+<a id="known-limitations-and-deferred-work"></a>
+
+These limits describe current storage and parsing constraints, not a task backlog.
+
+- **No asset round-trips back to SillyTavern formats** — import accepts PNG, JSON, and CHARX cards plus JSONL transcripts, but the only export is the domain engine's Markdown story. There is no card, World Info book, or regex-rule export, so a card edited inside Pure Tavern cannot be written back to a SillyTavern PNG.
+- **`safeId` is not injective** — it lowercases nothing, replaces runs of non-alphanumerics with `-`, and strips a pure non-ASCII title to a random suffix. `"a b"` and `"a-b"` therefore share an id, and on a case-insensitive filesystem `Foo` and `foo` share a file. `upsertScenario` overwrites a colliding profile rather than rejecting it.
+- **Per-entity writes are not serialized** — `ensureReady` guards only initial directory creation. `upsertMemory`, `upsertCastMember`, `upsertPreset`, and `upsertScenario` are read-modify-write, so two concurrent requests for one id can lose an update.
+- **A corrupt JSON file reads as absent** — `readJsonSafe` returns `null` for both a missing file and an unparsable one, so a truncated asset silently disappears from listings instead of failing.
+- **A Windows rename failure drops atomicity** — the `EPERM`/`EACCES` fallback writes the target directly, so a crash mid-write can truncate an asset.
+- **`cards-original` only covers future imports** — a card imported before the backup existed has no backup to restore, and `restoreCardOriginal` returns `null` for it.
+- **CHARX parsing reads no ZIP64 record** — an archive with more than 65535 entries or a central directory past 4 GB fails, and entries using a compression method other than store or deflate are skipped.
+- **CHARX avatar extraction matches three fixed paths** — `assets/icon/images/main.png`, `icon.png`, and `avatar.png`. A packer that names its main icon differently yields a card without an avatar.

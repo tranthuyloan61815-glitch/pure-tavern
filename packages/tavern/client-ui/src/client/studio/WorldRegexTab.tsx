@@ -23,7 +23,7 @@ export interface WorldRegexTabProps {
 export function WorldRegexTab({
   worldBooks, regexRules, t, onReload, onStatus, onError,
 }: WorldRegexTabProps): ReactNode {
-  const [bookName, setBookName] = useState('Global Lorebook')
+  const [bookName, setBookName] = useState(t('studio.worldBookDefaultName'))
   const [keysText, setKeysText] = useState('')
   const [entryContent, setEntryContent] = useState('')
 
@@ -55,7 +55,7 @@ export function WorldRegexTab({
         ...(existing?.entries ?? []),
         {
           id: `wi-${Date.now()}`,
-          comment: keys[0] ?? 'Entry',
+          comment: keys[0] ?? t('studio.worldEntryDefaultComment'),
           keys,
           secondaryKeys: [],
           content: entryContent,
@@ -72,13 +72,13 @@ export function WorldRegexTab({
       ]
       await tavernApi.upsertWorldBook({
         ...(existing !== undefined ? { id: existing.id } : {}),
-        name: bookName.trim() || 'Global Lorebook',
+        name: bookName.trim() || t('studio.worldBookDefaultName'),
         enabled: true,
         entries: nextEntries,
       })
       setKeysText('')
       setEntryContent('')
-      onStatus('World Info saved')
+      onStatus(t('studio.worldSaved'))
       await onReload()
     } catch (error: unknown) {
       onError(error instanceof Error ? error.message : String(error))
@@ -92,7 +92,7 @@ export function WorldRegexTab({
     setBusy(true)
     try {
       await tavernApi.upsertRegexRule({
-        scriptName: ruleName.trim() || 'Regex Rule',
+        scriptName: ruleName.trim() || t('studio.regexRuleDefaultName'),
         findRegex: findRegex.trim(),
         replaceString,
         trimStrings: [],
@@ -105,7 +105,7 @@ export function WorldRegexTab({
       setRuleName('')
       setFindRegex('')
       setReplaceString('')
-      onStatus('Regex saved')
+      onStatus(t('studio.regexSaved'))
       await onReload()
     } catch (error: unknown) {
       onError(error instanceof Error ? error.message : String(error))
@@ -150,6 +150,7 @@ export function WorldRegexTab({
             <button
               type="button"
               className={`${css.btn} ${css.btnDanger}`}
+              aria-label={t('status.remove')}
               onClick={() => { void tavernApi.deleteWorldBook(book.id).then(() => onReload()) }}
             >
               ×
@@ -201,6 +202,7 @@ export function WorldRegexTab({
             <button
               type="button"
               className={`${css.btn} ${css.btnDanger}`}
+              aria-label={t('status.remove')}
               onClick={() => { void tavernApi.deleteRegexRule(rule.id).then(() => onReload()) }}
             >
               ×

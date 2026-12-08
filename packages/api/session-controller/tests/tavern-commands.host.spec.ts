@@ -330,4 +330,142 @@ describe('SessionController pure-tavern commands e2e', () => {
     })
     expect(truncNoSys.generation).toBe(1)
   })
+
+  it('rejects a command whose target floor or swipe does not exist', async () => {
+    const created = await commands.create({ cwd: join(root, 'work') })
+    const sid = created.sessionId
+    const bound = await commands.bindCard({
+      sessionId: sid,
+      cardId: 'card-elena',
+      cardName: 'Elena',
+      greetings: ['Hello traveler!'],
+      initialGreetingIndex: 0,
+    })
+
+    // A floor that is not on the visible surface.
+    await expect(commands.selectSwipe({
+      sessionId: sid,
+      targetSeq: 4242,
+      swipeIndex: 0,
+    })).rejects.toThrow(/is not active on session .* surface/)
+
+    // A swipe index that was never added to an existing floor.
+    await expect(commands.selectSwipe({
+      sessionId: sid,
+      targetSeq: bound.greetingSeq!,
+      swipeIndex: 7,
+    })).rejects.toThrow(/swipe 7 does not exist on floor/)
+
+    // A negative swipe index never reaches the surface lookup.
+    await expect(commands.selectSwipe({
+      sessionId: sid,
+      targetSeq: bound.greetingSeq!,
+      swipeIndex: -1,
+    })).rejects.toThrow(/swipeIndex must be a non-negative safe integer/)
+
+    // A non-integer target sequence.
+    await expect(commands.editMessage({
+      sessionId: sid,
+      targetSeq: 1.5,
+      text: 'nope',
+    })).rejects.toThrow(/targetSeq must be a non-negative safe integer/)
+
+    // An empty card identity.
+    await expect(commands.bindCard({
+      sessionId: sid,
+      cardId: '   ',
+      cardName: 'Elena',
+      greetings: ['Hi.'],
+    })).rejects.toThrow(/cardId and cardName must be non-empty/)
+
+    // The session log is untouched by every rejection above.
+    const session = ctx.sessions.get(sid)!
+    expect(session.deriveMessages()).toHaveLength(1)
+  })
+
+  it('rejects a fork whose boundary or swipe selection lies outside the source history', async () => {
+    const imported = await commands.importClassicChat({
+      cwd: join(root, 'work'),
+      format: 'jsonl',
+      cardId: 'card-fork',
+      cardName: 'Bard',
+      greetings: ['Original song.'],
+      messages: [
+        { role: 'assistant', text: 'Original song.' },
+        { role: 'user', text: 'Sing a ballad.' },
+        { role: 'assistant', text: 'Ballad v1', swipes: ['Ballad v1', 'Ballad v2'], swipeIndex: 0 },
+      ],
+    })
+    const session = ctx.sessions.get(imported.sessionId)!
+    const floor = session.snapshotEvents().find(e => e.type === 'assistant/message')!
+
+    // A boundary beyond the recorded history.
+    await expect(commands.forkAtSwipe({
+      sessionId: imported.sessionId,
+      atSeq: 9999,
+    })).rejects.toThrow(/does not exist in session/)
+
+    // A swipe selection pointing past the chosen boundary.
+    await expect(commands.forkAtSwipe({
+      sessionId: imported.sessionId,
+      atSeq: floor.seq - 1,
+      swipeSelection: { targetSeq: floor.seq, swipeIndex: 0 },
+    })).rejects.toThrow(/cannot exceed fork boundary/)
+
+    // A swipe that does not exist within the boundary.
+    await expect(commands.forkAtSwipe({
+      sessionId: imported.sessionId,
+      atSeq: floor.seq,
+      swipeSelection: { targetSeq: floor.seq, swipeIndex: 5 },
+    })).rejects.toThrow(/unavailable within fork boundary/)
+
+    // An import with nothing to import.
+    await expect(commands.importClassicChat({
+      cwd: join(root, 'work'),
+      format: 'jsonl',
+      cardId: 'card-empty',
+      cardName: 'Nobody',
+      greetings: [],
+      messages: [],
+    })).rejects.toThrow(/requires at least one greeting or message/)
+  })
+
+  it('rejects a truncate request with an out-of-range retainedCount', async () => {
+    const imported = await commands.importClassicChat({
+      cwd: join(root, 'work'),
+      format: 'jsonl',
+      cardId: 'card-trunc',
+      cardName: 'Bard',
+      greetings: ['Original song.'],
+      messages: [
+        { role: 'assistant', text: 'Original song.' },
+        { role: 'user', text: 'Sing a ballad.' },
+        { role: 'assistant', text: 'Ballad v1' },
+      ],
+    })
+    const session = ctx.sessions.get(imported.sessionId)!
+    await ctx.sessions.flush(session)
+
+    await expect(commands.truncateToFloor({
+      sessionId: imported.sessionId,
+      retainedCount: -1,
+      expectedGeneration: 0,
+    })).rejects.toThrow(/retainedCount must be a non-negative safe integer/)
+
+    await expect(commands.truncateToFloor({
+      sessionId: imported.sessionId,
+      retainedCount: 1.5,
+      expectedGeneration: 0,
+    })).rejects.toThrow(/retainedCount must be a non-negative safe integer/)
+
+    // The log is unchanged, so the next valid truncate still sees generation 0.
+    const userSeq = session.snapshotEvents().find(e => e.type === 'user/message')!.seq
+    const ok = await commands.truncateToFloor({
+      sessionId: imported.sessionId,
+      retainedCount: userSeq,
+      expectedGeneration: 0,
+      reactivate: true,
+    })
+    expect(ok.generation).toBe(1)
+  })
 })

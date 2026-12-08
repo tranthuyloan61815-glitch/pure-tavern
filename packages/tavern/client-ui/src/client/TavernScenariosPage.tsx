@@ -314,7 +314,7 @@ export function TavernScenariosPage({
                 const showAvatar = entry.card !== undefined
                   && entry.card.hasAvatar
                   && !brokenAvatars.has(entry.card.cardId)
-                const fallbackInitial = entry.displayTitle.slice(0, 1).toUpperCase() || '剧'
+                const fallbackInitial = entry.displayTitle.slice(0, 1).toUpperCase() || t('scenariosPage.fallbackInitial')
                 const cardClass = entry.isDefault
                   ? `${css.scenarioCard} ${css.scenarioCardDefault}`
                   : css.scenarioCard

@@ -1,0 +1,49 @@
+# Bilingual-pair consistency record for README.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write packages/tavern/client-ui/README.md
+/:
+  en: 5350176e4447a12e
+  zh: 166f602247216d97
+/deepseek-ai-dsh-tavern-client-ui:
+  en: 633532bae011e2a6
+  zh: d70712ba3ffb2c0c
+/deepseek-ai-dsh-tavern-client-ui/summary:
+  en: fd3c133eb3df1b28
+  zh: 59d6209d27d8b454
+/deepseek-ai-dsh-tavern-client-ui/table-of-contents:
+  en: 3460b3e585e0c020
+  zh: bb83d3d282b286d8
+/deepseek-ai-dsh-tavern-client-ui/use-this-package:
+  en: 9af82e01529bef5a
+  zh: b5f63bae8c89af37
+/deepseek-ai-dsh-tavern-client-ui/use-this-package/occupied-slots:
+  en: 700c0d252905f3ee
+  zh: 9992f807b827084a
+/deepseek-ai-dsh-tavern-client-ui/use-this-package/start-a-session:
+  en: 330a7dde8a8bb1fd
+  zh: ab3214dd01a9a087
+/deepseek-ai-dsh-tavern-client-ui/use-this-package/edit-assets-and-session-state:
+  en: 93c9fee3306ec8f7
+  zh: 6eae06e5e6bb111b
+/deepseek-ai-dsh-tavern-client-ui/understand-the-implementation:
+  en: ee4615a04fa6503d
+  zh: ee2c5fb2204a43cf
+/deepseek-ai-dsh-tavern-client-ui/understand-the-implementation/source-map:
+  en: 3d19c1a9666639a6
+  zh: 9e46aeb5a3356567
+/deepseek-ai-dsh-tavern-client-ui/understand-the-implementation/data-flow:
+  en: 6160912b16d99878
+  zh: e1002483ff534a51
+/deepseek-ai-dsh-tavern-client-ui/understand-the-implementation/localization:
+  en: 5429408159c71d59
+  zh: 4b35943846b12ed0
+/deepseek-ai-dsh-tavern-client-ui/model-experience:
+  en: 20b4df713d9eabaa
+  zh: fb79fea7cf28eebd
+/deepseek-ai-dsh-tavern-client-ui/model-experience/kv-cache-effect:
+  en: e06cc1b305b45089
+  zh: 3c6fc28d90717409
+/deepseek-ai-dsh-tavern-client-ui/known-limitations-and-deferred-work:
+  en: 5e71df5558d09a86
+  zh: 08169ff37e4f2478

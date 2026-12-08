@@ -44,7 +44,7 @@ export function StoryCastTab({
       })
       setScriptTitle('')
       setScriptText('')
-      onStatus('Script split into chunks')
+      onStatus(t('studio.scriptChunked'))
       await onReload()
     } catch (error: unknown) {
       onError(error instanceof Error ? error.message : String(error))
@@ -65,7 +65,7 @@ export function StoryCastTab({
       })
       setMemoryTitle('')
       setMemoryContent('')
-      onStatus('Memory saved')
+      onStatus(t('studio.memorySaved'))
       await onReload()
     } catch (error: unknown) {
       onError(error instanceof Error ? error.message : String(error))
@@ -80,12 +80,12 @@ export function StoryCastTab({
     try {
       const out = await tavernApi.runAiAssist(task, sourceText)
       if (task === 'summarize') {
-        setMemoryTitle(prev => prev || 'AI Summary')
+        setMemoryTitle(prev => prev || t('studio.aiSummaryTitle'))
         setMemoryContent(out)
       } else {
         setCastRole(out)
       }
-      onStatus('AI assist completed')
+      onStatus(t('studio.aiAssistDone'))
     } catch (error: unknown) {
       onError(error instanceof Error ? error.message : String(error))
     } finally {
@@ -105,7 +105,7 @@ export function StoryCastTab({
       setCastName('')
       setCastRole('')
       setCastStyle('')
-      onStatus('NPC saved')
+      onStatus(t('studio.castSaved'))
       await onReload()
     } catch (error: unknown) {
       onError(error instanceof Error ? error.message : String(error))
@@ -201,6 +201,7 @@ export function StoryCastTab({
             <button
               type="button"
               className={`${css.btn} ${css.btnDanger}`}
+              aria-label={t('status.remove')}
               onClick={() => { void tavernApi.deleteMemory(sessionId, mem.id).then(() => onReload()) }}
             >
               ×

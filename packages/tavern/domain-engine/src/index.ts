@@ -5,6 +5,12 @@
  * - Hooks `'agent/turn-stopping'` to evaluate & commit inline `<UpdateVariable>`/`<mvu>` state snapshots.
  * - Mounts owner-authenticated, SSRF-safe `/api/tavern/*` routes on `ctx.webServer`.
  *
+ * The entry exports only what the Loader loads plus the `TavernDomainService` service
+ * definition. Prompt assembly, MVU, World Info, regex, sanitizer, and macro helpers
+ * stay internal: same-package tests import `../src/*.ts` directly, and cross-package
+ * consumers use the `./types`, `./sanitizer`, `./regex-engine`, `./mvu-engine`,
+ * `./creator-tools`, `./history-recall-tools`, and `./background-runner` subpaths.
+ *
  * @module @deepseek-ai/dsh-tavern-domain-engine
  */
 
@@ -30,20 +36,10 @@ import {
   resolveSessionTavernAssets,
 } from './prompt-assembler.ts'
 import { TavernBackgroundRunner } from './background-runner.ts'
+import { SCENARIO_CREATOR_PRESET_ID } from './preset-ids.ts'
 import type { TavernJsonValue, TavernWorldTimedState } from './types.ts'
 
-export * from './types.ts'
-export * from './sanitizer.ts'
-export * from './regex-engine.ts'
-export * from './world-info.ts'
-export * from './macro-slash.ts'
-export * from './mvu-engine.ts'
-export * from './preset-engine.ts'
-export * from './prompt-assembler.ts'
-export { MAX_TAVERN_BODY_BYTES, registerTavernHttpRoutes } from './http-routes.ts'
-
-/** 剧本制作模式 Agent Preset 标识：不走 RP 剧本/绑卡覆盖与 MVU 结算，而是保留创作提示词与资产工具。 */
-export const SCENARIO_CREATOR_PRESET_ID = 'scenario-creator'
+export type * from './types.ts'
 
 function resolveSessionAgentPreset(ctx: Context, session: Session): string | undefined {
   const presets = ctx.get('agentPresets')
@@ -67,9 +63,6 @@ declare module '@deepseek-ai/cordis' {
     tavern: TavernDomainService
   }
 }
-
-/** Required Cordis services before starting the Tavern Domain Engine. */
-export const inject = ['tavernAssets']
 
 /**
  * Cordis service integrating SillyTavern prompt orchestration, MVU settlement,
@@ -239,17 +232,6 @@ export class TavernDomainService extends Service {
       webCtx.effect(() => registerTavernHttpRoutes(webCtx, webCtx.tavernAssets.store, this.backgroundRunner), 'tavern: http routes')
     })
   }
-}
-
-/** Default plugin name for Loader resolution. */
-export const name = 'tavern-domain-engine'
-
-/**
- * Mount the Pure Tavern Domain Engine onto `ctx`.
- * @param ctx - Host Cordis context.
- */
-export function apply(ctx: Context): void {
-  ctx.plugin(TavernDomainService)
 }
 
 export default TavernDomainService

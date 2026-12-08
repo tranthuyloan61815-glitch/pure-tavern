@@ -1,0 +1,76 @@
+# Bilingual-pair consistency record for README.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write packages/tavern/domain-engine/README.md
+/:
+  en: 2004e86d1a081e8f
+  zh: c4567dfc423cd02f
+/deepseek-ai-dsh-tavern-domain-engine:
+  en: d652232cb2617b2c
+  zh: 3f249a3b33c1f3a7
+/deepseek-ai-dsh-tavern-domain-engine/summary:
+  en: e2b9d5b76208bcab
+  zh: e6121e6eaf7bd0c0
+/deepseek-ai-dsh-tavern-domain-engine/table-of-contents:
+  en: 3460b3e585e0c020
+  zh: bb83d3d282b286d8
+/deepseek-ai-dsh-tavern-domain-engine/use-this-package:
+  en: cbcbb8d4f7a18f67
+  zh: a42020f9d224fbb4
+/deepseek-ai-dsh-tavern-domain-engine/use-this-package/injection-modes:
+  en: 2db86817708a24c6
+  zh: 9730127da402090b
+/deepseek-ai-dsh-tavern-domain-engine/use-this-package/settle-a-turn:
+  en: 6cb260aeec6e0c46
+  zh: 734f80edc73d344e
+/deepseek-ai-dsh-tavern-domain-engine/use-this-package/read-and-write-session-state:
+  en: 4a560c3899297085
+  zh: f0a169164ea61836
+/deepseek-ai-dsh-tavern-domain-engine/use-this-package/use-the-tool-sets:
+  en: 184c3de205457903
+  zh: 8b31dc86b8b63082
+/deepseek-ai-dsh-tavern-domain-engine/understand-the-implementation:
+  en: ee4615a04fa6503d
+  zh: ee2c5fb2204a43cf
+/deepseek-ai-dsh-tavern-domain-engine/understand-the-implementation/source-map:
+  en: f664904c20e06ea9
+  zh: 4cc2b9fe189f44df
+/deepseek-ai-dsh-tavern-domain-engine/understand-the-implementation/prompt-structure:
+  en: 60a58609393d5da3
+  zh: 3cb422702690113d
+/deepseek-ai-dsh-tavern-domain-engine/understand-the-implementation/background-settlement:
+  en: ca5fbbf754855081
+  zh: 4cd639aeecd462a7
+/deepseek-ai-dsh-tavern-domain-engine/model-experience:
+  en: 215e7ba838619b7b
+  zh: a311da3843709f90
+/deepseek-ai-dsh-tavern-domain-engine/model-experience/dynamic-roleplay-prompt:
+  en: cab213a10823c941
+  zh: 113540f6e63ecded
+/deepseek-ai-dsh-tavern-domain-engine/model-experience/dynamic-roleplay-prompt/what-the-model-sees:
+  en: 08a71b716f069627
+  zh: f136ec81798620f1
+/deepseek-ai-dsh-tavern-domain-engine/model-experience/dynamic-roleplay-prompt/what-the-model-sees/tail-increment:
+  en: b75cc9b1fb884395
+  zh: 6995899f4a1974c2
+/deepseek-ai-dsh-tavern-domain-engine/model-experience/dynamic-roleplay-prompt/token-effect:
+  en: c25de4686c63ef28
+  zh: 5d3f64c518460fbf
+/deepseek-ai-dsh-tavern-domain-engine/model-experience/dynamic-roleplay-prompt/kv-cache-effect:
+  en: 0b7a2d4808e6f110
+  zh: 55bb4a18dd558b09
+/deepseek-ai-dsh-tavern-domain-engine/model-experience/scenario-authoring-tools:
+  en: 69a3f927fceb70d3
+  zh: 45515dafc6f2671f
+/deepseek-ai-dsh-tavern-domain-engine/model-experience/scenario-authoring-tools/what-the-model-sees:
+  en: 36d9a1a40188da04
+  zh: 2dac8a8add8ea227
+/deepseek-ai-dsh-tavern-domain-engine/model-experience/scenario-authoring-tools/token-effect:
+  en: 93d74f9e763bf474
+  zh: 10d425a6db541935
+/deepseek-ai-dsh-tavern-domain-engine/model-experience/scenario-authoring-tools/kv-cache-effect:
+  en: d28a13a9b2c9f173
+  zh: de864370a5ba6163
+/deepseek-ai-dsh-tavern-domain-engine/known-limitations-and-deferred-work:
+  en: a63316b47d92a3ae
+  zh: 35069ea1ac94cf3a

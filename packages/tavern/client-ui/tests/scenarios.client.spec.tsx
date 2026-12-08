@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/types'
-import { allowAllAccess, bindSnapshotSelector, contextMenuHook, makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
+import { allowAllAccess, bindSnapshotSelector, contextMenuHook, makeTranslate, SlotTestRuntime } from '@deepseek-ai/dsh-client-test-runtime'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { TavernCardSummary, TavernPreset, TavernScenarioProfile } from '@deepseek-ai/dsh-tavern-asset-library/types'
 import { zh } from '../src/client/locales.ts'
@@ -19,8 +19,11 @@ import {
   TavernScenariosPage,
 } from '../src/client/TavernScenariosPage.tsx'
 
-afterEach(() => {
+const runtimes: SlotTestRuntime[] = []
+
+afterEach(async () => {
   cleanup()
+  for (const runtime of runtimes.splice(0)) await runtime.dispose()
   vi.restoreAllMocks()
 })
 
@@ -207,11 +210,18 @@ describe('Pure Tavern Scenario modals & hover card badge', () => {
     expect(screen.getByText('未配置剧本设定（右键可绑定默认卡与设定）')).toBeTruthy()
   })
 
-  it('renders TavernScenariosNavIcon SVG with expected size', () => {
-    const view = render(
-      <TavernScenariosNavIcon {...({ size: 16, active: false } as unknown as Parameters<typeof TavernScenariosNavIcon>[0])} />,
-    )
-    const svg = view.container.querySelector('svg')
+  it('renders TavernScenariosNavIcon SVG with expected size', async () => {
+    const runtime = await SlotTestRuntime.create()
+    runtimes.push(runtime)
+    await runtime.declare({ 'sidebar.panellist': { kind: 'list', scope: 'root' } })
+    runtime.ctx.slots.inject('sidebar.panellist', () => runtime.ctx.slots.register({
+      name: 'sidebar.panellist',
+      id: SCENARIOS_PANEL_ID,
+      order: 25,
+      label: '剧本库',
+    }, TavernScenariosNavIcon))
+    const { container } = runtime.renderSlot('sidebar.panellist', { size: 16, active: false })
+    const svg = container.querySelector('svg')
     expect(SCENARIOS_PANEL_ID).toBe('tavern-scenarios')
     expect(svg).not.toBeNull()
     expect(svg?.getAttribute('width')).toBe('16')

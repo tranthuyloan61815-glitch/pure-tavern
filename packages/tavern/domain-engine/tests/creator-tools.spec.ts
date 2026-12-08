@@ -2,23 +2,26 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
+import { AttachmentId } from '@deepseek-ai/dsh-attachment'
 import AgentRegistry, { type Agent } from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import LlmRuntime, {
   LlmAdapter,
+  ToolCallId,
   createUserMessage,
   type GenerateOptions,
   type StreamChunk,
 } from '@deepseek-ai/dsh-llm'
-import SessionStore, { SessionId, type Session } from '@deepseek-ai/dsh-session'
+import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import TavernAssetLibrary from '@deepseek-ai/dsh-tavern-asset-library'
-import ToolRuntime from '@deepseek-ai/dsh-tools'
+import ToolRuntime, { type ToolExecutionToken, type ToolRunContext } from '@deepseek-ai/dsh-tools'
 import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
 import { WorkspaceId, type Workspace } from '@deepseek-ai/dsh-workspace'
 import { afterEach, describe, expect, it } from 'vitest'
-import TavernDomainEngine, { SCENARIO_CREATOR_PRESET_ID } from '../src/index.ts'
+import TavernDomainEngine from '../src/index.ts'
+import { SCENARIO_CREATOR_PRESET_ID } from '../src/preset-ids.ts'
 import applyCreatorTools, { buildTavernCreatorTools } from '../src/creator-tools.ts'
 
 class RecordingAdapter extends LlmAdapter {
@@ -203,38 +206,41 @@ describe('Tavern scenario-creator mode & creator tools', () => {
 
     await ctx.plugin(LlmRuntime)
     await ctx.plugin(SessionStore)
+    await ctx.plugin(SessionProjectionRegistry)
+    await ctx.plugin(SystemPrompt, {
+      includeHarnessIdentity: false,
+      includeRuntimeContext: false,
+      personaPrefix: '',
+    })
     await ctx.plugin(ToolRuntime)
+    await ctx.plugin(NativeToolExecutor)
+    await ctx.plugin(AgentRegistry)
+    await ctx.plugin(AgentLoop, { agents: [] })
     await ctx.plugin(TavernAssetLibrary, { dataDir: join(base, 'assets') })
     await ctx.plugin(applyCreatorTools)
 
-    const fakeSession = {
-      id: SessionId('sess-creator-1'),
-      snapshotEvents: () => [
-        {
-          type: 'user/message',
-          data: {
-            message: {
-              role: 'user',
-              content: [
-                { type: 'text', text: '帮我基于这本小说和旧卡做剧本' },
-                { type: 'file', attachment: { attachmentId: 'att-novel', name: 'neon-story.txt', bytes: novelBytes.length } },
-                { type: 'file', attachment: { attachmentId: 'att-oldcard', name: 'old.json', bytes: oldCardJson.length } },
-              ],
-            },
-          },
-        },
+    const { agent: creatorAgent } = await ctx.agents.create({
+      sessionId: SessionId('sess-creator-1'),
+      agentOptions: { provider: 'mock', model: 'mock-creator' },
+    })
+    creatorAgent.session.append('user/message', createUserMessage({
+      content: [
+        { type: 'text', text: '帮我基于这本小说和旧卡做剧本' },
+        { type: 'file', attachment: { attachmentId: AttachmentId('att-novel'), name: 'neon-story.txt', bytes: novelBytes.length } },
+        { type: 'file', attachment: { attachmentId: AttachmentId('att-oldcard'), name: 'old.json', bytes: oldCardJson.length } },
       ],
-    } as unknown as Session
+      source: { kind: 'user' },
+    }), { surfaceOp: 'append' })
 
     const tools = new Map(buildTavernCreatorTools(ctx).map(t => [t.name, t]))
-    const execCtx = {
-      callId: 'c1' as never,
-      rootCallId: 'c1' as never,
+    const execCtx: ToolRunContext = {
+      callId: ToolCallId('c1'),
+      rootCallId: ToolCallId('c1'),
       name: '',
       arguments: {},
-      token: 'tok' as never,
+      token: Symbol('dsh.tool.execution') as ToolExecutionToken,
       signal: new AbortController().signal,
-      agent: { session: fakeSession } as unknown as Agent,
+      agent: creatorAgent,
       deferContext: () => {},
       concludeTurn: () => {},
     }

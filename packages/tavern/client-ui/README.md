@@ -1,0 +1,100 @@
+---
+description: "The browser panels for Pure Tavern: the scenario library, quick-start and scenario dialogs, the right-hand status panel, the composer dock, and the asset studio tabs."
+kind: "package-reference"
+---
+
+# @deepseek-ai/dsh-tavern-client-ui
+
+English | [中文](README.zh.md)
+
+## Summary
+
+Use `dsh-tavern-client-ui` to give the DSH web shell its roleplay surfaces. The plugin fills sidebar, main, hero, dock, overlay, and context-menu slots with the scenario library page, the quick-start and scenario dialogs, the right-hand status panel, the composer dock, and the asset studio tabs. It talks to the domain engine over `/api/tavern` and to the session controller over the typed `sessions.tavern` remotes, and it owns the locale dictionary for every string it renders.
+
+## Table of Contents
+
+- [Use this package](#use-this-package)
+- [Understand the implementation](#understand-the-implementation)
+- [Model Experience](#model-experience)
+- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+
+-----
+
+<a id="use-this-package"></a>
+## Use this package
+
+Mount `dsh-tavern-client-ui` from the web-app bundle; the profile row names the package and the manifest declares it. The plugin declares eleven services and contributes only through `ctx.slots.inject` and `ctx.effect`.
+
+### Occupied slots
+
+| Slot | Component |
+|---|---|
+| `main` (keyed `SCENARIOS_PANEL_ID`) | `TavernScenariosPage` |
+| `sidebar.panellist` | `TavernScenariosNavIcon` |
+| `sidebar.right.pane.tab` (keyed studio) | `TavernStudioPanel` |
+| `sidebar.right.pane.tab` (keyed mvu) | `TavernMvuPanel` |
+| `conversation.hero.options` | `TavernHeroOptions` |
+| `conversation.composer.dock` | `TavernComposerDock` |
+| `conversation.hero.brand.mark`, `sidebar.brand.mark`, `sidebar.brand.name` | `TavernBrandMark`, `TavernSidebarBrandName` |
+| `shell.overlay` (two ids) | `TavernScenarioEditOverlay`, `TavernQuickStartOverlay` |
+| `sidebar.workspaces.group.hover` | `TavernScenarioHoverBadge` |
+| `sidebar.workspaces.directoryFlow`, `conversation.hero.workspace.directoryFlow`, `workspace.picker.directoryFlow` | `TavernScenarioCreateModal` |
+
+The two right-hand tabs register a keyed title slot alongside each tab, and the registration key equals the tab definition id so `ctx.sidebarRight.openTabIn` reaches the component's `useTabInfo()`.
+
+### Start a session
+
+`TavernQuickStartModal` lists imported cards, switches between a card's greetings, takes a player name, and calls `sessions.tavern.bindCard` with the chosen greeting index. `TavernComposerDock` shows the action-candidate pill and the quick replies; a candidate fills the draft or submits directly, and a `/`-prefixed quick reply runs as an STscript command.
+
+### Edit assets and session state
+
+`TavernStudioPanel` hosts five tabs: cards, presets, World Info and regex, story and cast, and profile and theme. `TavernMvuPanel` edits the player name, the behavior toggles, the injection mode and its four switches, ongoing guides, and MVU variables, and it exports the story as Markdown.
+
+## Understand the implementation
+
+### Source map
+
+| File | Role |
+|---|---|
+| [`src/index.ts`](src/index.ts) | Node-half entry; a no-op `apply` |
+| [`src/client/index.ts`](src/client/index.ts) | Browser entry: slot registrations, snapshot stores, and the two open events |
+| [`src/client/api.ts`](src/client/api.ts) | `/api/tavern` request wrapper, classic-chat parsing, theme application |
+| [`src/client/locales.ts`](src/client/locales.ts) | The `tavernClientUi` dictionary in Chinese and English |
+| [`src/client/tavern-ui.module.css`](src/client/tavern-ui.module.css) | All panel, dialog, and dock styling |
+| [`src/client/TavernScenariosPage.tsx`](src/client/TavernScenariosPage.tsx) | Scenario library: search, launch, edit, delete |
+| [`src/client/TavernScenarioModal.tsx`](src/client/TavernScenarioModal.tsx) | Scenario create and edit dialogs |
+| [`src/client/TavernQuickStartModal.tsx`](src/client/TavernQuickStartModal.tsx) | Card, greeting, and player-name quick start |
+| [`src/client/TavernMvuPanel.tsx`](src/client/TavernMvuPanel.tsx) | Session state, guides, MVU variables, export |
+| [`src/client/TavernDockControls.tsx`](src/client/TavernDockControls.tsx) | Hero options and the composer dock |
+| [`src/client/TavernStudioPanel.tsx`](src/client/TavernStudioPanel.tsx) | Studio tab host |
+| [`src/client/studio/`](src/client/studio) | The five studio tabs |
+
+### Data flow
+
+Six `createSnapshotStore` handles live in `apply` and reach components through the inject `hooks` compartment. The dock polls `GET /api/tavern/sessions/:id/background` every 1.5 s for at most twenty attempts, and continues three further polls after a turn ends so a settlement that hands off to candidate generation is not missed. The status panel and studio do not poll; they reload on mount, on an explicit refresh, and on the three events `apply` observes.
+
+### Localization
+
+`locales.ts` holds one flat namespace keyed by prefix. The Chinese dictionary is the key source and the English dictionary is typed against it, so a key present in only one language fails to compile. The other six shipped locales alias English.
+
+## Model Experience
+
+None, as the panels render and edit roleplay assets and session state in the browser and register no prompt, tool, or session event; the domain engine owns every model-visible use of what they edit.
+
+#### KV Cache effect
+
+None; the panels never assemble or send provider requests.
+
+## Known Limitations and Deferred Work
+
+<a id="known-limitations-and-deferred-work"></a>
+
+These limits describe current browser behavior, not a task backlog.
+
+- **The brand slots lose to an official profile** — the three brand registrations use `priority: 50`, and slot shadowing renders the lowest priority. The shipped web-app bundle disables `ui-brand-official`, so the tavern marks show today, but enabling the official profile silently replaces them.
+- **Reloads have no cancellation guard** — the status panel and studio reloads lack a request sequence, so a response for a previously active session can still set state after the user switched sessions or unmounted the panel.
+- **A failed settings write leaves the control out of sync** — the injection switches and behavior toggles call the API without a `catch`, so a rejected write produces an unhandled rejection and a checkbox that disagrees with the server.
+- **The candidate polling interval is fixed in source** — the 1.5 s interval, the twenty-attempt cap, and the three extra polls are constants, not configuration.
+- **Custom theme CSS is injected unsandboxed** — `applyTavernThemeToDocument` writes a theme's `customCss` into a `<style>` element and only sets variables, never clears them, so switching themes leaves the previous theme's variables behind.
+- **Some product copy is not locale-owned** — the studio tabs pass status strings directly to their callbacks, which the i18n gate does not classify as copy, so those strings are English-only.
+- **Several controls lack accessible names** — the remove buttons in the guide, cast, World Info, and quick-reply lists, and the greeting previous/next arrows, carry no `aria-label`, and the card picker marks its selection with `data-active` rather than an ARIA state.

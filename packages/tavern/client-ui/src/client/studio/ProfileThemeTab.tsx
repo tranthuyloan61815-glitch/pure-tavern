@@ -48,7 +48,7 @@ export function ProfileThemeTab({
         confirmedText,
         defaultEnabledNewGames: defaultEnabled,
       })
-      onStatus('Profile updated')
+      onStatus(t('studio.profileUpdated'))
       await onReload()
     } catch (error: unknown) {
       onError(error instanceof Error ? error.message : String(error))
@@ -61,7 +61,7 @@ export function ProfileThemeTab({
     setBusy(true)
     try {
       const snap = await tavernApi.freezeSessionProfile(sessionId, true)
-      onStatus(`Session profile frozen (v${snap.frozenVersion})`)
+      onStatus(t('studio.profileFrozen', { version: String(snap.frozenVersion) }))
     } catch (error: unknown) {
       onError(error instanceof Error ? error.message : String(error))
     } finally {
@@ -74,7 +74,7 @@ export function ProfileThemeTab({
     try {
       const updated = await tavernApi.upsertTheme({ ...theme, active: true })
       applyTavernThemeToDocument(updated)
-      onStatus(`Theme applied: ${updated.name}`)
+      onStatus(t('studio.themeApplied', { name: updated.name }))
       await onReload()
     } catch (error: unknown) {
       onError(error instanceof Error ? error.message : String(error))
@@ -95,7 +95,7 @@ export function ProfileThemeTab({
       })
       setQrLabel('')
       setQrMessage('')
-      onStatus('Quick reply added')
+      onStatus(t('studio.quickReplyAdded'))
       await onReload()
     } catch (error: unknown) {
       onError(error instanceof Error ? error.message : String(error))
@@ -179,6 +179,7 @@ export function ProfileThemeTab({
             <button
               type="button"
               className={`${css.btn} ${css.btnDanger}`}
+              aria-label={t('status.remove')}
               onClick={() => { void tavernApi.deleteQuickReply(qr.id).then(() => onReload()) }}
             >
               ×

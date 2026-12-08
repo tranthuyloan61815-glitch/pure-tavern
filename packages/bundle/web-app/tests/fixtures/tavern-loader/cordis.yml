@@ -1,0 +1,11 @@
+# Real-Loader composition fixture for the Pure Tavern plugin rows.
+#
+# Each row names the package exactly as `bundle/base/cordis.patch.yml` and
+# `bundle/web-app/presets/standard.patch.yml` do, so the Loader resolves them
+# through the same `unwrapExports` path a shipped profile takes. A plugin whose
+# entry mixes `export default` with a `name`/`apply` namespace loses its `inject`
+# here, which no hand-built `ctx.plugin(...)` suite can reproduce.
+- name: '@deepseek-ai/dsh-tavern-asset-library'
+  config:
+    dataDir: !!js process.env.TAVERN_FIXTURE_DATA_DIR
+- name: '@deepseek-ai/dsh-tavern-domain-engine'

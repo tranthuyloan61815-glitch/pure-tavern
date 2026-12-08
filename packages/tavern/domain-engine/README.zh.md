@@ -1,0 +1,131 @@
+---
+description: "Pure Tavern 角色扮演引擎：SillyTavern 提示词组装、递归世界书、正则脚本、MVU 变量状态、后台结算与 owner 鉴权的资产路由。"
+kind: "package-reference"
+---
+
+# @deepseek-ai/dsh-tavern-domain-engine
+
+[English](README.md) | 中文
+
+## 概述
+
+用 `dsh-tavern-domain-engine` 把绑定的角色卡变成一次模型请求，并结算角色扮演回复所隐含的变量状态。插件提供 `ctx.tavern` 并挂接四个点：它在 `agent/assemble-request` 上组装出站提示词，在 `agent/request` 上应用预设采样参数，在 `agent/turn-stopping` 上提交内联 `<UpdateVariable>` 命令，并在工作区附接时绑定剧本的默认角色卡。它还挂载 owner 鉴权的 `/api/tavern/*` 路由与两个工具集。提示词组装保留稳定前缀、对话历史与尾部增量，使提供方的 KV Cache 跨轮次存活。
+
+## 目录
+
+- [使用本包](#use-this-package)
+- [理解实现](#understand-the-implementation)
+- [模型体验](#model-experience)
+- [已知限制与延期工作](#known-limitations-and-deferred-work)
+
+-----
+
+<a id="use-this-package"></a>
+## 使用本包
+
+在 `dsh-tavern-asset-library` 之后挂载 `dsh-tavern-domain-engine`；它在注入中声明 `tavernAssets`。随附的 base 组合包两者都已挂载。
+
+### 注入模式
+
+`promptMode` 决定角色扮演栈中有多少内容到达模型。`full` 注入四个开关允许的每个模块；`high-freedom` 与 `full` 的差别仅在于去掉 MVU 变量注入；`minimal` 保留角色卡的 `system_prompt`、人设与对话历史，并强制关闭世界书、预设条目、姿势、指引、记忆、演员表与叙事阻尼。四个开关——`injectWorldInfo`、`injectPreset`、`injectPosture`、`injectGuides`——在 `full` 与 `high-freedom` 中生效，在 `minimal` 中被覆盖。
+
+`mvuInjectMode: 'display-only'` 让 MVU 结算继续运行并写入会话日志，同时不把变量摘要放进提示词，因此状态面板仍可工作，而变量不会引导正文。
+
+### 结算一个轮次
+
+助手楼层落定后，`agent/turn-stopping` 解析 `<UpdateVariable>` 与 `<mvu>` 块，把它们应用到当前变量树，并追加 `tavern/state-committed`，其中带新变量、一份摘要与逐路径 diff。它无法应用的命令——越界的数组下标、不可写路径、不安全路径——会记录在 `rejected` 中并写入日志，而不是产生一条从未生效的 diff 条目。`autoCandidates` 打开时，同一个钩子启动后台候选项生成。
+
+### 读写会话状态
+
+`/api/tavern/*` 路由要求 owner 主体，把请求体限制在 15 MiB，并拒绝任何携带 `llmConfig`、`baseUrl`、`apiKey` 或 `endpoint` 的 `/ai/assist` 请求体，因此浏览器调用方永远无法重定向一次模型请求。`GET /api/tavern/sessions/:id/export-story` 写出 Markdown，并丢弃 `<system-reminder>` 块与轮次计时行。
+
+### 使用工具集
+
+`creator-tools` 暴露九个工具，用于创作角色卡、世界书、正则规则、故事脚本与已发布剧本；`history-recall-tools` 暴露两个只读回忆工具。两者都是从预设按名称挂载的独立函数插件。
+
+<a id="understand-the-implementation"></a>
+## 理解实现
+
+### 源码映射
+
+| 文件 | 职责 |
+|---|---|
+| [`src/index.ts`](src/index.ts) | 插件入口：`TavernDomainService`、四个生命周期钩子与 HTTP 挂载 |
+| [`src/prompt-assembler.ts`](src/prompt-assembler.ts) | 会话资产解析、transcript 切片、提示词组装、MVU 投影 |
+| [`src/mvu-engine.ts`](src/mvu-engine.ts) | MVU 命令解析、安全路径遍历、应用与 diff |
+| [`src/world-info.ts`](src/world-info.ts) | 带 sticky、cooldown 与 delay 计时的递归世界书评估 |
+| [`src/preset-engine.ts`](src/preset-engine.ts) | 预设 slot 编译、采样覆盖、世界书合并、叙事阻尼 |
+| [`src/regex-engine.ts`](src/regex-engine.ts) | 按 placement 执行 SillyTavern 正则脚本 |
+| [`src/macro-slash.ts`](src/macro-slash.ts) | 宏展开、mini-EJS 子集与 STscript 命令 |
+| [`src/sanitizer.ts`](src/sanitizer.ts) | 面向富文本角色卡面板的 HTML/CSS 清理与 CSS 作用域限定 |
+| [`src/background-runner.ts`](src/background-runner.ts) | 候选项生成、MVU/姿势结算、世界书预筛 |
+| [`src/http-routes.ts`](src/http-routes.ts) | owner 鉴权的 `/api/tavern/*` 路由 |
+| [`src/creator-tools.ts`](src/creator-tools.ts) | 剧本创作工具集 |
+| [`src/history-recall-tools.ts`](src/history-recall-tools.ts) | 历史回忆工具集 |
+| [`src/preset-ids.ts`](src/preset-ids.ts) | 共享的 scenario-creator Agent Preset id |
+
+### 提示词结构
+
+`assembleTavernMessages` 依次构建三个区域。稳定前缀承载冻结的玩家档案与 `before_char` 世界书。历史是折叠后的表面 transcript，其中助手轮次的 MVU 协议块已被剥离，并应用了宏与正则改写。尾部增量承载指引、姿势、剧本块、记忆、演员表、MVU 变量与叙事阻尼。
+
+`buildSlicedTranscript` 处理三种结算类型：swipe 取目标楼层之前的事件，continue 取到目标楼层为止的事件，普通步骤取整个折叠表面。每个分支都通过 `resolveFoldedFloorMessage` 解析楼层，它优先取投影消息而非原始事件。当结果只含系统消息时，组装会追加一条用户触发消息，使提供方永远不会收到没有消息的请求。
+
+### 后台结算
+
+每次提示词组装前都会 await `waitForSettlement(sessionId, 8000)`，因此下一次请求能看到上一轮的变量。每次后台写入都重新读取日志，并通过 `isFloorTargetStillCurrent` 比对目标楼层与 swipe 下标，因此中途被回滚或切换的楼层永远不会被覆盖。`prescreenWorldInfo` 让后台模型收窄超过十二条已启用非常驻条目的世界书集合，并在四秒超时后降级为全集。
+
+<a id="model-experience"></a>
+## 模型体验
+
+### 动态角色扮演提示词
+
+#### 模型看到什么
+
+每个已启用预设 slot 一条系统消息、角色卡的 `system_prompt`、冻结的玩家档案、按 `before_char`/`after_char`/`before_an`/`after_an`/`at_depth` 分桶的已激活世界书条目、已移除 MVU 协议块的对话历史，以及承载持续指引、人物姿势、剧本梗概、最重要的记忆与演员档案、当前 MVU 变量摘要与叙事阻尼指令的尾部。
+
+##### 尾部增量
+
+```markdown
+[Ongoing Direction]
+Keep the scene in the candlelit cellar.
+
+[Active Cast Profiles]
+- Elena: innkeeper, dry wit (clipped, formal)
+```
+
+#### Token 影响
+
+每个已启用模块都会向请求增加 token。组装后的提示词每一步重新构建且不写入会话日志，因此回放日志能重现持久消息，却无法重现动态块。`promptMode: 'minimal'` 移除世界书、预设、指引、姿势、记忆、演员表与阻尼的贡献；`high-freedom` 只移除 MVU 变量摘要。
+
+#### KV Cache 影响
+
+稳定前缀与历史位于每个按轮次变化的块之前，因此只改动指引、姿势、MVU 变量或阻尼的轮次仍让前缀可缓存。三种机制会在某个轮次打破这一点：激活或失活的 `before_char` 世界书条目会改写前缀，`at_depth` 条目会插入历史中间，`{{random::}}`、`{{pick::}}` 或 `{{time}}` 宏每次调用都会改写历史文本。
+
+### 剧本创作工具
+
+#### 模型看到什么
+
+九个工具——`tavern_read_session_materials`、`tavern_list_assets`、`tavern_upsert_character_card`、`tavern_upsert_worldbook`、`tavern_upsert_regex`、`tavern_import_story_script`、`tavern_publish_scenario`，以及那对回忆工具——附带描述每个资产字段的 JSON Schema，对正则规则还附带 SillyTavern placement 编号。
+
+#### Token 影响
+
+每个工具 schema 在整个创作会话期间都存在；工具结果返回已保存资产的 id、名称与条目摘要，而不是完整存储文本。
+
+#### KV Cache 影响
+
+工具 schema 与创作人设在会话内保持稳定，因此长篇创作对话能让系统前缀保持缓存。
+
+## 已知限制与延期工作
+
+<a id="known-limitations-and-deferred-work"></a>
+
+这些限制描述当前的引擎行为，不是任务积压。
+
+- **动态提示词无法从会话日志重建**——组装在 `agent/assemble-request` 上运行并返回消息而不追加事件，因此回放能重现持久对话，却无法重现实际发送的世界书、预设、指引或 MVU 块。
+- **世界书 sticky 与 cooldown 计时保存在进程内存中**——`timedStates` 是以会话 id 为键的服务级 map，因此重启会重置每个 sticky 与 cooldown 窗口，下一轮激活的条目可能与同一份日志回放的结果不同。
+- **基础系统消息被丢弃**——未提供结算目标时，组装会保留 `baseMessages` 却丢弃其中 `system` 角色的消息，因此其他插件贡献的系统提示词不会出现在角色扮演请求中。
+- **角色卡的 `system_prompt` 在 `promptMode: 'minimal'` 下仍然保留**——四个注入开关与 minimal 模式分支都不覆盖它，因此 minimal 模式仍会发送该块。
+- **后台结算没有取消也没有释放**——`TavernBackgroundRunner` 不暴露 `stop()`，输掉四秒竞速的预筛也不会中止其底层的 `llm.stream`，因此前台已降级后该请求仍在消耗 token。
+- **可调取值固定在源码中**——结算等待、预筛超时与阈值、后台采样以及每个截断长度都是常量；本包不声明 `Config`，因此部署无法在不修改代码的情况下调整它们。
+- **用户提供的正则规则运行时没有复杂度上限**——角色卡或资产库规则的 pattern 会无超时地作用于每条历史消息，因此灾难性回溯的 pattern 会阻塞组装步骤。
+- **角色卡提供的 HTML 只做清理，不做沙箱隔离**——`sanitizeTavernRichContent` 限定 CSS 作用域并剥离活动内容，但渲染出的面板仍与页面共享 DOM。

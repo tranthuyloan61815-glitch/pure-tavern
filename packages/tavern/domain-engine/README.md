@@ -1,0 +1,129 @@
+---
+description: "The Pure Tavern roleplay engine: SillyTavern prompt assembly, recursive World Info, regex scripts, MVU variable state, background settlement, and owner-authenticated asset routes."
+kind: "package-reference"
+---
+
+# @deepseek-ai/dsh-tavern-domain-engine
+
+English | [中文](README.zh.md)
+
+## Summary
+
+Use `dsh-tavern-domain-engine` to turn a bound character card into a model request and to settle the variable state a roleplay reply implies. The plugin provides `ctx.tavern` and hooks four points: it assembles the outbound prompt on `agent/assemble-request`, applies preset sampling parameters on `agent/request`, commits inline `<UpdateVariable>` commands on `agent/turn-stopping`, and binds a scenario's default card when a workspace attaches. It also mounts owner-authenticated `/api/tavern/*` routes and two tool sets. Prompt assembly keeps a stable prefix, the conversation history, and a tail increment so provider KV caches survive across turns.
+
+## Table of Contents
+
+- [Use this package](#use-this-package)
+- [Understand the implementation](#understand-the-implementation)
+- [Model Experience](#model-experience)
+- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+
+-----
+
+<a id="use-this-package"></a>
+## Use this package
+
+Mount `dsh-tavern-domain-engine` after `dsh-tavern-asset-library`; it declares `tavernAssets` in its injections. The shipped base bundle mounts both.
+
+### Injection modes
+
+`promptMode` selects how much of the roleplay stack reaches the model. `full` injects every module the four switches allow; `high-freedom` differs from `full` only by dropping MVU variable injection; `minimal` keeps the card's `system_prompt`, the persona, and the conversation history, and forces off World Info, preset entries, posture, guides, memories, cast, and the narrative damper. The four switches — `injectWorldInfo`, `injectPreset`, `injectPosture`, `injectGuides` — apply in `full` and `high-freedom` and are overridden in `minimal`.
+
+`mvuInjectMode: 'display-only'` keeps MVU settlement running and written to the session log while withholding the variable summary from the prompt, so the state panel still works without the variables steering the prose.
+
+### Settle a turn
+
+After an assistant floor lands, `agent/turn-stopping` parses `<UpdateVariable>` and `<mvu>` blocks, applies them to the current variable tree, and appends `tavern/state-committed` with the new variables, a summary, and a per-path diff. A command it cannot apply — an out-of-range array index, an unwritable path, an unsafe path — is recorded in `rejected` and logged instead of producing a diff entry that never took effect. When `autoCandidates` is on, the same hook starts background candidate generation.
+
+### Read and write session state
+
+The `/api/tavern/*` routes require an owner principal, cap request bodies at 15 MiB, and refuse any `/ai/assist` body carrying `llmConfig`, `baseUrl`, `apiKey`, or `endpoint`, so a browser caller can never redirect a model request. `GET /api/tavern/sessions/:id/export-story` writes Markdown and drops `<system-reminder>` blocks and turn-timing lines.
+
+### Use the tool sets
+
+`creator-tools` exposes nine tools for authoring cards, World Info books, regex rules, story scripts, and published scenarios; `history-recall-tools` exposes two read-only recall tools. Both are separate function plugins mounted by name from a preset.
+
+## Understand the implementation
+
+### Source map
+
+| File | Role |
+|---|---|
+| [`src/index.ts`](src/index.ts) | Plugin entry: `TavernDomainService`, the four lifecycle hooks, and HTTP mounting |
+| [`src/prompt-assembler.ts`](src/prompt-assembler.ts) | Session asset resolution, transcript slicing, prompt assembly, MVU projection |
+| [`src/mvu-engine.ts`](src/mvu-engine.ts) | MVU command parsing, safe path traversal, application, and diffing |
+| [`src/world-info.ts`](src/world-info.ts) | Recursive World Info evaluation with sticky, cooldown, and delay timing |
+| [`src/preset-engine.ts`](src/preset-engine.ts) | Preset slot compilation, sampling overrides, World Info merge, narrative damper |
+| [`src/regex-engine.ts`](src/regex-engine.ts) | SillyTavern regex script execution by placement |
+| [`src/macro-slash.ts`](src/macro-slash.ts) | Macro expansion, the mini-EJS subset, and STscript commands |
+| [`src/sanitizer.ts`](src/sanitizer.ts) | HTML/CSS sanitization and CSS scoping for rich card panels |
+| [`src/background-runner.ts`](src/background-runner.ts) | Candidate generation, MVU/posture settlement, World Info prescreening |
+| [`src/http-routes.ts`](src/http-routes.ts) | Owner-authenticated `/api/tavern/*` routes |
+| [`src/creator-tools.ts`](src/creator-tools.ts) | Scenario-authoring tool set |
+| [`src/history-recall-tools.ts`](src/history-recall-tools.ts) | History recall tool set |
+| [`src/preset-ids.ts`](src/preset-ids.ts) | Shared scenario-creator Agent Preset id |
+
+### Prompt structure
+
+`assembleTavernMessages` builds three regions in order. The stable prefix carries the frozen player profile and `before_char` World Info. The history is the folded surface transcript with MVU protocol blocks stripped from assistant turns and macro and regex rewriting applied. The tail increment carries guides, posture, the scenario block, memories, cast, MVU variables, and the narrative damper.
+
+`buildSlicedTranscript` handles the three settlement kinds: a swipe takes events before the target floor, a continue takes events through it, and an ordinary step takes the whole folded surface. Each branch resolves floors through `resolveFoldedFloorMessage`, which prefers a projected message over the raw event. When the result would contain only system messages, assembly appends a user trigger so the provider never receives a message-less request.
+
+### Background settlement
+
+`waitForSettlement(sessionId, 8000)` is awaited before every prompt assembly, so the next request sees the previous turn's variables. Every background write re-reads the log and compares the target floor and swipe index through `isFloorTargetStillCurrent`, so a floor that was rolled back or switched mid-flight is never overwritten. `prescreenWorldInfo` asks the background model to narrow a World Info set larger than twelve enabled non-constant entries and degrades to the full set on a four-second timeout.
+
+## Model Experience
+
+### Dynamic roleplay prompt
+
+#### What the model sees
+
+A system message per enabled preset slot, the card's `system_prompt`, the frozen player profile, activated World Info entries in their `before_char`/`after_char`/`before_an`/`after_an`/`at_depth` buckets, the conversation history with MVU protocol blocks removed, and a tail carrying ongoing guides, character posture, the scenario synopsis, the top memories and cast profiles, the current MVU variable summary, and the narrative damper instruction.
+
+##### Tail increment
+
+```markdown
+[Ongoing Direction]
+Keep the scene in the candlelit cellar.
+
+[Active Cast Profiles]
+- Elena: innkeeper, dry wit (clipped, formal)
+```
+
+#### Token effect
+
+Every enabled module adds tokens to the request. The assembled prompt is rebuilt each step and is not written to the session log, so replaying the log reproduces the durable messages but not the dynamic blocks. `promptMode: 'minimal'` removes the World Info, preset, guide, posture, memory, cast, and damper contributions; `high-freedom` removes only the MVU variable summary.
+
+#### KV Cache effect
+
+The stable prefix and the history precede every per-turn block, so a turn that changes only guides, posture, MVU variables, or the damper leaves the prefix cacheable. Three mechanisms break that for a given turn: a `before_char` World Info entry that activates or deactivates rewrites the prefix, an `at_depth` entry splices into the middle of the history, and a `{{random::}}`, `{{pick::}}`, or `{{time}}` macro rewrites history text each call.
+
+### Scenario authoring tools
+
+#### What the model sees
+
+Nine tools — `tavern_read_session_materials`, `tavern_list_assets`, `tavern_upsert_character_card`, `tavern_upsert_worldbook`, `tavern_upsert_regex`, `tavern_import_story_script`, `tavern_publish_scenario`, and the recall pair — with JSON schemas describing each asset field and, for regex rules, the SillyTavern placement numbers.
+
+#### Token effect
+
+Each tool schema is present for the whole authoring session; a tool result returns the saved asset's id, name, and entry summary rather than the full stored text.
+
+#### KV Cache effect
+
+The tool schemas and the authoring persona are stable for the session, so a long authoring conversation keeps the system prefix cached.
+
+## Known Limitations and Deferred Work
+
+<a id="known-limitations-and-deferred-work"></a>
+
+These limits describe current engine behavior, not a task backlog.
+
+- **The dynamic prompt is not reconstructable from the session log** — assembly runs on `agent/assemble-request` and returns messages without appending events, so a replay reproduces the durable conversation but not the World Info, preset, guide, or MVU blocks that were actually sent.
+- **World Info sticky and cooldown timing lives in process memory** — `timedStates` is a service-level map keyed by session id, so a restart resets every sticky and cooldown window and the next turn's activated entries can differ from what a replay of the same log would produce.
+- **Base system messages are dropped** — when no settlement target is supplied, assembly keeps `baseMessages` without its `system` role messages, so a system prompt contributed by another plugin is absent from a roleplay request.
+- **A card's `system_prompt` survives `promptMode: 'minimal'`** — the four inject switches and the minimal-mode branches do not cover it, so minimal mode still sends that block.
+- **Background settlement has no cancellation and no disposal** — `TavernBackgroundRunner` exposes no `stop()`, and a prescreen that loses the four-second race does not abort its underlying `llm.stream`, so the request keeps consuming tokens after the foreground has degraded.
+- **Tunable values are fixed in source** — the settlement wait, prescreen timeout and threshold, background sampling, and every truncation length are constants; the package declares no `Config`, so a deployment cannot change them without editing code.
+- **User-supplied regex rules run without a complexity limit** — a card or library rule's pattern executes against every history message with no timeout, so a catastrophically backtracking pattern blocks the assemble step.
+- **Card-provided HTML is sanitized, not sandboxed** — `sanitizeTavernRichContent` scopes CSS and strips active content, but the rendered panel still shares the page's DOM.

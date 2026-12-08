@@ -14,15 +14,13 @@ import type { FileAttachmentRef, ImageAttachmentRef } from '@deepseek-ai/dsh-att
 import type {} from '@deepseek-ai/dsh-attachment'
 import type {} from '@deepseek-ai/dsh-api-workspace-controller'
 import type { Session } from '@deepseek-ai/dsh-session'
+import type { TavernAssetStore } from '@deepseek-ai/dsh-tavern-asset-library'
+import { parseCharacterCardBuffer } from '@deepseek-ai/dsh-tavern-asset-library/src/card-parser.ts'
 import {
-  parseCharacterCardBuffer,
   TAVERN_REGEX_PLACEMENT,
-  type TavernAssetStore,
-} from '@deepseek-ai/dsh-tavern-asset-library'
-import type {
-  TavernWorldInfoEntry,
-  TavernWorldInfoPosition,
-  TavernWorldInfoSelectiveLogic,
+  type TavernWorldInfoEntry,
+  type TavernWorldInfoPosition,
+  type TavernWorldInfoSelectiveLogic,
 } from '@deepseek-ai/dsh-tavern-asset-library/types'
 import { foldSurface, SessionId, tavernMessageProjections } from '@deepseek-ai/dsh-session'
 import { defineTool, type ToolDefinition, type ToolRunContext } from '@deepseek-ai/dsh-tools'
@@ -63,9 +61,11 @@ function collectSessionAttachments(session: Session | undefined): CollectedAttac
   const byId = new Map<string, CollectedAttachment>()
   for (const ev of events) {
     if (ev.type !== 'user/message') continue
-    const msg = (ev.data as { readonly message?: { readonly content?: unknown } }).message
-    if (!Array.isArray(msg?.content)) continue
-    for (const part of msg.content) {
+    // A `user/message` event's data is the message itself; only assistant, system,
+    // developer, and tool events nest theirs under `data.message`.
+    const content = ev.data.content
+    if (!Array.isArray(content)) continue
+    for (const part of content) {
       if (part === null || typeof part !== 'object') continue
       const rec = part as { readonly type?: unknown; readonly attachment?: unknown }
       if (rec.attachment === null || typeof rec.attachment !== 'object') continue

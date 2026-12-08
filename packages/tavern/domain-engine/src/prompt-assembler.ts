@@ -21,15 +21,15 @@ import {
   type SessionSeq,
   type SurfaceFoldResult,
 } from '@deepseek-ai/dsh-session'
+import type { TavernAssetStore } from '@deepseek-ai/dsh-tavern-asset-library'
 import {
   TAVERN_PROMPT_PLACEMENT,
-  TavernAssetStore,
   type TavernCardRecord,
   type TavernPreset,
   type TavernRegexRule,
   type TavernScenarioProfile,
   type TavernWorldInfoEntry,
-} from '@deepseek-ai/dsh-tavern-asset-library'
+} from '@deepseek-ai/dsh-tavern-asset-library/types'
 import type { Workspace } from '@deepseek-ai/dsh-workspace'
 import { expandDynamicMacros } from './macro-slash.ts'
 import {

@@ -20,23 +20,15 @@ import TavernAssetLibrary from '@deepseek-ai/dsh-tavern-asset-library'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
 import { afterEach, describe, expect, it } from 'vitest'
-import TavernDomainEngine, {
-  MAX_TAVERN_BODY_BYTES,
-  TAVERN_REGEX_PLACEMENT,
-  applyMvuCommands,
-  applyTavernRegex,
-  evaluateNarrativeDamper,
-  evaluateWorldInfo,
-  expandDynamicMacros,
-  extractInitVar,
-  extractMvuUpdateRules,
-  mergeWorldInfoEntries,
-  parseInlineMvuCommands,
-  sanitizeTavernCss,
-  sanitizeTavernHtml,
-  sanitizeTavernRichContent,
-} from '../src/index.ts'
-import type { TavernWorldInfoEntry } from '../src/types.ts'
+import TavernDomainEngine from '../src/index.ts'
+import { MAX_TAVERN_BODY_BYTES } from '../src/http-routes.ts'
+import { applyMvuCommands, extractInitVar, extractMvuUpdateRules, parseInlineMvuCommands } from '../src/mvu-engine.ts'
+import { expandDynamicMacros } from '../src/macro-slash.ts'
+import { evaluateNarrativeDamper, mergeWorldInfoEntries } from '../src/preset-engine.ts'
+import { applyTavernRegex } from '../src/regex-engine.ts'
+import { sanitizeTavernCss, sanitizeTavernHtml, sanitizeTavernRichContent } from '../src/sanitizer.ts'
+import { TAVERN_REGEX_PLACEMENT, type TavernWorldInfoEntry } from '../src/types.ts'
+import { evaluateWorldInfo } from '../src/world-info.ts'
 
 class RecordingAdapter extends LlmAdapter {
   readonly requests: GenerateOptions[] = []

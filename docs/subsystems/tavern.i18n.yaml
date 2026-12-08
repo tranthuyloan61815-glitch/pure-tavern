@@ -1,0 +1,25 @@
+# Bilingual-pair consistency record for tavern.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write docs/subsystems/tavern.md
+/pure-tavern:
+  en: a3b1d82bc717a91a
+  zh: c8face53d36e18c9
+/pure-tavern/session-events:
+  en: 74ba5aabc81446f4
+  zh: 2d42927d7a6a5c93
+/pure-tavern/one-turn:
+  en: c2189c7131b450b3
+  zh: c959b797eac5f950
+/pure-tavern/settlement-kinds:
+  en: a4a5e65f40c25cfc
+  zh: dfbee73b6b9bba19
+/pure-tavern/variable-state:
+  en: 37263c2fb70b15e0
+  zh: c890372b1f852169
+/pure-tavern/background-tasks:
+  en: 38af5c477dfd1f67
+  zh: 06448dac38179415
+/pure-tavern/related-documentation:
+  en: 7df580d7194a14d5
+  zh: 85f3584c4e499cca

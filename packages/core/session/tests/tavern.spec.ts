@@ -12,8 +12,13 @@ import SessionStore, {
   Session,
   SessionId,
   SessionLogOffset,
+  SessionSeq,
   foldSurface,
+  tavernMessageEditedProjection,
   tavernMessageProjections,
+  tavernSwipeAddedProjection,
+  tavernSwipeSelectedProjection,
+  type SessionMessageProjectionContext,
 } from '@deepseek-ai/dsh-session'
 import { currentSessionMessageProjections } from '@deepseek-ai/dsh-session-format-catalog/message-projections'
 
@@ -242,5 +247,125 @@ describe('Pure Tavern core session events and projections', () => {
     ])
 
     await ctx.fiber.dispose()
+  })
+
+  it('rejects a swipe or edit whose durable decision does not fit the history', () => {
+    const session = Session.create(SessionId('tavern-rejections'))
+    const userEvent = session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: 'Pour me an ale.' }],
+      source: { kind: 'user' },
+    }), { surfaceOp: 'append' })
+    const assistantEvent = session.append('assistant/message', {
+      turn: 1,
+      step: 1,
+      message: createAssistantMessage({
+        content: [{ type: 'text', text: 'A foaming mug.' }],
+        source: { provider: 'mock', model: 'mock' },
+      }),
+      stream: [],
+    }, { surfaceOp: 'append' })
+
+    const assistant = createAssistantMessage({
+      content: [{ type: 'text', text: 'Another take.' }],
+      source: { provider: 'mock', model: 'mock' },
+    })
+    const user = createUserMessage({
+      content: [{ type: 'text', text: 'Two ales.' }],
+      source: { kind: 'tavern-edit', editor: 'user', baseKind: 'user' },
+    })
+
+    const events = session.snapshotEvents()
+    const context = (nodes: readonly SessionSeq[]): SessionMessageProjectionContext => ({
+      nodes,
+      events,
+      baseSeq: SessionLogOffset(events[0]!.seq),
+      messages: new Map(),
+    })
+
+    // A swipe index must be a non-negative safe integer.
+    expect(() => tavernSwipeAddedProjection.project({
+      seq: SessionSeq(99),
+      type: 'tavern/swipe-added',
+      time: 0,
+      data: {
+        targetSeq: assistantEvent.seq,
+        swipeIndex: -1,
+        turn: 1,
+        step: 1,
+        activate: true,
+        message: assistant,
+      },
+    }, context([userEvent.seq, assistantEvent.seq]))).toThrow(/swipeIndex must be a non-negative integer/)
+
+    // A target that is not on the surface cannot be projected.
+    expect(() => tavernSwipeSelectedProjection.project({
+      seq: SessionSeq(99),
+      type: 'tavern/swipe-selected',
+      time: 0,
+      data: { targetSeq: SessionSeq(4242), swipeIndex: 0, message: assistant },
+    }, context([userEvent.seq, assistantEvent.seq]))).toThrow(/is not active on the session surface/)
+
+    // Only assistant and greeting floors carry swipes.
+    expect(() => tavernSwipeAddedProjection.project({
+      seq: SessionSeq(99),
+      type: 'tavern/swipe-added',
+      time: 0,
+      data: {
+        targetSeq: userEvent.seq,
+        swipeIndex: 1,
+        turn: 1,
+        step: 1,
+        activate: true,
+        message: assistant,
+      },
+    }, context([userEvent.seq, assistantEvent.seq]))).toThrow(/does not support assistant swipes/)
+
+    // An edit cannot change a floor into a different role.
+    expect(() => tavernMessageEditedProjection.project({
+      seq: SessionSeq(99),
+      type: 'tavern/message-edited',
+      time: 0,
+      data: { targetSeq: userEvent.seq, editor: 'user', message: assistant },
+    }, context([userEvent.seq, assistantEvent.seq]))).toThrow(/mismatches target role/)
+
+    // An edit swipe index is validated the same way.
+    expect(() => tavernMessageEditedProjection.project({
+      seq: SessionSeq(99),
+      type: 'tavern/message-edited',
+      time: 0,
+      data: { targetSeq: userEvent.seq, swipeIndex: 1.5, editor: 'user', message: user },
+    }, context([userEvent.seq, assistantEvent.seq]))).toThrow(/swipeIndex must be a non-negative integer/)
+
+    // A projected message needs a non-empty id, a role, a source kind, and array content.
+    for (const broken of [
+      { ...assistant, id: '' },
+      { ...assistant, role: '' },
+      { ...assistant, source: {} },
+      { ...assistant, content: 'not an array' },
+    ]) {
+      expect(() => tavernMessageEditedProjection.project({
+        seq: SessionSeq(99),
+        type: 'tavern/message-edited',
+        time: 0,
+        data: { targetSeq: assistantEvent.seq, editor: 'assistant', message: broken as never },
+      }, context([userEvent.seq, assistantEvent.seq]))).toThrow(/projected message requires/)
+    }
+  })
+
+  it('rejects a tavern/greeting that cites source events', () => {
+    const session = Session.create(SessionId('tavern-greeting-sources'))
+    expect(() => session.append('tavern/greeting', {
+      cardId: 'card-1',
+      cardName: 'Bard',
+      greetingIndex: 0,
+      greetingTotal: 1,
+      message: createTavernGreetingMessage({
+        cardId: 'card-1',
+        cardName: 'Bard',
+        greetingIndex: 0,
+        greetingTotal: 1,
+        content: [{ type: 'text', text: 'Song begins.' }],
+      }),
+    }, { surfaceOp: 'append', sourceEventSeqs: [SessionSeq(0)] } as never)).toThrow(/embeds its content directly/)
   })
 })

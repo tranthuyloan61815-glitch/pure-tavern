@@ -33,7 +33,7 @@ export function CardsTab({
     try {
       const bytes = new Uint8Array(await file.arrayBuffer())
       const card = await tavernApi.importCardBinary(bytes, file.name)
-      onStatus(`${card.name} (${card.greetings.length})`)
+      onStatus(t('studio.cardImported', { name: card.name, count: String(card.greetings.length) }))
       await onReload()
     } catch (error: unknown) {
       onError(error instanceof Error ? error.message : String(error))
@@ -53,14 +53,14 @@ export function CardsTab({
       const text = await file.text()
       const fmt = file.name.toLowerCase().endsWith('.json') ? 'json' : 'jsonl'
       const messages = parseClassicChatClientText(text, fmt)
-      if (messages.length === 0) throw new Error('Empty chat history file')
+      if (messages.length === 0) throw new Error(t('studio.chatEmpty'))
       const res = await api.importClassicChat({
         sessionId,
         format: fmt,
         messages,
       })
       if (!res.ok) throw new Error(res.error.message)
-      onStatus(`${res.value.importedCount} messages imported`)
+      onStatus(t('studio.chatImported', { count: String(res.value.importedCount) }))
     } catch (error: unknown) {
       onError(error instanceof Error ? error.message : String(error))
     } finally {

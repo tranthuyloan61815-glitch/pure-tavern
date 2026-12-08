@@ -4,8 +4,8 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
 import { loadOverlayPatches } from '@deepseek-ai/dsh-app-boot'
-import * as TavernAssets from '@deepseek-ai/dsh-tavern-asset-library'
-import * as TavernDomain from '@deepseek-ai/dsh-tavern-domain-engine'
+import TavernAssets from '@deepseek-ai/dsh-tavern-asset-library'
+import TavernDomain from '@deepseek-ai/dsh-tavern-domain-engine'
 import { afterEach, describe, expect, it } from 'vitest'
 
 const tempDirs: string[] = []

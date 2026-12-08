@@ -1,5 +1,10 @@
 /**
- * Pure Tavern Asset Library Cordis service (`ctx.tavernAssets`) and re-exports.
+ * Pure Tavern Asset Library Cordis service (`ctx.tavernAssets`).
+ *
+ * The entry exports only what the Loader loads plus the `TavernAssetStore` service
+ * definition other packages type against. Card parsing, JSONL, and preview helpers
+ * stay internal: same-package tests import `../src/*.ts` directly, and cross-package
+ * consumers use the `./types` subpath.
  *
  * @module @deepseek-ai/dsh-tavern-asset-library
  */
@@ -10,14 +15,8 @@ import { Context, Service } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { TavernAssetStore } from './library-store.ts'
 
-export * from './types.ts'
-export * from './card-parser.ts'
-export * from './jsonl.ts'
-export {
-  TavernAssetStore,
-  createBuiltinDefaultPreset,
-  createBuiltinDefaultTheme,
-} from './library-store.ts'
+export type { TavernAssetStore } from './library-store.ts'
+export type * from './types.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -35,8 +34,8 @@ export interface Config {
 /** Resolved configuration after schemastery defaults. */
 type ResolvedConfig = Config & { dataDir: string }
 
-/** Service schema exported at plugin top level for Loader config resolution. */
-export const Config: z<Config, ResolvedConfig> = z.object({
+/** Service schema the Loader resolves plugin config through. */
+const ConfigSchema: z<Config, ResolvedConfig> = z.object({
   dataDir: z.string().default(''),
 })
 
@@ -46,7 +45,7 @@ export const Config: z<Config, ResolvedConfig> = z.object({
  * and `userProfile`).
  */
 export class TavernAssetLibraryService extends Service {
-  static Config = Config
+  static Config = ConfigSchema
 
   readonly store: TavernAssetStore
 
@@ -61,18 +60,6 @@ export class TavernAssetLibraryService extends Service {
   async [Service.init](): Promise<void> {
     await this.store.ensureReady()
   }
-}
-
-/** Default plugin entry for Loader mounting `@deepseek-ai/dsh-tavern-asset-library`. */
-export const name = 'tavern-asset-library'
-
-/**
- * Mount the Pure Tavern Asset Library service onto `ctx`.
- * @param ctx - Host Cordis context.
- * @param config - Plugin configuration.
- */
-export function apply(ctx: Context, config: Config = {}): void {
-  ctx.plugin(TavernAssetLibraryService, config)
 }
 
 export default TavernAssetLibraryService

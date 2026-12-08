@@ -1,0 +1,22 @@
+# Bilingual-pair consistency record for README.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write packages/tavern/README.md
+/:
+  en: 34c40f54449a9713
+  zh: 0c32aec0708e87ae
+/tavern-pure-tavern-roleplay:
+  en: 41d15109ae7ec7c5
+  zh: 143aa537a5faf14f
+/tavern-pure-tavern-roleplay/summary:
+  en: 317883101d23468e
+  zh: d30cb1501c5046ac
+/tavern-pure-tavern-roleplay/table-of-contents:
+  en: 20b57e98faba99e4
+  zh: 636e4b5b59c26325
+/tavern-pure-tavern-roleplay/packages:
+  en: d16821b5ce40f673
+  zh: 9472dda220b76c6e
+/tavern-pure-tavern-roleplay/related-documentation:
+  en: f495c5272fd11a43
+  zh: 6bf268862fc3978f

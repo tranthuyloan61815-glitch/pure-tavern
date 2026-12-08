@@ -3,17 +3,15 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { isPngBuffer, parseCharacterCardBuffer } from '../src/card-parser.ts'
+import { exportSillyTavernJsonl, parseSillyTavernChat } from '../src/jsonl.ts'
+import { TavernAssetStore } from '../src/library-store.ts'
 import {
   TAVERN_PROMPT_PLACEMENT,
   TAVERN_REGEX_PLACEMENT,
-  TavernAssetStore,
-  exportSillyTavernJsonl,
-  isPngBuffer,
   isSillyTavernPlacement,
-  parseCharacterCardBuffer,
-  parseSillyTavernChat,
   stripTavernPreviewMarkup,
-} from '../src/index.ts'
+} from '../src/types.ts'
 
 function makePngChunk(type: string, data: Uint8Array): Uint8Array {
   const typeBytes = Buffer.from(type, 'ascii')

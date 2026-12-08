@@ -37,7 +37,7 @@ export function PresetsTab({ presets, t, onReload, onStatus, onError }: PresetsT
         prompts: [
           {
             identifier: 'main',
-            name: 'Main System Prompt',
+            name: t('studio.presetMainPromptName'),
             role: 'system',
             content: mainPrompt,
             enabled: true,
@@ -46,7 +46,7 @@ export function PresetsTab({ presets, t, onReload, onStatus, onError }: PresetsT
       })
       setName('')
       setMainPrompt('')
-      onStatus('Preset saved')
+      onStatus(t('studio.presetSaved'))
       await onReload()
     } catch (error: unknown) {
       onError(error instanceof Error ? error.message : String(error))

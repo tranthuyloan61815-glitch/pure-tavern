@@ -46,26 +46,17 @@ export type { TavernStudioSubTab, TavernStudioInjected } from './TavernStudioPan
 export type { TavernMvuInjected } from './TavernMvuPanel.tsx'
 export type { TavernDockInjected } from './TavernDockControls.tsx'
 export type { TavernScenariosInjected } from './TavernScenariosPage.tsx'
-export { TavernBrandMark } from './TavernBrandMark.tsx'
-export { TavernMvuPanel } from './TavernMvuPanel.tsx'
-export { TavernStudioPanel } from './TavernStudioPanel.tsx'
-export { TavernComposerDock, TavernHeroOptions } from './TavernDockControls.tsx'
-export {
-  TavernScenarioCreateModal,
-  TavernScenarioEditOverlay,
-  TavernScenarioHoverBadge,
-} from './TavernScenarioModal.tsx'
-export { SCENARIOS_PANEL_ID, TavernScenariosNavIcon, TavernScenariosPage } from './TavernScenariosPage.tsx'
-export { applyTavernThemeToDocument, parseClassicChatClientText, tavernApi, tavernCardAvatarUrl } from './api.ts'
+export type { TavernScenarioEditTarget } from './TavernScenarioModal.tsx'
+export type { TavernQuickStartTarget } from './TavernQuickStartModal.tsx'
 
 /** 右侧栏工作室页签 Kind。 */
-export const TAVERN_STUDIO_KIND = 'tavern-studio'
+const TAVERN_STUDIO_KIND = 'tavern-studio'
 /** 右侧栏工作室注册 ID。 */
-export const TAVERN_STUDIO_ID = '@deepseek-ai/dsh-tavern-client-ui/studio'
+const TAVERN_STUDIO_ID = '@deepseek-ai/dsh-tavern-client-ui/studio'
 /** 右侧栏 MVU 面板 Kind。 */
-export const TAVERN_MVU_KIND = 'tavern-mvu'
+const TAVERN_MVU_KIND = 'tavern-mvu'
 /** 右侧栏 MVU 面板注册 ID。 */
-export const TAVERN_MVU_ID = '@deepseek-ai/dsh-tavern-client-ui/mvu'
+const TAVERN_MVU_ID = '@deepseek-ai/dsh-tavern-client-ui/mvu'
 
 declare module '@deepseek-ai/dsh-client-ui-sidebar-right/client' {
   interface SidebarRightTabParamsMap {
@@ -93,6 +84,7 @@ export const inject = [
   'sessions',
   'workspaces',
   'contextMenus',
+  'conversation',
   'uiConversation',
   'uiWorkspace',
   'uiSession',
@@ -345,14 +337,9 @@ export function apply(ctx: ClientContext): void {
   }, TavernHeroOptions)), 'tavern-client-ui: hero options')
 
   const fillDraft = (sessionId: SessionId, text: string): void => {
-    const conv = (ctx as unknown as { get(name: string): unknown }).get('conversation') as {
-      readonly input?: {
-        requestDraftInitialization?: (binding: unknown, opts: { prompt: string; whenDraftExists: 'append' }) => unknown
-      }
-    } | undefined
     const binding = ctx.sessions.binding(sessionId)
-    if (binding !== undefined && conv?.input?.requestDraftInitialization !== undefined) {
-      conv.input.requestDraftInitialization(binding, { prompt: text, whenDraftExists: 'append' })
+    if (binding !== undefined) {
+      ctx.conversation.input.requestDraftInitialization(binding, { prompt: text, whenDraftExists: 'append' })
     }
   }
 
