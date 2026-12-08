@@ -27,7 +27,7 @@ Mount `dsh-tavern-domain-engine` after `dsh-tavern-asset-library`; it declares `
 
 ### Injection modes
 
-`promptMode` selects how much of the roleplay stack reaches the model. `full` injects every module the four switches allow; `high-freedom` differs from `full` only by dropping MVU variable injection; `minimal` keeps the card's `system_prompt`, the persona, and the conversation history, and forces off World Info, preset entries, posture, guides, memories, cast, and the narrative damper. The four switches — `injectWorldInfo`, `injectPreset`, `injectPosture`, `injectGuides` — apply in `full` and `high-freedom` and are overridden in `minimal`.
+`promptMode` selects how much of the roleplay stack reaches the model. `full` injects every module the four switches allow; `high-freedom` differs from `full` only by dropping MVU variable injection; `minimal` keeps the persona and the conversation history — including system messages another plugin committed to the log — and forces off World Info, preset entries, posture, guides, memories, cast, and the narrative damper. The four switches — `injectWorldInfo`, `injectPreset`, `injectPosture`, `injectGuides` — apply in `full` and `high-freedom` and are overridden in `minimal`.
 
 `mvuInjectMode: 'display-only'` keeps MVU settlement running and written to the session log while withholding the variable summary from the prompt, so the state panel still works without the variables steering the prose.
 
@@ -79,7 +79,7 @@ The `/api/tavern/*` routes require an owner principal, cap request bodies at 15 
 
 #### What the model sees
 
-A system message per enabled preset slot, the card's `system_prompt`, the frozen player profile, activated World Info entries in their `before_char`/`after_char`/`before_an`/`after_an`/`at_depth` buckets, the conversation history with MVU protocol blocks removed, and a tail carrying ongoing guides, character posture, the scenario synopsis, the top memories and cast profiles, the current MVU variable summary, and the narrative damper instruction.
+A system message per enabled preset slot, the frozen player profile, activated World Info entries in their `before_char`/`after_char`/`before_an`/`after_an`/`at_depth` buckets, the conversation history with MVU protocol blocks removed, and a tail carrying ongoing guides, character posture, the scenario synopsis, the top memories and cast profiles, the current MVU variable summary, and the narrative damper instruction. In `full` and `high-freedom` it also carries the card's `system_prompt`, and it always carries the system and developer messages other plugins committed to the log.
 
 ##### Tail increment
 
@@ -93,7 +93,7 @@ Keep the scene in the candlelit cellar.
 
 #### Token effect
 
-Every enabled module adds tokens to the request. The assembled prompt is rebuilt each step and is not written to the session log, so replaying the log reproduces the durable messages but not the dynamic blocks. `promptMode: 'minimal'` removes the World Info, preset, guide, posture, memory, cast, and damper contributions; `high-freedom` removes only the MVU variable summary.
+Every enabled module adds tokens to the request. The assembled prompt is rebuilt each step and is not written to the session log, so replaying the log reproduces the durable messages but not the dynamic blocks. `promptMode: 'minimal'` removes the World Info, preset, guide, posture, memory, cast, damper, and card `system_prompt` contributions; `high-freedom` removes only the MVU variable summary.
 
 #### KV Cache effect
 
@@ -121,8 +121,7 @@ These limits describe current engine behavior, not a task backlog.
 
 - **The dynamic prompt is not reconstructable from the session log** — assembly runs on `agent/assemble-request` and returns messages without appending events, so a replay reproduces the durable conversation but not the World Info, preset, guide, or MVU blocks that were actually sent.
 - **World Info sticky and cooldown timing lives in process memory** — `timedStates` is a service-level map keyed by session id, so a restart resets every sticky and cooldown window and the next turn's activated entries can differ from what a replay of the same log would produce.
-- **Base system messages are dropped** — when no settlement target is supplied, assembly keeps `baseMessages` without its `system` role messages, so a system prompt contributed by another plugin is absent from a roleplay request.
-- **A card's `system_prompt` survives `promptMode: 'minimal'`** — the four inject switches and the minimal-mode branches do not cover it, so minimal mode still sends that block.
+- **An inherited system message is re-sent on every step** — a system or developer message another plugin committed to the log is carried into each roleplay request as standing context, so a long conversation pays for it repeatedly.
 - **Background settlement has no cancellation and no disposal** — `TavernBackgroundRunner` exposes no `stop()`, and a prescreen that loses the four-second race does not abort its underlying `llm.stream`, so the request keeps consuming tokens after the foreground has degraded.
 - **Tunable values are fixed in source** — the settlement wait, prescreen timeout and threshold, background sampling, and every truncation length are constants; the package declares no `Config`, so a deployment cannot change them without editing code.
 - **User-supplied regex rules run without a complexity limit** — a card or library rule's pattern executes against every history message with no timeout, so a catastrophically backtracking pattern blocks the assemble step.

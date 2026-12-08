@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import { createAssistantMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
+import { createAssistantMessage, createSystemMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import SessionStore, { SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
 import { TavernAssetStore } from '@deepseek-ai/dsh-tavern-asset-library/src/library-store.ts'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -207,6 +207,93 @@ describe('Phase 1 Tavern UX helpers', () => {
       })
       const joined2 = msg2.map(m => m.content.map(c => c.type === 'text' ? c.text : '').join('')).join('\n')
       expect(joined2).not.toContain('Alice 靠在窗边')
+    } finally {
+      await ctx.fiber.dispose()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('keeps committed system messages from the base request in a roleplay assembly', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'tavern-p1-system-'))
+    const { ctx, session } = await createTestSession('s-inherited-system')
+    try {
+      const store = new TavernAssetStore(dir)
+      await store.ensureReady()
+      session.append('tavern/card-bound', {
+        cardId: 'missing-card',
+        cardName: 'Alice',
+        greetings: ['Welcome'],
+        initialGreetingIndex: 0,
+      })
+
+      const msgs = await assembleTavernMessages({
+        session,
+        baseMessages: [
+          createSystemMessage('Another plugin requires terse answers.'),
+          createUserMessage({ content: [{ type: 'text', text: 'Hi' }], source: { kind: 'user' } }),
+        ],
+        assetStore: store,
+        config: DEFAULT_TAVERN_CONFIG,
+        scenario: null,
+      })
+      const joined = msgs.map(m => m.content.map(c => c.type === 'text' ? c.text : '').join('')).join('\n')
+      expect(joined).toContain('Another plugin requires terse answers.')
+      // The inherited context precedes the roleplay prompt.
+      expect(msgs[0]?.role).toBe('system')
+      expect(msgs.some(m => m.role === 'user')).toBe(true)
+    } finally {
+      await ctx.fiber.dispose()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('omits the card system_prompt in minimal mode while keeping inherited log context', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'tavern-p1-minimal-sp-'))
+    const { ctx, session } = await createTestSession('s-minimal-system-prompt')
+    try {
+      const store = new TavernAssetStore(dir)
+      await store.ensureReady()
+      const card = await store.importCardBuffer(Buffer.from(JSON.stringify({
+        spec: 'chara_card_v2',
+        spec_version: '2.0',
+        data: {
+          name: 'Alice',
+          first_mes: 'Welcome',
+          system_prompt: 'CARD_SYSTEM_PROMPT_MARKER',
+        },
+      })), 'alice.json')
+      session.append('tavern/card-bound', {
+        cardId: card.cardId,
+        cardName: 'Alice',
+        greetings: ['Welcome'],
+        initialGreetingIndex: 0,
+      })
+
+      const full = await assembleTavernMessages({
+        session,
+        baseMessages: [createUserMessage({ content: [{ type: 'text', text: 'Hi' }], source: { kind: 'user' } })],
+        assetStore: store,
+        config: DEFAULT_TAVERN_CONFIG,
+        scenario: null,
+      })
+      expect(full.map(m => m.content.map(c => c.type === 'text' ? c.text : '').join('')).join('\n'))
+        .toContain('CARD_SYSTEM_PROMPT_MARKER')
+
+      session.append('tavern/settings-updated', { promptMode: 'minimal', updatedAt: 9 })
+      const minimal = await assembleTavernMessages({
+        session,
+        baseMessages: [
+          createSystemMessage('Inherited standing context.'),
+          createUserMessage({ content: [{ type: 'text', text: 'Hi' }], source: { kind: 'user' } }),
+        ],
+        assetStore: store,
+        config: DEFAULT_TAVERN_CONFIG,
+        scenario: null,
+      })
+      const joined = minimal.map(m => m.content.map(c => c.type === 'text' ? c.text : '').join('')).join('\n')
+      expect(joined).not.toContain('CARD_SYSTEM_PROMPT_MARKER')
+      // Minimal mode still carries committed conversation context.
+      expect(joined).toContain('Inherited standing context.')
     } finally {
       await ctx.fiber.dispose()
       rmSync(dir, { recursive: true, force: true })

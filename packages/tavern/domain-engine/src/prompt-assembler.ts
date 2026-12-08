@@ -463,11 +463,18 @@ export async function assembleTavernMessages(opts: {
     return opts.baseMessages
   }
 
+  // A settlement target slices the log by the events that precede it; otherwise the
+  // base messages are the whole derived surface. System messages stay: they are
+  // committed conversation history, and another plugin's system contribution must
+  // not disappear from a roleplay request.
   const sliced = opts.settlement !== undefined
     ? buildSlicedTranscript(events, opts.settlement)
-    : { messages: opts.baseMessages.filter(m => m.role !== 'system') }
+    : { messages: opts.baseMessages }
 
   const rawTranscript = sliced.messages.filter(m => m.role === 'user' || m.role === 'assistant')
+  // Committed system and developer messages another plugin contributed to the log.
+  // They precede the roleplay prompt, so the model reads them as standing context.
+  const inheritedSystemMessages = sliced.messages.filter(m => m.role === 'system' || m.role === 'developer')
   const sessionSettings = resolveSessionSettings(events)
   const isMinimal = sessionSettings.promptMode === 'minimal'
   const effectiveWorldInfo = !isMinimal && sessionSettings.injectWorldInfo
@@ -639,7 +646,10 @@ export async function assembleTavernMessages(opts: {
   }
 
   const out: Message[] = []
-  if (card?.data.system_prompt) {
+  // Inherited log context comes first so the roleplay prompt reads as the more
+  // specific instruction on top of it.
+  out.push(...inheritedSystemMessages)
+  if (!isMinimal && card?.data.system_prompt) {
     out.push(createSystemMessage(expandDynamicMacros(card.data.system_prompt, { charName, userName, vars: mvuProj.variables })))
   }
   for (const pre of compiled.preHistory) {

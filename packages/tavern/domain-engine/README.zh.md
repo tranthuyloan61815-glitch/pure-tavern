@@ -27,7 +27,7 @@ kind: "package-reference"
 
 ### 注入模式
 
-`promptMode` 决定角色扮演栈中有多少内容到达模型。`full` 注入四个开关允许的每个模块；`high-freedom` 与 `full` 的差别仅在于去掉 MVU 变量注入；`minimal` 保留角色卡的 `system_prompt`、人设与对话历史，并强制关闭世界书、预设条目、姿势、指引、记忆、演员表与叙事阻尼。四个开关——`injectWorldInfo`、`injectPreset`、`injectPosture`、`injectGuides`——在 `full` 与 `high-freedom` 中生效，在 `minimal` 中被覆盖。
+`promptMode` 决定角色扮演栈中有多少内容到达模型。`full` 注入四个开关允许的每个模块；`high-freedom` 与 `full` 的差别仅在于去掉 MVU 变量注入；`minimal` 只保留人设与对话历史（含其他插件提交进日志的系统消息），并强制关闭世界书、预设条目、姿势、指引、记忆、演员表与叙事阻尼。四个开关——`injectWorldInfo`、`injectPreset`、`injectPosture`、`injectGuides`——在 `full` 与 `high-freedom` 中生效，在 `minimal` 中被覆盖。
 
 `mvuInjectMode: 'display-only'` 让 MVU 结算继续运行并写入会话日志，同时不把变量摘要放进提示词，因此状态面板仍可工作，而变量不会引导正文。
 
@@ -81,7 +81,7 @@ kind: "package-reference"
 
 #### 模型看到什么
 
-每个已启用预设 slot 一条系统消息、角色卡的 `system_prompt`、冻结的玩家档案、按 `before_char`/`after_char`/`before_an`/`after_an`/`at_depth` 分桶的已激活世界书条目、已移除 MVU 协议块的对话历史，以及承载持续指引、人物姿势、剧本梗概、最重要的记忆与演员档案、当前 MVU 变量摘要与叙事阻尼指令的尾部。
+每个已启用预设 slot 一条系统消息、冻结的玩家档案、按 `before_char`/`after_char`/`before_an`/`after_an`/`at_depth` 分桶的已激活世界书条目、已移除 MVU 协议块的对话历史，以及承载持续指引、人物姿势、剧本梗概、最重要的记忆与演员档案、当前 MVU 变量摘要与叙事阻尼指令的尾部。在 `full` 与 `high-freedom` 下还包含角色卡的 `system_prompt`，并始终包含其他插件提交进日志的系统与 developer 消息。
 
 ##### 尾部增量
 
@@ -95,7 +95,7 @@ Keep the scene in the candlelit cellar.
 
 #### Token 影响
 
-每个已启用模块都会向请求增加 token。组装后的提示词每一步重新构建且不写入会话日志，因此回放日志能重现持久消息，却无法重现动态块。`promptMode: 'minimal'` 移除世界书、预设、指引、姿势、记忆、演员表与阻尼的贡献；`high-freedom` 只移除 MVU 变量摘要。
+每个已启用模块都会向请求增加 token。组装后的提示词每一步重新构建且不写入会话日志，因此回放日志能重现持久消息，却无法重现动态块。`promptMode: 'minimal'` 移除世界书、预设、指引、姿势、记忆、演员表、阻尼与角色卡 `system_prompt` 的贡献；`high-freedom` 只移除 MVU 变量摘要。
 
 #### KV Cache 影响
 
@@ -123,8 +123,7 @@ Keep the scene in the candlelit cellar.
 
 - **动态提示词无法从会话日志重建**——组装在 `agent/assemble-request` 上运行并返回消息而不追加事件，因此回放能重现持久对话，却无法重现实际发送的世界书、预设、指引或 MVU 块。
 - **世界书 sticky 与 cooldown 计时保存在进程内存中**——`timedStates` 是以会话 id 为键的服务级 map，因此重启会重置每个 sticky 与 cooldown 窗口，下一轮激活的条目可能与同一份日志回放的结果不同。
-- **基础系统消息被丢弃**——未提供结算目标时，组装会保留 `baseMessages` 却丢弃其中 `system` 角色的消息，因此其他插件贡献的系统提示词不会出现在角色扮演请求中。
-- **角色卡的 `system_prompt` 在 `promptMode: 'minimal'` 下仍然保留**——四个注入开关与 minimal 模式分支都不覆盖它，因此 minimal 模式仍会发送该块。
+- **继承的系统消息每一步都会重发**——其他插件提交进日志的 system 或 developer 消息会作为常驻上下文带入每次角色扮演请求，因此长对话会反复为它付出 token。
 - **后台结算没有取消也没有释放**——`TavernBackgroundRunner` 不暴露 `stop()`，输掉四秒竞速的预筛也不会中止其底层的 `llm.stream`，因此前台已降级后该请求仍在消耗 token。
 - **可调取值固定在源码中**——结算等待、预筛超时与阈值、后台采样以及每个截断长度都是常量；本包不声明 `Config`，因此部署无法在不修改代码的情况下调整它们。
 - **用户提供的正则规则运行时没有复杂度上限**——角色卡或资产库规则的 pattern 会无超时地作用于每条历史消息，因此灾难性回溯的 pattern 会阻塞组装步骤。

@@ -18,8 +18,8 @@
   en: cbcbb8d4f7a18f67
   zh: a42020f9d224fbb4
 /deepseek-ai-dsh-tavern-domain-engine/use-this-package/injection-modes:
-  en: 2db86817708a24c6
-  zh: 9730127da402090b
+  en: ce39e439f733e3e8
+  zh: 1647b47d12d141ea
 /deepseek-ai-dsh-tavern-domain-engine/use-this-package/settle-a-turn:
   en: 6cb260aeec6e0c46
   zh: 734f80edc73d344e
@@ -48,14 +48,14 @@
   en: cab213a10823c941
   zh: 113540f6e63ecded
 /deepseek-ai-dsh-tavern-domain-engine/model-experience/dynamic-roleplay-prompt/what-the-model-sees:
-  en: 08a71b716f069627
-  zh: f136ec81798620f1
+  en: fa7cd5a78fa57554
+  zh: 960d302fa63ab696
 /deepseek-ai-dsh-tavern-domain-engine/model-experience/dynamic-roleplay-prompt/what-the-model-sees/tail-increment:
   en: b75cc9b1fb884395
   zh: 6995899f4a1974c2
 /deepseek-ai-dsh-tavern-domain-engine/model-experience/dynamic-roleplay-prompt/token-effect:
-  en: c25de4686c63ef28
-  zh: 5d3f64c518460fbf
+  en: eb769c0352796cd5
+  zh: 5bcc73d1df1e2bb8
 /deepseek-ai-dsh-tavern-domain-engine/model-experience/dynamic-roleplay-prompt/kv-cache-effect:
   en: 0b7a2d4808e6f110
   zh: 55bb4a18dd558b09
@@ -72,5 +72,5 @@
   en: d28a13a9b2c9f173
   zh: de864370a5ba6163
 /deepseek-ai-dsh-tavern-domain-engine/known-limitations-and-deferred-work:
-  en: a63316b47d92a3ae
-  zh: 35069ea1ac94cf3a
+  en: c722b2f48da623e6
+  zh: 94b04c93d7c01256
