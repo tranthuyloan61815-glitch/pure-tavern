@@ -158,6 +158,18 @@ export interface TavernParsedCard {
   readonly hasAvatar: boolean
 }
 
+/**
+ * How a card's `cards-original` baseline was produced.
+ *
+ * - `'imported'`: written from the bytes that first created the card, so
+ *   restoring returns the card exactly as imported.
+ * - `'backfilled'`: written from the card's working copy when no import-time
+ *   baseline existed, so restoring returns the state the card had when the
+ *   backup was first taken — not its original import. Any edits made before
+ *   that point are already in the baseline and cannot be undone.
+ */
+export type TavernCardBaselineKind = 'imported' | 'backfilled'
+
 /** Stored library character card record with metadata and optional avatar path. */
 export interface TavernCardRecord {
   readonly cardId: string
@@ -172,6 +184,8 @@ export interface TavernCardRecord {
   readonly hasAvatar: boolean
   readonly createdAt: number
   readonly updatedAt: number
+  /** Provenance of the `cards-original` baseline; absent when no baseline exists. */
+  readonly baselineKind?: TavernCardBaselineKind | undefined
 }
 
 /** Summary view returned in card gallery listings without heavy text blobs. */
@@ -188,6 +202,8 @@ export interface TavernCardSummary {
   readonly regexCount: number
   readonly createdAt: number
   readonly updatedAt: number
+  /** Provenance of this card's `cards-original` baseline; absent when none exists. */
+  readonly baselineKind?: TavernCardBaselineKind | undefined
 }
 
 /** One ordered prompt entry inside a SillyTavern OpenAI/Chat Completion Preset. */

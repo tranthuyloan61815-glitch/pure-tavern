@@ -15,6 +15,7 @@ import { join, resolve } from 'node:path'
 import { parseCharacterCardBuffer } from './card-parser.ts'
 import {
   stripTavernPreviewMarkup,
+  type TavernCardBaselineKind,
   type TavernCardRecord,
   type TavernCardSummary,
   type TavernCastMember,
@@ -330,6 +331,21 @@ export class TavernAssetStore {
         const theme = createBuiltinDefaultTheme()
         await atomicWriteFile(join(this.dirs.themes, `${theme.id}.json`), JSON.stringify(theme, null, 2))
       }
+      // Seed a baseline for cards imported before backups existed, so `restoreCardOriginal`
+      // has something to restore. The seed is the card's current working copy, not its
+      // import-time bytes, so it records `backfilled`: any edits made before this ran are
+      // already inside it and restoring will not undo them.
+      const origDir = join(this.rootDir, 'cards-original')
+      await mkdir(origDir, { recursive: true })
+      const cardFiles = await readdir(this.dirs.cards).catch(() => [] as string[])
+      for (const file of cardFiles) {
+        if (!file.endsWith('.json')) continue
+        const origPath = join(origDir, file)
+        if ((await readJsonSafe<TavernCardRecord>(origPath)) !== null) continue
+        const card = await readJsonSafe<TavernCardRecord>(join(this.dirs.cards, file))
+        if (card === null) continue
+        await atomicWriteFile(origPath, JSON.stringify({ ...card, baselineKind: 'backfilled' }, null, 2))
+      }
       this.initialized = true
     })()
     try {
@@ -395,11 +411,14 @@ export class TavernAssetStore {
     }
     // Keep one immutable backup per card id, whatever import path supplied it: the
     // explicit-cardId route used to skip this entirely, so `restoreCardOriginal`
-    // answered 404 for every card re-imported over a chosen id.
+    // answered 404 for every card re-imported over a chosen id. Only a first import
+    // produces a true original — re-importing over an existing card writes a second
+    // working version, so a baseline seeded from it records `backfilled`.
     const origPath = join(this.rootDir, 'cards-original', `${cardId}.json`)
     if ((await readJsonSafe<TavernCardRecord>(origPath)) === null) {
       await mkdir(join(this.rootDir, 'cards-original'), { recursive: true })
-      await atomicWriteFile(origPath, JSON.stringify(record, null, 2))
+      const baselineKind: TavernCardBaselineKind = existing === null ? 'imported' : 'backfilled'
+      await atomicWriteFile(origPath, JSON.stringify({ ...record, baselineKind }, null, 2))
     }
     await atomicWriteFile(join(this.dirs.cards, `${cardId}.json`), JSON.stringify(record, null, 2))
     return record
@@ -419,22 +438,28 @@ export class TavernAssetStore {
   /** List all saved character card summaries sorted by most recently updated. */
   async listCards(): Promise<TavernCardSummary[]> {
     const cards = await this.listJsonDir<TavernCardRecord>(this.dirs.cards)
+    const baselines = await this.listJsonDirRaw<TavernCardRecord>(join(this.rootDir, 'cards-original'))
+    const baselineKinds = new Map(baselines.map(b => [b.cardId, b.baselineKind]))
     return cards
       .sort((a, b) => b.updatedAt - a.updatedAt)
-      .map((card): TavernCardSummary => ({
-        cardId: card.cardId,
-        cardRevisionId: card.cardRevisionId,
-        name: card.name,
-        creator: card.creator,
-        tags: card.tags,
-        greetingCount: card.greetings.length,
-        firstGreetingPreview: stripTavernPreviewMarkup(card.greetings[0] ?? '').slice(0, 140),
-        hasAvatar: card.hasAvatar,
-        worldInfoCount: card.worldInfoEntries.length,
-        regexCount: card.embeddedRegex.length,
-        createdAt: card.createdAt,
-        updatedAt: card.updatedAt,
-      }))
+      .map((card): TavernCardSummary => {
+        const baselineKind = baselineKinds.get(card.cardId)
+        return {
+          cardId: card.cardId,
+          cardRevisionId: card.cardRevisionId,
+          name: card.name,
+          creator: card.creator,
+          tags: card.tags,
+          greetingCount: card.greetings.length,
+          firstGreetingPreview: stripTavernPreviewMarkup(card.greetings[0] ?? '').slice(0, 140),
+          hasAvatar: card.hasAvatar,
+          worldInfoCount: card.worldInfoEntries.length,
+          regexCount: card.embeddedRegex.length,
+          createdAt: card.createdAt,
+          updatedAt: card.updatedAt,
+          ...(baselineKind !== undefined ? { baselineKind } : {}),
+        }
+      })
   }
 
   /** Retrieve one full card record by id. */

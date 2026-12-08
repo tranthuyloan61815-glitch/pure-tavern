@@ -168,6 +168,7 @@ export function CardsTab({
                 type="button"
                 className={css.btn}
                 disabled={busy}
+                title={card.baselineKind === 'backfilled' ? t('cards.restoreBackfilledHint') : undefined}
                 onClick={() => {
                   setBusy(true)
                   void tavernApi.restoreCard(card.cardId)
@@ -176,7 +177,9 @@ export function CardsTab({
                     .finally(() => { setBusy(false) })
                 }}
               >
-                {t('cards.restoreOriginal')}
+                {card.baselineKind === 'backfilled'
+                  ? t('cards.restoreBackfilled')
+                  : t('cards.restoreOriginal')}
               </button>
               <button
                 type="button"

@@ -327,4 +327,46 @@ describe('@deepseek-ai/dsh-tavern-asset-library', () => {
     ].join('\n')
     expect(stripTavernPreviewMarkup(raw)).toBe('推开木门，风铃轻响。')
   })
+
+  it('backfills missing cards-original baseline backups on ensureReady for legacy cards', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'tavern-backfill-'))
+    try {
+      const store1 = new TavernAssetStore(dir)
+      const saved = await store1.importCardBuffer(
+        Buffer.from(JSON.stringify({
+          spec: 'chara_card_v2',
+          spec_version: '2.0',
+          data: { name: 'LegacyCard', first_mes: 'Hello legacy' },
+        })),
+        'legacy.json',
+      )
+      // An import-time baseline records that it came from the import bytes.
+      expect((await store1.listCards()).find(c => c.cardId === saved.cardId)?.baselineKind).toBe('imported')
+
+      // Drop the baseline and edit the working copy, standing in for a card imported
+      // before backups existed and then modified.
+      await rm(join(dir, 'cards-original'), { recursive: true, force: true })
+      const edited = { ...saved, first_mes: 'Edited after import' }
+      await store1.importCardBuffer(
+        Buffer.from(JSON.stringify({
+          spec: 'chara_card_v2',
+          spec_version: '2.0',
+          data: { name: 'LegacyCard', first_mes: 'Edited after import' },
+        })),
+        'legacy.json',
+        saved.cardId,
+      )
+      expect(edited.name).toBe('LegacyCard')
+
+      const store2 = new TavernAssetStore(dir)
+      const restored = await store2.restoreCardOriginal(saved.cardId)
+      expect(restored?.name).toBe('LegacyCard')
+      // The seed is the working copy, not the import bytes, and says so.
+      expect(restored?.baselineKind).toBe('backfilled')
+      expect(restored?.greetings).toEqual(['Edited after import'])
+      expect((await store2.listCards()).find(c => c.cardId === saved.cardId)?.baselineKind).toBe('backfilled')
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
 })
