@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ChangeEvent, type FormEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from 'react'
 import { Button, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { HostObservable, InjectFace, PropsHooks, PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import type { DirectoryFlowOwnerProps } from '@deepseek-ai/dsh-client-ui-workspace/client'
@@ -323,6 +323,7 @@ function TavernScenarioFormModal({
                     type="button"
                     className={css.pillBtn}
                     data-selected={selected}
+                    aria-pressed={selected}
                     disabled={submitting || busy}
                     onClick={() => { setWorldInfoIds(prev => toggleSelection(prev, book.id)) }}
                   >
@@ -346,6 +347,7 @@ function TavernScenarioFormModal({
                     type="button"
                     className={css.pillBtn}
                     data-selected={selected}
+                    aria-pressed={selected}
                     disabled={submitting || busy}
                     onClick={() => { setRegexIds(prev => toggleSelection(prev, rule.id)) }}
                   >
@@ -399,11 +401,22 @@ export function TavernScenarioCreateModal({
 }: DirectoryFlowOwnerProps
   & InjectFace<TavernScenarioFlowInjected>
   & PropsLocale<typeof TAVERN_UI_NS>): ReactNode {
+  // The host passes fresh `onCancel`/`onStartCreateSession` closures on every
+  // render, so depending on them would start a creator session again for each
+  // unrelated re-render. Track the open transition instead, and read the current
+  // callbacks through refs at the moment it flips.
+  const callbacks = useRef({ onCancel, onStartCreateSession })
+  callbacks.current = { onCancel, onStartCreateSession }
+  const wasOpen = useRef(false)
   useEffect(() => {
-    if (!open) return
-    onCancel()
-    onStartCreateSession?.()
-  }, [open, onCancel, onStartCreateSession])
+    if (!open || wasOpen.current) return
+    wasOpen.current = true
+    callbacks.current.onCancel()
+    callbacks.current.onStartCreateSession?.()
+  }, [open])
+  useEffect(() => {
+    if (!open) wasOpen.current = false
+  }, [open])
   return null
 }
 

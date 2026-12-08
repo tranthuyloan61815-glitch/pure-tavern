@@ -9,6 +9,7 @@
  * @module @deepseek-ai/dsh-tavern-domain-engine/world-info
  */
 
+import { DEFAULT_TAVERN_CONFIG, type ResolvedConfig } from './config.ts'
 import { escapeRegExpLiteral } from './regex-engine.ts'
 import type {
   TavernWorldInfoEntry,
@@ -28,6 +29,7 @@ export interface EvaluateWorldInfoOptions {
   readonly userName?: string | undefined
   readonly timedState?: TavernWorldTimedState | undefined
   readonly randomFn?: (() => number) | undefined
+  readonly config?: ResolvedConfig | undefined
 }
 
 function matchesKeyword(haystack: string, rawKey: string, entry: TavernWorldInfoEntry): boolean {
@@ -77,10 +79,13 @@ function entryMatchesCorpus(entry: TavernWorldInfoEntry, corpus: string): boolea
  *   flattened `combinedText`, and updated `nextTimedState`.
  */
 export function evaluateWorldInfo(opts: EvaluateWorldInfoOptions): WorldInfoEvaluationResult {
+  const config = opts.config ?? DEFAULT_TAVERN_CONFIG
   const charName = opts.charName ?? 'Character'
   const userName = opts.userName ?? 'User'
-  const globalScanDepth = opts.scanDepth ?? 6
-  const maxRecursion = opts.recursive === false ? 0 : Math.min(5, Math.max(0, opts.maxRecursionSteps ?? 3))
+  const globalScanDepth = opts.scanDepth ?? config.defaultScanDepth
+  const maxRecursion = opts.recursive === false
+    ? 0
+    : Math.min(config.maxRecursionSteps, Math.max(0, opts.maxRecursionSteps ?? config.defaultRecursionSteps))
   const turn = (opts.timedState?.turn ?? 0) + 1
   const prevTimed = opts.timedState?.entries ?? {}
   const randomFn = opts.randomFn ?? Math.random

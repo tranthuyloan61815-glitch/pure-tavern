@@ -1,0 +1,28 @@
+# Bilingual-pair consistency record for 2026-12-08-pure-tavern-upstream-invasion-inventory.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write .agents/notes/implemented/architecture/2026-12-08-pure-tavern-upstream-invasion-inventory.md
+/agent-note-pure-tavern-upstream-invasion-inventory:
+  en: c18f48e6e8b03c40
+  zh: fd19bf0d3827ad91
+/agent-note-pure-tavern-upstream-invasion-inventory/problem:
+  en: 2334975ec00250a7
+  zh: 25fa410a52027005
+/agent-note-pure-tavern-upstream-invasion-inventory/decision:
+  en: 3ec8e63f48d79471
+  zh: 92ee735802d98a18
+/agent-note-pure-tavern-upstream-invasion-inventory/decision/cannot-be-externalized:
+  en: 7d24ce4ae5d0cdde
+  zh: ff71494f920fa905
+/agent-note-pure-tavern-upstream-invasion-inventory/decision/could-be-plugins-but-currently-live-upstream:
+  en: 4539d9191af09bb1
+  zh: 0e3fc895ef8369c6
+/agent-note-pure-tavern-upstream-invasion-inventory/decision/gate-and-script-edits:
+  en: 6afdabdf1e926d9d
+  zh: a9af333b96ed57e2
+/agent-note-pure-tavern-upstream-invasion-inventory/alternatives-considered:
+  en: 9919dbacc8ae99be
+  zh: 911d2afb998d1b6f
+/agent-note-pure-tavern-upstream-invasion-inventory/consequences:
+  en: 9a4fbb704823013a
+  zh: 55b5990cd7fd2032

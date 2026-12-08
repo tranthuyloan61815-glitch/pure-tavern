@@ -181,6 +181,7 @@ export function TavernQuickStartModal({
                     type="button"
                     className={css.quickStartCardItem}
                     data-active={selectedCardId === card.cardId}
+                    aria-pressed={selectedCardId === card.cardId}
                     onClick={() => { setSelectedCardId(card.cardId) }}
                   >
                     {card.hasAvatar && (
@@ -207,6 +208,7 @@ export function TavernQuickStartModal({
                             type="button"
                             className={css.btn}
                             disabled={clampedGreetingIdx <= 0}
+                            aria-label={t('quickstart.prevGreeting')}
                             onClick={() => { setGreetingIndex(i => Math.max(0, i - 1)) }}
                           >
                             ‹
@@ -221,6 +223,7 @@ export function TavernQuickStartModal({
                             type="button"
                             className={css.btn}
                             disabled={clampedGreetingIdx + 1 >= greetings.length}
+                            aria-label={t('quickstart.nextGreeting')}
                             onClick={() => { setGreetingIndex(i => Math.min(greetings.length - 1, i + 1)) }}
                           >
                             ›

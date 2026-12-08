@@ -10,6 +10,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { createSystemMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { foldSurface, SessionSeq, tavernMessageProjections, type Session } from '@deepseek-ai/dsh-session'
 import type { TavernAssetStore, TavernWorldInfoEntry } from '@deepseek-ai/dsh-tavern-asset-library'
+import { DEFAULT_TAVERN_CONFIG, type ResolvedConfig } from './config.ts'
 import { applyMvuCommands, extractMvuUpdateRules, parseInlineMvuCommands } from './mvu-engine.ts'
 import {
   computeNextMvuCommit,
@@ -52,8 +53,10 @@ function parseJsonObjectLoose(raw: string): Record<string, unknown> | null {
 async function runBackgroundLlm(
   ctx: Context,
   session: Session,
+  config: ResolvedConfig,
   systemPrompt: string,
   userPrompt: string,
+  signal?: AbortSignal,
 ): Promise<string> {
   // oxlint-disable-next-line typescript/no-deprecated -- 读取后台模型配置
   const settings = resolveSessionSettings(session.snapshotEvents())
@@ -75,26 +78,27 @@ async function runBackgroundLlm(
       createSystemMessage(systemPrompt),
       createUserMessage({ content: [{ type: 'text', text: userPrompt }], source: { kind: 'user' } }),
     ],
-    maxTokens: 1200,
-    temperature: 0.4,
+    maxTokens: config.backgroundSampling.maxTokens,
+    temperature: config.backgroundSampling.temperature,
+    ...(signal !== undefined ? { signal } : {}),
   })) {
     if (chunk.type === 'text-delta') text += chunk.text
   }
   return text.trim()
 }
 
-function buildRecentTranscriptSnippet(session: Session, maxMessages = 6): string {
+function buildRecentTranscriptSnippet(session: Session, config: ResolvedConfig): string {
   // oxlint-disable-next-line typescript/no-deprecated -- 提取最近几轮正文供后台任务参考
   const events = session.snapshotEvents()
   const folded = foldSurface(events, [...tavernMessageProjections])
-  const recentSeqs = folded.nodes.slice(-maxMessages)
+  const recentSeqs = folded.nodes.slice(-config.backgroundRecentMessages)
   const lines: string[] = []
   for (const seq of recentSeqs) {
     const msg = resolveFoldedFloorMessage(events, folded, seq)
     if (msg === undefined || (msg.role !== 'user' && msg.role !== 'assistant')) continue
     const txt = extractMessageText(msg.content).trim()
     if (!txt) continue
-    lines.push(`[${msg.role === 'user' ? 'Player' : 'Story'}]: ${txt.slice(0, 1200)}`)
+    lines.push(`[${msg.role === 'user' ? 'Player' : 'Story'}]: ${txt.slice(0, config.backgroundMessageChars)}`)
   }
   return lines.join('\n\n')
 }
@@ -116,26 +120,64 @@ function isFloorTargetStillCurrent(
 export class TavernBackgroundRunner {
   private readonly chains = new Map<string, Promise<void>>()
   private readonly settlementPromises = new Map<string, Promise<void>>()
+  private readonly controllers = new Set<AbortController>()
+  private stopped = false
 
   constructor(
     private readonly ctx: Context,
     private readonly assetStore: TavernAssetStore,
+    private readonly config: ResolvedConfig = DEFAULT_TAVERN_CONFIG,
   ) {}
 
+  /**
+   * Abort every in-flight background model call and refuse new work.
+   *
+   * The service calls this from its disposal effect so a plugin unload or HMR
+   * reload does not leave background chains running against a disposed context.
+   */
+  stop(): void {
+    this.stopped = true
+    for (const controller of [...this.controllers]) {
+      controller.abort()
+    }
+    this.controllers.clear()
+    this.chains.clear()
+    this.settlementPromises.clear()
+  }
+
+  /** Run one background model call under a controller tracked for {@link stop}. */
+  private async callBackgroundLlm(
+    session: Session,
+    systemPrompt: string,
+    userPrompt: string,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    const controller = new AbortController()
+    this.controllers.add(controller)
+    const onOuterAbort = (): void => { controller.abort() }
+    signal?.addEventListener('abort', onOuterAbort, { once: true })
+    try {
+      return await runBackgroundLlm(this.ctx, session, this.config, systemPrompt, userPrompt, controller.signal)
+    } finally {
+      signal?.removeEventListener('abort', onOuterAbort)
+      this.controllers.delete(controller)
+    }
+  }
+
   /** 等待当前会话正在运行的后台场记/MVU结算完成（受超时保护，失败不阻塞前台）。 */
-  async waitForSettlement(sessionId: string, timeoutMs: number = 8000): Promise<void> {
+  async waitForSettlement(sessionId: string): Promise<void> {
     const pending = this.settlementPromises.get(sessionId)
     if (pending === undefined) return
     await Promise.race([
       pending.catch(() => {}),
       new Promise<void>((resolve) => {
-        setTimeout(resolve, timeoutMs)
+        setTimeout(resolve, this.config.settlementWaitMs)
       }),
     ])
   }
 
   /**
-   * 超大世界书轻量后台预筛：当候选非系统常驻条目过多时，由后台模型精选最相关条目 ID（4s 超时无缝降级）。
+   * 超大世界书轻量后台预筛：当候选非系统常驻条目过多时，由后台模型精选最相关条目 ID（超时无缝降级）。
    */
   async prescreenWorldInfo(
     session: Session,
@@ -143,21 +185,20 @@ export class TavernBackgroundRunner {
     recentTexts: readonly string[],
   ): Promise<readonly string[] | null> {
     const nonConstant = entries.filter(e => e.enabled && !e.constant && e.content.trim() !== '')
-    if (nonConstant.length <= 12) return null
+    if (nonConstant.length <= this.config.prescreenThreshold) return null
+    const controller = new AbortController()
+    const timer = setTimeout(() => { controller.abort() }, this.config.prescreenTimeoutMs)
     try {
-      const catalog = nonConstant.slice(0, 40).map(e => ({
+      const catalog = nonConstant.slice(0, this.config.prescreenCatalogLimit).map(e => ({
         id: e.id,
-        keys: e.keys.slice(0, 6),
-        snippet: e.content.slice(0, 90),
+        keys: e.keys.slice(0, this.config.prescreenKeysPerEntry),
+        snippet: e.content.slice(0, this.config.prescreenSnippetChars),
       }))
-      const sys = '你是世界书预筛助手。根据最近对话筛选最相关的最多 12 条世界书 ID，只输出 JSON：{"ids":["id1","id2"]}'
-      const usr = `最近剧情:\n${recentTexts.slice(-4).join('\n').slice(0, 1200)}\n\n候选:\n${JSON.stringify(catalog)}`
-      const raw = await Promise.race([
-        runBackgroundLlm(this.ctx, session, sys, usr),
-        new Promise<string>((_, reject) => {
-          setTimeout(() => { reject(new Error('WI_PRESCREEN_TIMEOUT')) }, 4000)
-        }),
-      ])
+      const sys = `你是世界书预筛助手。根据最近对话筛选最相关的最多 ${String(this.config.prescreenThreshold)} 条世界书 ID，只输出 JSON：{"ids":["id1","id2"]}`
+      const usr = `最近剧情:\n${recentTexts.slice(-this.config.prescreenRecentMessages).join('\n').slice(0, this.config.prescreenHistoryChars)}\n\n候选:\n${JSON.stringify(catalog)}`
+      // Aborting on timeout stops the underlying stream, so a slow prescreen no
+      // longer keeps consuming tokens after the foreground has degraded.
+      const raw = await this.callBackgroundLlm(session, sys, usr, controller.signal)
       const parsed = parseJsonObjectLoose(raw)
       const ids = Array.isArray(parsed?.['ids'])
         ? parsed['ids'].filter((id): id is string => typeof id === 'string' && id.trim() !== '')
@@ -165,10 +206,13 @@ export class TavernBackgroundRunner {
       return ids.length > 0 ? ids : null
     } catch {
       return null
+    } finally {
+      clearTimeout(timer)
     }
   }
 
   private enqueue(sessionId: string, work: () => Promise<void>): Promise<void> {
+    if (this.stopped) return Promise.resolve()
     const prev = this.chains.get(sessionId) ?? Promise.resolve()
     const next = prev.then(work, work).finally(() => {
       if (this.chains.get(sessionId) === next) {
@@ -202,7 +246,7 @@ export class TavernBackgroundRunner {
       })
 
       try {
-        const transcript = buildRecentTranscriptSnippet(session, 6)
+        const transcript = buildRecentTranscriptSnippet(session, this.config)
         if (!transcript) {
           session.append('tavern/background-status', {
             targetSeq,
@@ -232,7 +276,7 @@ export class TavernBackgroundRunner {
           `最近剧情:\n${transcript}`,
         ].filter(Boolean).join('\n\n')
 
-        const raw = await runBackgroundLlm(this.ctx, session, sysPrompt, userPrompt)
+        const raw = await this.callBackgroundLlm(session, sysPrompt, userPrompt)
         const parsed = parseJsonObjectLoose(raw)
         const rawList = Array.isArray(parsed?.['candidates']) ? parsed['candidates'] : []
         const candidates: TavernCandidateItem[] = rawList
@@ -243,7 +287,7 @@ export class TavernBackgroundRunner {
             text: typeof item['text'] === 'string' ? item['text'].trim() : '',
           }))
           .filter(item => item.text !== '')
-          .slice(0, 6)
+          .slice(0, this.config.candidateLimit)
 
         if (candidates.length === 0) {
           throw new Error('后台未能解析出有效候选项 JSON')
@@ -324,8 +368,8 @@ export class TavernBackgroundRunner {
             : '本轮无需重复输出 mvuScript（留空字符串即可），仅总结在场人物姿势 posture。',
         ].join('\n')
 
-        const userPrompt = `最新正文:\n${floor.text.slice(0, 3500)}`
-        const raw = await runBackgroundLlm(this.ctx, session, sysPrompt, userPrompt)
+        const userPrompt = `最新正文:\n${floor.text.slice(0, this.config.settlementFloorChars)}`
+        const raw = await this.callBackgroundLlm(session, sysPrompt, userPrompt)
         if (!isFloorTargetStillCurrent(session, targetSeq, swipeIndex)) {
           session.append('tavern/background-status', {
             targetSeq,
@@ -371,7 +415,26 @@ export class TavernBackgroundRunner {
         if (mvuScript && !alreadyCommittedThisFloor) {
           const cmds = parseInlineMvuCommands(mvuScript)
           if (cmds.length > 0) {
-            const commit = computeNextMvuCommit(events, assets.mergedWorldEntries, targetSeq, swipeIndex, cmds)
+            // Re-read immediately before committing: the foreground turn-stopping hook
+            // or an HTTP manual override can commit for this floor while the model was
+            // generating, and the task-start snapshot would not see it.
+            // oxlint-disable-next-line typescript/no-deprecated -- 落盘前复核本楼层是否已被前台或手动提交
+            const freshEvents = session.snapshotEvents()
+            const committedMeanwhile = freshEvents.some(
+              e => e.type === 'tavern/state-committed'
+                && e.data.targetSeq === targetSeq
+                && e.data.swipeIndex === swipeIndex,
+            )
+            if (committedMeanwhile) {
+              session.append('tavern/background-status', {
+                targetSeq,
+                task: 'settlement',
+                status: 'done',
+                updatedAt: Date.now(),
+              })
+              return
+            }
+            const commit = computeNextMvuCommit(freshEvents, assets.mergedWorldEntries, targetSeq, swipeIndex, cmds)
             if (commit !== null) {
               session.append('tavern/state-committed', {
                 targetSeq,

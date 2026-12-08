@@ -21,6 +21,12 @@ import type {} from '@deepseek-ai/dsh-host-webserver'
 import { createSystemMessage, createUserMessage, type GenerateOptions } from '@deepseek-ai/dsh-llm'
 import { foldSurface, SessionId, SessionSeq, tavernMessageProjections } from '@deepseek-ai/dsh-session'
 import type { TavernAssetStore } from '@deepseek-ai/dsh-tavern-asset-library'
+import type {
+  TavernPreset,
+  TavernQuickReply,
+  TavernRegexRule,
+  TavernWorldInfoBook,
+} from '@deepseek-ai/dsh-tavern-asset-library/types'
 import { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import { executeSlashCommand } from './macro-slash.ts'
 import { applyMvuCommands, parseInlineMvuCommands, stripMvuProtocolBlocks, toTavernVarMap } from './mvu-engine.ts'
@@ -38,6 +44,7 @@ import {
   resolveSessionUserName,
 } from './prompt-assembler.ts'
 import type { TavernBackgroundRunner } from './background-runner.ts'
+import type { ResolvedConfig } from './config.ts'
 import type { TavernVarMap } from './types.ts'
 
 /** Maximum request body accepted on `/api/tavern/*` endpoints (15 MiB). */
@@ -68,7 +75,9 @@ async function readBoundedBody(req: IncomingMessage): Promise<Buffer> {
     const chunk = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk as Uint8Array)
     total += chunk.length
     if (total > MAX_TAVERN_BODY_BYTES) {
-      req.destroy()
+      // Stop reading without destroying the socket: the caller still has to write
+      // the 413 response, and destroying first drops that write.
+      req.pause()
       throw new BodyTooLargeError()
     }
     chunks.push(chunk)
@@ -116,12 +125,150 @@ function asString(v: unknown, fallback = ''): string {
   return typeof v === 'string' ? v : fallback
 }
 
-function pathSegments(pathname: string): string[] {
-  const sub = pathname.slice('/api/tavern'.length).replace(/^\/+|\/+$/gu, '')
-  return sub ? sub.split('/').map(s => decodeURIComponent(s)) : []
+/** Read an optional finite number field, rejecting anything else. */
+function asOptionalNumber(v: unknown): number | undefined {
+  return typeof v === 'number' && Number.isFinite(v) ? v : undefined
 }
 
-async function runHostLlmPrompt(ctx: Context, systemText: string, userText: string): Promise<string> {
+/** Read an optional boolean field, rejecting anything else. */
+function asOptionalBoolean(v: unknown): boolean | undefined {
+  return typeof v === 'boolean' ? v : undefined
+}
+
+/** Read an optional array of strings, rejecting anything else. */
+function asOptionalStringArray(v: unknown): readonly string[] | undefined {
+  return Array.isArray(v) && v.every((item): item is string => typeof item === 'string') ? v : undefined
+}
+
+/** Read an optional array of finite numbers, rejecting anything else. */
+function asOptionalNumberArray(v: unknown): readonly number[] | undefined {
+  return Array.isArray(v) && v.every((item): item is number => typeof item === 'number' && Number.isFinite(item)) ? v : undefined
+}
+
+/**
+ * Build the validated subset of a preset upsert body.
+ *
+ * A request body crosses a wire boundary, so each field is read through a typed
+ * reader rather than spread into the store: an unvalidated `prompts` or `sampling`
+ * would otherwise reach durable JSON with whatever shape the caller sent.
+ */
+/**
+ * Build the validated subset of a preset upsert body.
+ *
+ * A request body crosses a wire boundary, so each field is read through a typed
+ * reader rather than spread into the store: an unvalidated `prompts` or `sampling`
+ * would otherwise reach durable JSON with whatever shape the caller sent. Each
+ * read is bound once so the spread carries a narrowed value.
+ */
+function readPresetInput(body: Record<string, unknown>, name: string): Partial<TavernPreset> & Pick<TavernPreset, 'name'> {
+  const isDefault = asOptionalBoolean(body['isDefault'])
+  const promptOrder = asOptionalStringArray(body['promptOrder'])
+  const wiScanDepth = asOptionalNumber(body['wiScanDepth'])
+  const wiRecursive = asOptionalBoolean(body['wiRecursive'])
+  const sampling = body['sampling']
+  const samplingRecord = sampling !== null && typeof sampling === 'object' && !Array.isArray(sampling)
+    ? (sampling as Record<string, unknown>)
+    : undefined
+  const temperature = samplingRecord !== undefined ? asOptionalNumber(samplingRecord['temperature']) : undefined
+  const topP = samplingRecord !== undefined ? asOptionalNumber(samplingRecord['topP']) : undefined
+  const maxTokens = samplingRecord !== undefined ? asOptionalNumber(samplingRecord['maxTokens']) : undefined
+  const stop = samplingRecord !== undefined ? asOptionalStringArray(samplingRecord['stop']) : undefined
+  return {
+    name,
+    ...(typeof body['id'] === 'string' ? { id: body['id'] } : {}),
+    ...(isDefault !== undefined ? { isDefault } : {}),
+    ...(samplingRecord !== undefined ? {
+      sampling: {
+        ...(temperature !== undefined ? { temperature } : {}),
+        ...(topP !== undefined ? { topP } : {}),
+        ...(maxTokens !== undefined ? { maxTokens } : {}),
+        ...(stop !== undefined ? { stop } : {}),
+      },
+    } : {}),
+    ...(promptOrder !== undefined ? { promptOrder } : {}),
+    ...(Array.isArray(body['prompts']) ? { prompts: body['prompts'] as TavernPreset['prompts'] } : {}),
+    ...(wiScanDepth !== undefined ? { wiScanDepth } : {}),
+    ...(wiRecursive !== undefined ? { wiRecursive } : {}),
+  }
+}
+
+/** Build the validated subset of a regex-rule upsert body. */
+function readRegexRuleInput(
+  body: Record<string, unknown>,
+  scriptName: string,
+  findRegex: string,
+): Partial<TavernRegexRule> & Pick<TavernRegexRule, 'scriptName' | 'findRegex'> {
+  const trimStrings = asOptionalStringArray(body['trimStrings'])
+  const placement = asOptionalNumberArray(body['placement'])
+  const disabled = asOptionalBoolean(body['disabled'])
+  const markdownOnly = asOptionalBoolean(body['markdownOnly'])
+  const promptOnly = asOptionalBoolean(body['promptOnly'])
+  const runOnEdit = asOptionalBoolean(body['runOnEdit'])
+  const minDepth = asOptionalNumber(body['minDepth'])
+  const maxDepth = asOptionalNumber(body['maxDepth'])
+  return {
+    scriptName,
+    findRegex,
+    ...(typeof body['id'] === 'string' ? { id: body['id'] } : {}),
+    ...(typeof body['replaceString'] === 'string' ? { replaceString: body['replaceString'] } : {}),
+    ...(trimStrings !== undefined ? { trimStrings } : {}),
+    ...(placement !== undefined ? { placement } : {}),
+    ...(disabled !== undefined ? { disabled } : {}),
+    ...(markdownOnly !== undefined ? { markdownOnly } : {}),
+    ...(promptOnly !== undefined ? { promptOnly } : {}),
+    ...(runOnEdit !== undefined ? { runOnEdit } : {}),
+    ...(minDepth !== undefined ? { minDepth } : {}),
+    ...(maxDepth !== undefined ? { maxDepth } : {}),
+    ...(typeof body['cardId'] === 'string' ? { cardId: body['cardId'] } : {}),
+  }
+}
+
+/** Build the validated subset of a quick-reply upsert body. */
+function readQuickReplyInput(
+  body: Record<string, unknown>,
+  label: string,
+  message: string,
+): Partial<TavernQuickReply> & Pick<TavernQuickReply, 'label' | 'message'> {
+  const executeOnClick = asOptionalBoolean(body['executeOnClick'])
+  const order = asOptionalNumber(body['order'])
+  return {
+    label,
+    message,
+    ...(typeof body['id'] === 'string' ? { id: body['id'] } : {}),
+    ...(executeOnClick !== undefined ? { executeOnClick } : {}),
+    ...(order !== undefined ? { order } : {}),
+  }
+}
+
+function pathSegments(pathname: string): string[] {
+  const sub = pathname.slice('/api/tavern'.length).replace(/^\/+|\/+$/gu, '')
+  if (!sub) return []
+  return sub.split('/').map((segment) => {
+    try {
+      return decodeURIComponent(segment)
+    } catch {
+      // A malformed percent escape is a client error, not a server fault; the
+      // route handler reports it as 400 rather than letting URIError reach the
+      // generic 500 catch.
+      throw new BadPathError()
+    }
+  })
+}
+
+/** Thrown when a request path carries a malformed percent escape. */
+class BadPathError extends Error {
+  constructor() {
+    super('Malformed percent-encoding in request path')
+    this.name = 'BadPathError'
+  }
+}
+
+async function runHostLlmPrompt(
+  ctx: Context,
+  config: ResolvedConfig,
+  systemText: string,
+  userText: string,
+): Promise<string> {
   const defaultSel = ctx.get('agentDefaultModel')?.currentSelection()
   if (defaultSel === undefined || !defaultSel.provider || !defaultSel.model) {
     throw new Error('NO_DEFAULT_MODEL: Configure a default model in Settings -> Models before running Tavern AI assist')
@@ -134,8 +281,8 @@ async function runHostLlmPrompt(ctx: Context, systemText: string, userText: stri
       createSystemMessage(systemText),
       createUserMessage({ content: [{ type: 'text', text: userText }], source: { kind: 'user' } }),
     ],
-    maxTokens: 1024,
-    temperature: 0.4,
+    maxTokens: config.backgroundSampling.maxTokens,
+    temperature: config.backgroundSampling.temperature,
   }
   let output = ''
   for await (const chunk of ctx.llm.stream(options)) {
@@ -151,6 +298,7 @@ async function runHostLlmPrompt(ctx: Context, systemText: string, userText: stri
 export function registerTavernHttpRoutes(
   ctx: Context,
   assetStore: TavernAssetStore,
+  config: ResolvedConfig,
   backgroundRunner?: TavernBackgroundRunner,
 ): () => void {
   return ctx.webServer.register({
@@ -160,7 +308,16 @@ export function registerTavernHttpRoutes(
       if (!requireOwner(ctx, req, res)) return
       const method = req.method ?? 'GET'
       const url = new URL(req.url ?? '/api/tavern', 'http://localhost')
-      const segs = pathSegments(url.pathname)
+      let segs: string[]
+      try {
+        segs = pathSegments(url.pathname)
+      } catch (error: unknown) {
+        if (error instanceof BadPathError) {
+          sendJson(res, 400, { code: 'BAD_REQUEST', error: error.message })
+          return
+        }
+        throw error
+      }
       const seg1 = segs[1] ?? ''
       const seg2 = segs[2] ?? ''
       const seg3 = segs[3] ?? ''
@@ -432,7 +589,7 @@ export function registerTavernHttpRoutes(
             const body = await readBoundedJson(req, res)
             if (body === null) return
             const name = asString(body['name'], 'Custom Preset').trim() || 'Custom Preset'
-            const preset = await assetStore.upsertPreset({ ...(body as Record<string, never>), name })
+            const preset = await assetStore.upsertPreset(readPresetInput(body, name))
             sendJson(res, 200, { preset })
             return
           }
@@ -453,7 +610,14 @@ export function registerTavernHttpRoutes(
             const body = await readBoundedJson(req, res)
             if (body === null) return
             const name = asString(body['name'], 'World Info Book').trim() || 'World Info Book'
-            const book = await assetStore.upsertWorldBook({ ...(body as Record<string, never>), name })
+            const enabled = asOptionalBoolean(body['enabled'])
+            const book = await assetStore.upsertWorldBook({
+              name,
+              ...(typeof body['id'] === 'string' ? { id: body['id'] } : {}),
+              ...(typeof body['description'] === 'string' ? { description: body['description'] } : {}),
+              ...(enabled !== undefined ? { enabled } : {}),
+              ...(Array.isArray(body['entries']) ? { entries: body['entries'] as TavernWorldInfoBook['entries'] } : {}),
+            })
             sendJson(res, 200, { book })
             return
           }
@@ -477,7 +641,7 @@ export function registerTavernHttpRoutes(
             const scriptName = asString(body['scriptName'], 'Regex Rule')
             const findRegex = asString(body['findRegex'])
             if (!findRegex) { sendJson(res, 400, { error: 'findRegex required' }); return }
-            const rule = await assetStore.upsertRegexRule({ ...(body as Record<string, never>), scriptName, findRegex })
+            const rule = await assetStore.upsertRegexRule(readRegexRuleInput(body, scriptName, findRegex))
             sendJson(res, 200, { rule })
             return
           }
@@ -498,7 +662,16 @@ export function registerTavernHttpRoutes(
             const body = await readBoundedJson(req, res)
             if (body === null) return
             const name = asString(body['name'], 'Custom Theme')
-            const theme = await assetStore.upsertTheme({ ...(body as Record<string, never>), name })
+            const active = asOptionalBoolean(body['active'])
+            const theme = await assetStore.upsertTheme({
+              name,
+              ...(typeof body['id'] === 'string' ? { id: body['id'] } : {}),
+              ...(typeof body['customCss'] === 'string' ? { customCss: body['customCss'] } : {}),
+              ...(active !== undefined ? { active } : {}),
+              ...(body['variables'] !== null && typeof body['variables'] === 'object' && !Array.isArray(body['variables'])
+                ? { variables: body['variables'] as Record<string, string> }
+                : {}),
+            })
             sendJson(res, 200, { theme })
             return
           }
@@ -515,7 +688,7 @@ export function registerTavernHttpRoutes(
             if (body === null) return
             const label = asString(body['label'], 'Quick Reply')
             const message = asString(body['message'])
-            const quickReply = await assetStore.upsertQuickReply({ ...(body as Record<string, never>), label, message })
+            const quickReply = await assetStore.upsertQuickReply(readQuickReplyInput(body, label, message))
             sendJson(res, 200, { quickReply })
             return
           }
@@ -887,7 +1060,7 @@ export function registerTavernHttpRoutes(
           const systemPrompt = task === 'cast'
             ? 'Extract an NPC profile JSON (name, roleSummary, personality, speechStyle, appearance) concisely.'
             : 'Summarize the key plot beats, relationship shifts, and active facts concisely.'
-          const text = await runHostLlmPrompt(ctx, systemPrompt, input)
+          const text = await runHostLlmPrompt(ctx, config, systemPrompt, input)
           sendJson(res, 200, { text })
           return
         }

@@ -599,6 +599,22 @@ export interface SessionEventMap {
     } | null
     updatedAt: number
   }
+  /**
+   * 本轮世界书 sticky/cooldown 计时状态快照，使激活结果可从会话日志重建。
+   *
+   * 世界书的 sticky 与 cooldown 窗口决定哪些词条进入模型可见提示词，因此该状态必须落日志；
+   * 只保存在进程内存会让重启后的激活结果与同一日志的重放结果不一致。
+   */
+  'tavern/world-timed-state': {
+    /** 状态对应的回合编号。 */
+    turn: number
+    /** 按世界书词条 id 记录的 sticky/cooldown 截止回合。 */
+    entries: Record<string, {
+      stickyUntilTurn: number
+      cooldownUntilTurn: number
+    }>
+    updatedAt: number
+  }
 }
 
 /** The appendable event-type keys of {@link SessionEventMap}, plugin-merged extensions included. */

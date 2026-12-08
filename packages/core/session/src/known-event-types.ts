@@ -75,6 +75,7 @@ export const KNOWN_SESSION_EVENT_TYPES: ReadonlySet<string> = new Set([
   'tavern/state-committed',
   'tavern/swipe-added',
   'tavern/swipe-selected',
+  'tavern/world-timed-state',
   'team/member',
   'team/message/delivered',
   'team/message/queued',

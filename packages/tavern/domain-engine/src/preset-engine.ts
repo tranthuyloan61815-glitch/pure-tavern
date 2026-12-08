@@ -5,6 +5,7 @@
  * @module @deepseek-ai/dsh-tavern-domain-engine/preset-engine
  */
 
+import { DEFAULT_TAVERN_CONFIG } from './config.ts'
 import { expandDynamicMacros } from './macro-slash.ts'
 import { escapeRegExpLiteral } from './regex-engine.ts'
 import type {
@@ -44,9 +45,14 @@ export interface CompiledPresetSegments {
  *
  * @param userInput - Latest user message text.
  * @param userName - Active user display name.
+ * @param config - Tunable damper thresholds; omitted values keep the defaults.
  * @returns Pacing score and optional anti-godmodding damper injection text.
  */
-export function evaluateNarrativeDamper(userInput: string, userName: string = 'User'): NarrativeDamperResult {
+export function evaluateNarrativeDamper(
+  userInput: string,
+  userName: string = 'User',
+  config: { damperShortChars: number; damperBriefChars: number; damperThreshold: number } = DEFAULT_TAVERN_CONFIG,
+): NarrativeDamperResult {
   const input = userInput.trim()
   const escapedUser = escapeRegExpLiteral(userName || 'User')
   const quoted = /[「『"“'][\s\S]*?[」』"”']/u.test(input)
@@ -59,12 +65,12 @@ export function evaluateNarrativeDamper(userInput: string, userName: string = 'U
   const userActionSignal = new RegExp(actionPattern, 'iu').test(input)
 
   let score = 0
-  if (input.length > 0 && input.length <= 28) score += 2
-  else if (input.length <= 75) score += 1
+  if (input.length > 0 && input.length <= config.damperShortChars) score += 2
+  else if (input.length <= config.damperBriefChars) score += 1
   if (/[？?！!。…]$/u.test(input) && !userActionSignal) score += 1
   if (quoted && !userActionSignal) score += 1
 
-  const shouldInject = score >= 2
+  const shouldInject = score >= config.damperThreshold
   const injectionText = shouldInject
     ? `[Narrative Pacing Constraint: Write at an unhurried, tactile micro-beat pace. Do NOT speak, decide, or act on behalf of ${userName}. Pause cleanly for ${userName}'s response before advancing major plot turns.]`
     : ''

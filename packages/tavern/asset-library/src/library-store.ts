@@ -32,7 +32,17 @@ import {
   TavernWorldInfoEntry,
 } from './types.ts'
 
-/** Sanitize user/external identifiers to safe file-stem tokens. */
+/**
+ * Sanitize user/external identifiers to safe file-stem tokens.
+ *
+ * The mapping is intentionally lossy, so it is not injective: `"a b"` and `"a-b"`
+ * share a stem, and on a case-insensitive filesystem `Foo` and `foo` share a file.
+ * Callers that write an entity under a derived id must therefore reject a stem
+ * already owned by a different entity instead of overwriting it.
+ * @param raw - Identifier from a user, a card, or an external file.
+ * @param prefix - Stem prefix used when the sanitized value is empty.
+ * @returns A filesystem-safe stem of at most 96 characters.
+ */
 function safeId(raw: string, prefix = 'item'): string {
   const cleaned = raw
     .trim()
@@ -64,12 +74,34 @@ async function atomicWriteFile(filePath: string, data: string | Uint8Array): Pro
   }
 }
 
+/**
+ * Read one JSON asset file, distinguishing absence from corruption.
+ *
+ * A missing file is a normal "not stored yet" answer; an unparsable file is a
+ * durable-state fault that must fail loud, because returning `null` there makes a
+ * truncated asset disappear from listings while the file still occupies its id.
+ * @param filePath - Absolute path to the JSON file.
+ * @returns The parsed value, or `null` only when the file does not exist.
+ * @throws When the file exists but cannot be read or parsed.
+ */
 async function readJsonSafe<T>(filePath: string): Promise<T | null> {
+  let raw: string
   try {
-    const raw = await readFile(filePath, 'utf8')
+    raw = await readFile(filePath, 'utf8')
+  } catch (error: unknown) {
+    const code = error !== null && typeof error === 'object' && 'code' in error
+      ? (error as { code?: string }).code
+      : undefined
+    if (code === 'ENOENT') return null
+    throw error
+  }
+  try {
     return JSON.parse(raw) as T
-  } catch {
-    return null
+  } catch (error: unknown) {
+    throw new Error(
+      `tavern asset ${filePath} is not valid JSON: ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error },
+    )
   }
 }
 
@@ -958,8 +990,18 @@ export class TavernAssetStore {
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
     }
+    const stem = safeId(input.workspaceId, 'scenario')
+    // `safeId` is lossy, so two different workspace ids can derive one stem. Writing
+    // there would silently replace the other workspace's profile, so reject instead.
+    const occupant = await readJsonSafe<TavernScenarioProfile>(join(this.dirs.scenarios, `${stem}.json`))
+    if (occupant !== null && occupant.workspaceId !== input.workspaceId) {
+      throw new Error(
+        `tavern scenario stem "${stem}" is already owned by workspace "${occupant.workspaceId}"`
+        + ` and cannot hold workspace "${input.workspaceId}"`,
+      )
+    }
     await atomicWriteFile(
-      join(this.dirs.scenarios, `${safeId(input.workspaceId, 'scenario')}.json`),
+      join(this.dirs.scenarios, `${stem}.json`),
       JSON.stringify(next, null, 2),
     )
     return next

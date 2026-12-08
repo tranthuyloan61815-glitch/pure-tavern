@@ -5,6 +5,7 @@
  * @module @deepseek-ai/dsh-tavern-domain-engine/macro-slash
  */
 
+import { DEFAULT_TAVERN_CONFIG } from './config.ts'
 import { getByPath } from './mvu-engine.ts'
 import type { MvuCommand } from './types.ts'
 
@@ -20,13 +21,17 @@ export interface DiceRollResult {
 /**
  * Evaluate standard tabletop RPG dice syntax (`1d20+3`, `2d6-1`, `d100`).
  * @param rawExpr - Dice formula string.
+ * @param config - Tunable dice bounds; omitted values keep the defaults.
  * @returns Individual die results, modifier, total sum, and critical marker.
  */
-export function rollDiceExpr(rawExpr: string): DiceRollResult {
+export function rollDiceExpr(
+  rawExpr: string,
+  config: { diceLimit: number; diceSidesLimit: number } = DEFAULT_TAVERN_CONFIG,
+): DiceRollResult {
   const m = /^(\d*)d(\d+)([+-]\d+)?$/iu.exec(rawExpr.trim() || '1d20')
   if (m === null) throw new Error(`Invalid dice expression: ${rawExpr}`)
-  const count = Math.min(50, Math.max(1, Number(m[1] || '1')))
-  const sides = Math.min(1000, Math.max(2, Number(m[2])))
+  const count = Math.min(config.diceLimit, Math.max(1, Number(m[1] || '1')))
+  const sides = Math.min(config.diceSidesLimit, Math.max(2, Number(m[2])))
   const mod = Number(m[3] || '0')
   const rolls: number[] = []
   for (let i = 0; i < count; i++) {

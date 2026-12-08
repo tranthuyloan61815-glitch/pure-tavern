@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
@@ -78,6 +78,7 @@ export function TavernStudioPanel({
   const [quickReplies, setQuickReplies] = useState<TavernQuickReply[]>([])
   const [statusMsg, setStatusMsg] = useState<string | null>(null)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
+  const reloadSeq = useRef(0)
 
   useEffect(() => {
     if (navParams.tab !== undefined) setSubTab(navParams.tab)
@@ -85,6 +86,9 @@ export function TavernStudioPanel({
 
   const reloadAll = useCallback(async () => {
     setErrorMsg(null)
+    // A response for a previously active session must not land after the user
+    // switched sessions or unmounted the panel.
+    const requestId = ++reloadSeq.current
     try {
       const [
         nextCards, nextPresets, nextBooks, nextRules, nextScripts,
@@ -101,6 +105,7 @@ export function TavernStudioPanel({
         tavernApi.listThemes(),
         tavernApi.listQuickReplies(),
       ])
+      if (requestId !== reloadSeq.current) return
       setCards(nextCards)
       setPresets(nextPresets)
       setWorldBooks(nextBooks)
@@ -114,12 +119,14 @@ export function TavernStudioPanel({
       onQuickRepliesChanged?.(nextQr)
       void onAssetsChanged?.()
     } catch (error: unknown) {
+      if (requestId !== reloadSeq.current) return
       setErrorMsg(error instanceof Error ? error.message : String(error))
     }
   }, [activeSessionId, onAssetsChanged, onQuickRepliesChanged])
 
   useEffect(() => {
     void reloadAll()
+    return () => { reloadSeq.current += 1 }
   }, [reloadAll])
 
   const tabs: Array<{ key: TavernStudioSubTab; label: string }> = [

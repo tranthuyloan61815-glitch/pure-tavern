@@ -6,11 +6,14 @@ import { TavernAssetStore } from '@deepseek-ai/dsh-tavern-asset-library/src/libr
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { ConfigSchema, DEFAULT_TAVERN_CONFIG } from '../src/config.ts'
 import {
   assembleTavernMessages,
   resolveSessionGuides,
   resolveSessionUserName,
+  resolveWorldTimedState,
 } from '../src/prompt-assembler.ts'
+import type { TavernWorldTimedState } from '../src/types.ts'
 
 async function createTestSession(id: string) {
   const ctx = new Context()
@@ -101,7 +104,7 @@ describe('Phase 1 Tavern UX helpers', () => {
         baseMessages: [],
         settlement: { kind: 'swipe', targetSeq: floor.seq, swipeIndex: 1, guidance: '减少环境描写' },
         assetStore: store,
-        timedStates: new Map(),
+        config: DEFAULT_TAVERN_CONFIG,
         scenario: null,
       })
       const joined = msgs.map(m => m.content.map(c => c.type === 'text' ? c.text : '').join('')).join('\n')
@@ -142,7 +145,7 @@ describe('Phase 1 Tavern UX helpers', () => {
         baseMessages: [],
         settlement: { kind: 'swipe', targetSeq: greeting.seq, swipeIndex: 1 },
         assetStore: store,
-        timedStates: new Map(),
+        config: DEFAULT_TAVERN_CONFIG,
         scenario: null,
       })
       expect(msgs.some(m => m.role !== 'system')).toBe(true)
@@ -184,7 +187,7 @@ describe('Phase 1 Tavern UX helpers', () => {
         session,
         baseMessages: [createUserMessage({ content: [{ type: 'text', text: 'Hi' }], source: { kind: 'user' } })],
         assetStore: store,
-        timedStates: new Map(),
+        config: DEFAULT_TAVERN_CONFIG,
         scenario: null,
       })
       const joined1 = msg1.map(m => m.content.map(c => c.type === 'text' ? c.text : '').join('')).join('\n')
@@ -199,7 +202,7 @@ describe('Phase 1 Tavern UX helpers', () => {
         session,
         baseMessages: [createUserMessage({ content: [{ type: 'text', text: 'Hi' }], source: { kind: 'user' } })],
         assetStore: store,
-        timedStates: new Map(),
+        config: DEFAULT_TAVERN_CONFIG,
         scenario: null,
       })
       const joined2 = msg2.map(m => m.content.map(c => c.type === 'text' ? c.text : '').join('')).join('\n')
@@ -208,5 +211,78 @@ describe('Phase 1 Tavern UX helpers', () => {
       await ctx.fiber.dispose()
       rmSync(dir, { recursive: true, force: true })
     }
+  })
+
+  it('resolves World Info timed state from the log and reports the next state for logging', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'tavern-timed-'))
+    const { ctx, session } = await createTestSession('s-timed')
+    try {
+      const store = new TavernAssetStore(dir)
+      await store.ensureReady()
+      await store.upsertWorldBook({
+        id: 'sticky-book',
+        name: 'Sticky',
+        enabled: true,
+        entries: [{
+          id: 'e1',
+          comment: 'Sticky entry',
+          keys: ['lantern'],
+          secondaryKeys: [],
+          content: 'The lantern remembers.',
+          enabled: true,
+          constant: false,
+          selective: false,
+          selectiveLogic: 0,
+          order: 100,
+          depth: 4,
+          position: 'before_char',
+          role: 'system',
+          probability: 100,
+          sticky: 2,
+        }],
+      })
+      session.append('tavern/card-bound', {
+        cardId: 'card-1',
+        cardName: 'Aria',
+        greetings: ['Hello.'],
+        initialGreetingIndex: 0,
+        worldInfoIds: ['sticky-book'],
+      })
+
+      expect(resolveWorldTimedState(session.snapshotEvents())).toBeUndefined()
+
+      let reported: TavernWorldTimedState | undefined
+      const base = [createUserMessage({ content: [{ type: 'text', text: 'lantern' }], source: { kind: 'user' } })]
+      await assembleTavernMessages({
+        session,
+        baseMessages: base,
+        assetStore: store,
+        config: DEFAULT_TAVERN_CONFIG,
+        scenario: null,
+        onTimedState: (state) => { reported = state },
+      })
+      expect(reported?.entries['e1']).toBeDefined()
+
+      // Once logged, a fresh assembly resolves the same windows from the log
+      // rather than from process memory.
+      session.append('tavern/world-timed-state', {
+        turn: reported!.turn,
+        entries: { ...reported!.entries },
+        updatedAt: Date.now(),
+      })
+      expect(resolveWorldTimedState(session.snapshotEvents())).toEqual(reported)
+    } finally {
+      await ctx.fiber.dispose()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('resolves plugin config to the documented defaults and accepts overrides', () => {
+    expect(ConfigSchema({})).toEqual(DEFAULT_TAVERN_CONFIG)
+    const overridden = ConfigSchema({ settlementWaitMs: 250, prescreenThreshold: 3 })
+    expect(overridden.settlementWaitMs).toBe(250)
+    expect(overridden.prescreenThreshold).toBe(3)
+    // Untouched fields keep their defaults.
+    expect(overridden.prescreenTimeoutMs).toBe(DEFAULT_TAVERN_CONFIG.prescreenTimeoutMs)
   })
 })

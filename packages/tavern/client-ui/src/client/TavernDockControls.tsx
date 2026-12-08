@@ -327,7 +327,7 @@ export function TavernComposerDock({
                 type="button"
                 className={css.dockPill}
                 onClick={() => { setCandOpen(false) }}
-                aria-label={t('scenario.cancel')}
+                aria-label={t('status.close')}
               >
                 ×
               </button>

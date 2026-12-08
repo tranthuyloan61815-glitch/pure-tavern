@@ -36,8 +36,9 @@ import {
   resolveSessionTavernAssets,
 } from './prompt-assembler.ts'
 import { TavernBackgroundRunner } from './background-runner.ts'
+import { ConfigSchema, type Config } from './config.ts'
 import { SCENARIO_CREATOR_PRESET_ID } from './preset-ids.ts'
-import type { TavernJsonValue, TavernWorldTimedState } from './types.ts'
+import type { TavernJsonValue } from './types.ts'
 
 export type * from './types.ts'
 
@@ -70,12 +71,16 @@ declare module '@deepseek-ai/cordis' {
  */
 export class TavernDomainService extends Service {
   static inject = ['tavernAssets']
-  private readonly timedStates = new Map<string, TavernWorldTimedState>()
+  static Config = ConfigSchema
   readonly backgroundRunner: TavernBackgroundRunner
 
-  constructor(ctx: Context) {
+  constructor(ctx: Context, config: Config = {}) {
     super(ctx, 'tavern')
-    this.backgroundRunner = new TavernBackgroundRunner(ctx, ctx.tavernAssets.store)
+    const resolved = ConfigSchema(config)
+    this.backgroundRunner = new TavernBackgroundRunner(ctx, ctx.tavernAssets.store, resolved)
+    // Stop background chains and abort their model calls when the plugin unloads,
+    // so an HMR reload does not leave work running against a disposed context.
+    ctx.effect(() => () => { this.backgroundRunner.stop() }, 'tavern: background runner')
 
     const lookupScenario = (session: Parameters<typeof resolveScenarioForSession>[1]) =>
       resolveScenarioForSession(ctx.get('workspaceRegistry')?.list(), session, ctx.tavernAssets.store)
@@ -93,8 +98,17 @@ export class TavernDomainService extends Service {
         baseMessages: base,
         ...(payload.settlement !== undefined ? { settlement: payload.settlement } : {}),
         assetStore: ctx.tavernAssets.store,
-        timedStates: this.timedStates,
+        config: resolved,
         scenario,
+        onTimedState: (state) => {
+          // Log the sticky/cooldown windows this turn evaluated against, so the
+          // activated entries stay reconstructable from the session log.
+          payload.session.append('tavern/world-timed-state', {
+            turn: state.turn,
+            entries: { ...state.entries },
+            updatedAt: Date.now(),
+          })
+        },
         prescreenWorldInfo: (entries, recentTexts) =>
           this.backgroundRunner.prescreenWorldInfo(payload.session, entries, recentTexts),
       })
@@ -229,7 +243,10 @@ export class TavernDomainService extends Service {
 
     // 5. Mount authenticated HTTP endpoints when running under webServer + connection.
     ctx.inject(['webServer', 'connection', 'tavernAssets', 'sessions', 'llm'], (webCtx) => {
-      webCtx.effect(() => registerTavernHttpRoutes(webCtx, webCtx.tavernAssets.store, this.backgroundRunner), 'tavern: http routes')
+      webCtx.effect(
+        () => registerTavernHttpRoutes(webCtx, webCtx.tavernAssets.store, resolved, this.backgroundRunner),
+        'tavern: http routes',
+      )
     })
   }
 }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { TavernScriptRecord } from '@deepseek-ai/dsh-tavern-asset-library/types'
@@ -63,10 +63,14 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, t }: Tav
   const [slashOutput, setSlashOutput] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [errorText, setErrorText] = useState<string | null>(null)
+  const reloadSeq = useRef(0)
 
   const reload = useCallback(async () => {
     setLoading(true)
     setErrorText(null)
+    // A response for a previously active session must not land after the user
+    // switched sessions or unmounted the panel.
+    const requestId = ++reloadSeq.current
     try {
       const [nextMvu, nextBg, nextGuides, nextName, nextScripts] = await Promise.all([
         tavernApi.getMvu(activeSessionId),
@@ -75,20 +79,23 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, t }: Tav
         tavernApi.getPlayerName(activeSessionId).catch(() => t('status.defaultPlayerName')),
         tavernApi.listScripts().catch(() => []),
       ])
+      if (requestId !== reloadSeq.current) return
       setProjection(nextMvu)
       setBackground(nextBg !== null && typeof nextBg === 'object' && 'settings' in nextBg ? nextBg : null)
       setGuides(Array.isArray(nextGuides) ? nextGuides : [])
       setPlayerName(typeof nextName === 'string' && nextName ? nextName : t('status.defaultPlayerName'))
       setScripts(Array.isArray(nextScripts) ? nextScripts : [])
     } catch (error: unknown) {
+      if (requestId !== reloadSeq.current) return
       setErrorText(error instanceof Error ? error.message : String(error))
     } finally {
-      setLoading(false)
+      if (requestId === reloadSeq.current) setLoading(false)
     }
   }, [activeSessionId, t])
 
   useEffect(() => {
     void reload()
+    return () => { reloadSeq.current += 1 }
   }, [reload])
 
   const saveName = async () => {
@@ -102,6 +109,23 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, t }: Tav
       setErrorText(error instanceof Error ? error.message : String(error))
     } finally {
       setLoading(false)
+    }
+  }
+
+  /**
+   * Persist a settings change and report a rejected write.
+   *
+   * A control that stays where the user put it while the server refused the change
+   * silently disagrees with the session, so a failure surfaces in the panel and the
+   * stored settings are re-read.
+   */
+  const applySettings = async (patch: Parameters<typeof tavernApi.updateSettings>[1]): Promise<void> => {
+    try {
+      const next = await tavernApi.updateSettings(activeSessionId, patch)
+      setBackground(prev => prev === null ? null : { ...prev, settings: next })
+    } catch (error: unknown) {
+      setErrorText(error instanceof Error ? error.message : String(error))
+      await reload()
     }
   }
 
@@ -204,8 +228,7 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, t }: Tav
                   type="checkbox"
                   checked={settings.autoCandidates}
                   onChange={(e) => {
-                    void tavernApi.updateSettings(activeSessionId, { autoCandidates: e.target.checked })
-                      .then((next) => { setBackground(prev => prev === null ? null : { ...prev, settings: next }) })
+                    void applySettings({ autoCandidates: e.target.checked })
                   }}
                 />
                 <span>{t('status.autoCandidates')}</span>
@@ -215,9 +238,9 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, t }: Tav
                   type="checkbox"
                   checked={settings.mvuInjectMode === 'display-only'}
                   onChange={(e) => {
-                    void tavernApi.updateSettings(activeSessionId, {
+                    void applySettings({
                       mvuInjectMode: e.target.checked ? 'display-only' : 'summary',
-                    }).then((next) => { setBackground(prev => prev === null ? null : { ...prev, settings: next }) })
+                    })
                   }}
                 />
                 <span>{t('status.mvuDisplayOnly')}</span>
@@ -229,8 +252,7 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, t }: Tav
                   value={settings.promptMode}
                   onChange={(e) => {
                     const mode = e.target.value as 'full' | 'high-freedom' | 'minimal'
-                    void tavernApi.updateSettings(activeSessionId, { promptMode: mode })
-                      .then((next) => { setBackground(prev => prev === null ? null : { ...prev, settings: next }) })
+                    void applySettings({ promptMode: mode })
                   }}
                 >
                   <option value="full">{t('status.promptModeFull')}</option>
@@ -255,8 +277,7 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, t }: Tav
                           type="checkbox"
                           checked={settings[key]}
                           onChange={(e) => {
-                            void tavernApi.updateSettings(activeSessionId, { [key]: e.target.checked })
-                              .then((next) => { setBackground(prev => prev === null ? null : { ...prev, settings: next }) })
+                            void applySettings({ [key]: e.target.checked })
                           }}
                         />
                         <span>{t(labelKey)}</span>

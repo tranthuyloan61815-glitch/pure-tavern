@@ -62,6 +62,24 @@ function interpolateFindPattern(
 }
 
 /**
+ * Reject a find pattern that can backtrack catastrophically.
+ *
+ * A card or library rule's pattern runs against every history message on every
+ * prompt assembly, so an unbounded nested quantifier — the shape that produces
+ * exponential backtracking — would stall the assemble step. SillyTavern accepts
+ * such patterns, so this is a Pure Tavern bound on what it will execute, not a
+ * compatibility claim.
+ * @param pattern - Raw find pattern before compilation.
+ * @returns Whether the pattern contains a nested unbounded quantifier.
+ */
+export function hasCatastrophicBacktracking(pattern: string): boolean {
+  // A quantified group that itself contains an unbounded quantifier:
+  // `(a+)+`, `(a*)*`, `(\w+|x)+`, `(?:x*)+`. The inner repetition lets the engine
+  // split one input run many ways, and the outer repetition tries each split.
+  return /\((?:\?[:=!]|<[=!])?[^()]*[+*][^()]*\)[+*]/u.test(pattern)
+}
+
+/**
  * Execute matching enabled SillyTavern regex scripts against text for a target placement.
  * @param opts - Placement, rules list, depth, and character/user names.
  * @returns Transformed text after sequential regex passes.
@@ -84,6 +102,7 @@ export function applyTavernRegex(opts: ApplyRegexOptions): string {
     if (rule.maxDepth !== undefined && rule.maxDepth !== null && depth > rule.maxDepth) continue
 
     const pattern = interpolateFindPattern(rule.findRegex, rule.substituteRegex, charName, userName)
+    if (hasCatastrophicBacktracking(pattern)) continue
     const re = parseRegexString(pattern)
     if (re === null) continue
 

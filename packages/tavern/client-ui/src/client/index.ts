@@ -274,7 +274,9 @@ export function apply(ctx: ClientContext): void {
     key: TAVERN_MVU_ID,
   }, TavernMvuTitle)), 'tavern-client-ui: mvu title')
 
-  // 首屏及侧边栏品牌徽标与名称替换，priority 50 优先于通用默认徽标
+  // Slot shadowing renders the lowest priority, so 50 loses to the default 0 an
+  // official brand plugin registers. The shipped web-app bundle disables
+  // ui-brand-official, so the tavern marks show; enabling that profile replaces them.
   ctx.effect(() => ctx.slots.inject('conversation.hero.brand.mark', () => ctx.slots.register({
     name: 'conversation.hero.brand.mark',
     priority: 50,

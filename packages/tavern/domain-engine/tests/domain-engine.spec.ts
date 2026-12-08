@@ -27,7 +27,7 @@ import { expandDynamicMacros } from '../src/macro-slash.ts'
 import { evaluateNarrativeDamper, mergeWorldInfoEntries } from '../src/preset-engine.ts'
 import { applyTavernRegex } from '../src/regex-engine.ts'
 import { sanitizeTavernCss, sanitizeTavernHtml, sanitizeTavernRichContent } from '../src/sanitizer.ts'
-import { TAVERN_REGEX_PLACEMENT, type TavernWorldInfoEntry } from '../src/types.ts'
+import { TAVERN_REGEX_PLACEMENT, type TavernRegexRule, type TavernWorldInfoEntry } from '../src/types.ts'
 import { evaluateWorldInfo } from '../src/world-info.ts'
 
 class RecordingAdapter extends LlmAdapter {
@@ -201,6 +201,44 @@ describe('@deepseek-ai/dsh-tavern-domain-engine security & core domain', () => {
     expect(applied.rejected).toHaveLength(2)
     expect(applied.rejected.every(r => r.reason === 'unsafe path')).toBe(true)
     expect(({} as Record<string, unknown>)['polluted']).toBeUndefined()
+  })
+
+  it('skips a regex rule whose pattern can backtrack catastrophically', () => {
+    const rule = (findRegex: string): TavernRegexRule => ({
+      id: 'r',
+      scriptName: 'Rule',
+      findRegex,
+      replaceString: 'X',
+      trimStrings: [],
+      placement: [TAVERN_REGEX_PLACEMENT.AI_OUTPUT],
+      disabled: false,
+      markdownOnly: false,
+      promptOnly: false,
+      runOnEdit: true,
+    })
+    const evil = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaab'
+    expect(applyTavernRegex({
+      text: evil,
+      placement: TAVERN_REGEX_PLACEMENT.AI_OUTPUT,
+      rules: [rule('(a+)+b')],
+    })).toBe(evil)
+    expect(applyTavernRegex({
+      text: evil,
+      placement: TAVERN_REGEX_PLACEMENT.AI_OUTPUT,
+      rules: [rule('(\\w+|x)+b')],
+    })).toBe(evil)
+    // Ordinary patterns, including the status-card pattern cards actually ship,
+    // still run.
+    expect(applyTavernRegex({
+      text: '<status>SAN 90</status>',
+      placement: TAVERN_REGEX_PLACEMENT.AI_OUTPUT,
+      rules: [rule('/<status>([\\s\\S]*?)<\\/status>/gi')],
+    })).toBe('X')
+    expect(applyTavernRegex({
+      text: 'Hello (OOC: secret)',
+      placement: TAVERN_REGEX_PLACEMENT.AI_OUTPUT,
+      rules: [rule('/\\(OOC:[^)]*\\)/g')],
+    })).toBe('Hello X')
   })
 
   it('evaluates recursive World Info, Regex placements, Macros/EJS, and MVU rules across global + card WI', () => {

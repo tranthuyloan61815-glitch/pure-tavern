@@ -31,6 +31,7 @@ import {
   type TavernWorldInfoEntry,
 } from '@deepseek-ai/dsh-tavern-asset-library/types'
 import type { Workspace } from '@deepseek-ai/dsh-workspace'
+import type { ResolvedConfig } from './config.ts'
 import { expandDynamicMacros } from './macro-slash.ts'
 import {
   applyMvuCommands,
@@ -416,14 +417,34 @@ export async function resolveSessionTavernAssets(
   }
 }
 
+/**
+ * Rebuild the World Info sticky/cooldown state from the latest durable snapshot.
+ *
+ * Timed windows decide which entries reach the model, so they are logged rather
+ * than held in process memory: a restart then activates the same entries a replay
+ * of the same log would.
+ * @param events - Full session event log.
+ * @returns The most recent timed state, or `undefined` before the first evaluation.
+ */
+export function resolveWorldTimedState(events: readonly SessionEvent[]): TavernWorldTimedState | undefined {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const event = events[i]
+    if (event?.type === 'tavern/world-timed-state') {
+      return { turn: event.data.turn, entries: event.data.entries }
+    }
+  }
+  return undefined
+}
+
 /** Assemble full dynamic Pure Tavern messages for `agent/assemble-request`. */
 export async function assembleTavernMessages(opts: {
   readonly session: Session
   readonly baseMessages: readonly Message[]
   readonly settlement?: TavernStepSettlementLike | undefined
   readonly assetStore: TavernAssetStore
-  readonly timedStates: Map<string, TavernWorldTimedState>
+  readonly config: ResolvedConfig
   readonly scenario?: TavernScenarioProfile | null | undefined
+  readonly onTimedState?: ((state: TavernWorldTimedState) => void) | undefined
   readonly prescreenWorldInfo?: (
     entries: readonly TavernWorldInfoEntry[],
     recentTexts: readonly string[],
@@ -457,9 +478,9 @@ export async function assembleTavernMessages(opts: {
   const effectiveMemoryCast = !isMinimal
 
   const recentTexts = rawTranscript.map(extractMessageText)
-  const prevTimed = opts.timedStates.get(opts.session.id)
+  const prevTimed = resolveWorldTimedState(events)
   let candidateWorldEntries = effectiveWorldInfo ? mergedWorldEntries : []
-  if (effectiveWorldInfo && candidateWorldEntries.length > 12 && opts.prescreenWorldInfo !== undefined) {
+  if (effectiveWorldInfo && candidateWorldEntries.length > opts.config.prescreenThreshold && opts.prescreenWorldInfo !== undefined) {
     const keptIds = await opts.prescreenWorldInfo(candidateWorldEntries, recentTexts)
     if (keptIds !== null && keptIds.length > 0) {
       const keptSet = new Set(keptIds)
@@ -469,13 +490,14 @@ export async function assembleTavernMessages(opts: {
   const wi = evaluateWorldInfo({
     entries: candidateWorldEntries,
     messages: recentTexts,
-    scanDepth: preset.wiScanDepth ?? 6,
+    scanDepth: preset.wiScanDepth ?? opts.config.defaultScanDepth,
     recursive: preset.wiRecursive ?? true,
     charName,
     userName,
     timedState: prevTimed,
+    config: opts.config,
   })
-  opts.timedStates.set(opts.session.id, wi.nextTimedState)
+  opts.onTimedState?.(wi.nextTimedState)
 
   const mvuProj = deriveSessionMvuProjection(events, mergedWorldEntries)
   const mvuRules = extractMvuUpdateRules(mergedWorldEntries)
@@ -520,12 +542,12 @@ export async function assembleTavernMessages(opts: {
   if (memories.length > 0) {
     const pinnedFirst = [...memories].sort((a, b) => Number(b.pinned) - Number(a.pinned))
     tailIncrementalBlocks.push(
-      `[Long-Term Story Memory]\n${pinnedFirst.slice(0, 8).map(m => `- ${m.title}: ${m.content}`).join('\n')}`,
+      `[Long-Term Story Memory]\n${pinnedFirst.slice(0, opts.config.memoryTopN).map(m => `- ${m.title}: ${m.content}`).join('\n')}`,
     )
   }
   if (cast.length > 0) {
     tailIncrementalBlocks.push(
-      `[Active Cast Profiles]\n${cast.slice(0, 8).map(c => `- ${c.name}: ${c.roleSummary} (${c.speechStyle})`).join('\n')}`,
+      `[Active Cast Profiles]\n${cast.slice(0, opts.config.castTopN).map(c => `- ${c.name}: ${c.roleSummary} (${c.speechStyle})`).join('\n')}`,
     )
   }
 
@@ -541,7 +563,7 @@ export async function assembleTavernMessages(opts: {
 
   const lastUserMsg = [...rawTranscript].reverse().find(m => m.role === 'user')
   const damper = !isMinimal && lastUserMsg !== undefined
-    ? evaluateNarrativeDamper(extractMessageText(lastUserMsg), userName)
+    ? evaluateNarrativeDamper(extractMessageText(lastUserMsg), userName, opts.config)
     : undefined
 
   const scenarioText = [
@@ -650,7 +672,7 @@ export async function assembleTavernMessages(opts: {
   } else if (opts.settlement?.kind === 'continue') {
     const tailText = sliced.continueTarget ? extractMessageText(sliced.continueTarget) : ''
     out.push(createSystemMessage(
-      `[Continue seamlessly right after the exact ending of ${charName}'s last reply ("${tailText.slice(-160)}"). Do not repeat existing text.]`,
+      `[Continue seamlessly right after the exact ending of ${charName}'s last reply ("${tailText.slice(-opts.config.continueTailChars)}"). Do not repeat existing text.]`,
     ))
   } else if (!hasNonSystem) {
     out.push(createUserMessage({ content: [{ type: 'text', text: '[Begin the scene naturally.]' }], source: { kind: 'user' } }))
