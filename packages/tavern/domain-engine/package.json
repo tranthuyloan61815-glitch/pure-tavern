@@ -85,9 +85,6 @@
     },
     "@deepseek-ai/dsh-api-workspace-controller": {
       "optional": true
-    },
-    "@deepseek-ai/dsh-workspace": {
-      "optional": true
     }
   },
   "devDependencies": {
