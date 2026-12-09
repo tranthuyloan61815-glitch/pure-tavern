@@ -78,10 +78,14 @@ export function parseClassicChatClientText(rawText: string, formatHint: 'jsonl' 
     const rawSwipes = Array.isArray(obj['swipes']) ? obj['swipes'].filter((s): s is string => typeof s === 'string') : []
     const text = typeof obj['mes'] === 'string' ? obj['mes'] : (rawSwipes[0] ?? '')
     const swipes = rawSwipes.length > 0 ? rawSwipes : (text ? [text] : [])
-    const swipeIndex = typeof obj['swipe_id'] === 'number' && Number.isSafeInteger(obj['swipe_id'])
+    if (!text && swipes.length === 0) return null
+    // A swipe can be deleted after its id was written, so the recorded index may
+    // point past the end. Keeping it would import a cursor that addresses no
+    // swipe; clamping lands on the last one that exists.
+    const rawIndex = typeof obj['swipe_id'] === 'number' && Number.isSafeInteger(obj['swipe_id'])
       ? obj['swipe_id']
       : 0
-    if (!text && swipes.length === 0) return null
+    const swipeIndex = Math.min(Math.max(0, rawIndex), swipes.length - 1)
     return {
       role,
       text: swipes[swipeIndex] ?? text,

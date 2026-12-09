@@ -63,6 +63,26 @@ describe('Pure Tavern client-ui components', () => {
     ])
   })
 
+  it('clamps a classic-chat swipe index that points past the swipe list', () => {
+    // SillyTavern can leave swipe_id past the end after a swipe is deleted. An
+    // unclamped index imported a cursor that addresses no swipe and fell back to
+    // `mes`, which is not any swipe's text.
+    const line = (obj: Record<string, unknown>): string => JSON.stringify(obj)
+    const past = parseClassicChatClientText(
+      line({ name: 'A', is_user: false, mes: 'base', swipes: ['s0', 's1'], swipe_id: 7 }),
+      'jsonl',
+    )[0]
+    expect(past?.swipeIndex).toBe(1)
+    expect(past?.text).toBe('s1')
+
+    const negative = parseClassicChatClientText(
+      line({ name: 'A', is_user: false, mes: 'base', swipes: ['s0', 's1'], swipe_id: -3 }),
+      'jsonl',
+    )[0]
+    expect(negative?.swipeIndex).toBe(0)
+    expect(negative?.text).toBe('s0')
+  })
+
   it('renders Pure Tavern brand chalice emblem SVG', () => {
     const view = render(<TavernBrandMark size={28} className="mark" />)
     const svg = view.container.querySelector('svg')
