@@ -160,6 +160,16 @@ function asOptionalBoolean(v: unknown): boolean | undefined {
   return typeof v === 'boolean' ? v : undefined
 }
 
+/** Read an optional string field, rejecting anything else. */
+function asOptionalString(v: unknown): string | undefined {
+  return typeof v === 'string' ? v : undefined
+}
+
+/** Read an optional memory kind, rejecting anything else. */
+function asOptionalMemoryKind(v: unknown): 'note' | 'pinned' | 'summary' | undefined {
+  return v === 'note' || v === 'pinned' || v === 'summary' ? v : undefined
+}
+
 /** Read an optional array of strings, rejecting anything else. */
 function asOptionalStringArray(v: unknown): readonly string[] | undefined {
   return Array.isArray(v) && v.every((item): item is string => typeof item === 'string') ? v : undefined
@@ -469,7 +479,35 @@ export function registerTavernHttpRoutes(
           }
           const resolveIdListPatch = (body: Record<string, unknown>, key: string): readonly string[] | undefined => {
             const raw = body[key]
-            return Array.isArray(raw) ? raw.map(String).filter(Boolean) : undefined
+            return Array.isArray(raw) && raw.every((item): item is string => typeof item === 'string')
+              ? raw.filter(Boolean)
+              : undefined
+          }
+          // A field that is present but not the declared shape is rejected rather
+          // than dropped: silently omitting it answered 200 while the stored value
+          // stayed as it was. `null` on an optional string stays valid, because it
+          // means "clear this".
+          const rejectedScenarioFields = (body: Record<string, unknown>): readonly string[] => {
+            const rejected: string[] = []
+            for (const key of ['defaultCardId', 'defaultPresetId', 'scriptId', 'creatorSessionId']) {
+              const raw = body[key]
+              if (raw === undefined || raw === null || typeof raw === 'string') continue
+              rejected.push(key)
+            }
+            for (const key of ['worldInfoIds', 'regexIds']) {
+              const raw = body[key]
+              if (raw === undefined) continue
+              if (!Array.isArray(raw) || !raw.every((item): item is string => typeof item === 'string')) {
+                rejected.push(key)
+              }
+            }
+            return rejected
+          }
+          const rejectInvalidScenarioFields = (body: Record<string, unknown>, res: ServerResponse): boolean => {
+            const rejected = rejectedScenarioFields(body)
+            if (rejected.length === 0) return false
+            sendJson(res, 400, { code: 'BAD_REQUEST', error: `Invalid field(s): ${rejected.join(', ')}` })
+            return true
           }
 
           if (method === 'GET' && segs.length === 1) {
@@ -520,6 +558,7 @@ export function registerTavernHttpRoutes(
           if (method === 'POST' && segs.length === 1) {
             const body = await readBoundedJson(req, res)
             if (body === null) return
+            if (rejectInvalidScenarioFields(body, res)) return
             const title = asString(body['title']).trim()
             if (!title) {
               sendJson(res, 400, { code: 'BAD_REQUEST', error: '剧本名称不能为空' })
@@ -575,6 +614,7 @@ export function registerTavernHttpRoutes(
           if ((method === 'POST' || method === 'PATCH') && segs.length === 2) {
             const body = await readBoundedJson(req, res)
             if (body === null) return
+            if (rejectInvalidScenarioFields(body, res)) return
             const workspaceId = seg1
             const liveWs = workspacesSvc?.get(WorkspaceId(workspaceId))
             const existing = await assetStore.getScenario(workspaceId)
@@ -1017,6 +1057,15 @@ export function registerTavernHttpRoutes(
             if (method === 'POST') {
               const body = await readBoundedJson(req, res)
               if (body === null) return
+              const rejected = rejectedFields(body, [
+                { name: 'id', read: asOptionalString },
+                { name: 'kind', read: asOptionalMemoryKind },
+                { name: 'pinned', read: asOptionalBoolean },
+              ])
+              if (rejected.length > 0) {
+                sendJson(res, 400, { code: 'BAD_REQUEST', error: `Invalid field(s): ${rejected.join(', ')}` })
+                return
+              }
               const entry = await assetStore.upsertMemory(sessionId, {
                 ...(typeof body['id'] === 'string' ? { id: body['id'] } : {}),
                 kind: body['kind'] === 'pinned' || body['kind'] === 'summary' ? body['kind'] : 'note',
@@ -1042,6 +1091,14 @@ export function registerTavernHttpRoutes(
             if (method === 'POST') {
               const body = await readBoundedJson(req, res)
               if (body === null) return
+              const rejected = rejectedFields(body, [
+                { name: 'id', read: asOptionalString },
+                { name: 'aliases', read: asOptionalStringArray },
+              ])
+              if (rejected.length > 0) {
+                sendJson(res, 400, { code: 'BAD_REQUEST', error: `Invalid field(s): ${rejected.join(', ')}` })
+                return
+              }
               const member = await assetStore.upsertCastMember(sessionId, {
                 ...(typeof body['id'] === 'string' ? { id: body['id'] } : {}),
                 name: asString(body['name'], 'NPC'),
@@ -1071,9 +1128,19 @@ export function registerTavernHttpRoutes(
             if (method === 'PUT' || method === 'POST') {
               const body = await readBoundedJson(req, res)
               if (body === null) return
-              const rawList = Array.isArray(body['guides']) ? body['guides'] : []
+              // A `guides` field that is not an array used to become an empty list,
+              // which cleared every guide the session had and answered 200.
+              const rawGuides = body['guides']
+              if (rawGuides !== undefined && !Array.isArray(rawGuides)) {
+                sendJson(res, 400, { code: 'BAD_REQUEST', error: 'Invalid field(s): guides' })
+                return
+              }
+              const rawList = Array.isArray(rawGuides) ? rawGuides : []
+              if (!rawList.every((item): item is Record<string, unknown> => item !== null && typeof item === 'object' && !Array.isArray(item))) {
+                sendJson(res, 400, { code: 'BAD_REQUEST', error: 'Invalid field(s): guides' })
+                return
+              }
               const guides = rawList
-                .filter((item): item is Record<string, unknown> => item !== null && typeof item === 'object')
                 .map((item, idx) => ({
                   id: asString(item['id'], `guide-${Date.now()}-${idx}`),
                   text: asString(item['text']).trim(),

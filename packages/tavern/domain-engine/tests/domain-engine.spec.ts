@@ -35,6 +35,43 @@ import { sanitizeTavernCss, sanitizeTavernHtml, sanitizeTavernRichContent } from
 import { TAVERN_REGEX_PLACEMENT, type MvuCommand, type TavernRegexRule, type TavernWorldInfoEntry } from '../src/types.ts'
 import { evaluateWorldInfo } from '../src/world-info.ts'
 
+/** One response from a running tavern server. */
+interface HttpResult {
+  readonly status: number
+  readonly json: Record<string, unknown>
+}
+
+/** Issue one request against a running tavern server. */
+type HttpCaller = (method: string, path: string, body?: string) => Promise<HttpResult>
+
+/**
+ * Build a caller for a running tavern server.
+ *
+ * `content-length` is set explicitly: a chunked request leaves the server
+ * waiting for a body it never sees.
+ */
+function makeHttpCaller(port: number): HttpCaller {
+  return (method, path, body) =>
+    new Promise<HttpResult>((resolve, reject) => {
+      const headers: Record<string, string> = { host: `127.0.0.1:${port}` }
+      if (body !== undefined) {
+        headers['content-type'] = 'application/json'
+        headers['content-length'] = String(Buffer.byteLength(body))
+      }
+      const req = httpRequest({ hostname: '127.0.0.1', port, path, method, headers }, (res) => {
+        const chunks: Buffer[] = []
+        res.on('data', (c: Buffer) => chunks.push(c))
+        res.on('end', () => {
+          try { resolve({ status: res.statusCode ?? 0, json: JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as Record<string, unknown> }) }
+          catch { resolve({ status: res.statusCode ?? 0, json: {} }) }
+        })
+      })
+      req.on('error', reject)
+      if (body !== undefined) req.write(body)
+      req.end()
+    })
+}
+
 class RecordingAdapter extends LlmAdapter {
   readonly requests: GenerateOptions[] = []
   constructor(private readonly outputs: string[]) { super() }
@@ -597,26 +634,7 @@ describe('@deepseek-ai/dsh-tavern-domain-engine security & core domain', () => {
     await ctx.plugin(TavernAssetLibrary, { dataDir: dir })
     await ctx.plugin(TavernDomainEngine)
 
-    const port = ctx.webServer.port!
-    const callHttp = (method: string, path: string, body?: string) =>
-      new Promise<{ status: number; json: Record<string, unknown> }>((resolve, reject) => {
-        const headers: Record<string, string> = { host: `127.0.0.1:${port}` }
-        if (body !== undefined) {
-          headers['content-type'] = 'application/json'
-          headers['content-length'] = String(Buffer.byteLength(body))
-        }
-        const req = httpRequest({ hostname: '127.0.0.1', port, path, method, headers }, (res) => {
-          const chunks: Buffer[] = []
-          res.on('data', (c: Buffer) => chunks.push(c))
-          res.on('end', () => {
-            try { resolve({ status: res.statusCode ?? 0, json: JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as Record<string, unknown> }) }
-            catch { resolve({ status: res.statusCode ?? 0, json: {} }) }
-          })
-        })
-        req.on('error', reject)
-        if (body !== undefined) req.write(body)
-        req.end()
-      })
+    const callHttp = makeHttpCaller(ctx.webServer.port!)
 
     try {
       // A prompt entry with a role outside the union is rejected rather than
@@ -712,6 +730,83 @@ describe('@deepseek-ai/dsh-tavern-domain-engine security & core domain', () => {
         JSON.stringify({ cursorIndex: 1 }),
       )
       expect(goodCursor.status).toBe(200)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('rejects a session field whose shape is wrong instead of coercing or dropping it', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-tavern-http-session-'))
+    tempDirs.push(dir)
+    const ctx = new Context()
+    await ctx.plugin(WebServer, { host: '127.0.0.1', port: 0 })
+    type MockBrowserAuth = ConstructorParameters<typeof HostConnectionService>[2]
+    const fakeAuth: MockBrowserAuth = Object.assign({} as MockBrowserAuth, {
+      isAuthenticated: () => true,
+      authenticateApi: () => undefined,
+      authorizeConnect: () => undefined,
+      authorizeIndex: () => true,
+      authenticatedUrl: (u: string) => u,
+    } satisfies Partial<MockBrowserAuth>)
+    await ctx.plugin((inner) => {
+      const service = new HostConnectionService(inner, ['127.0.0.1'], fakeAuth)
+      service.admit = () => ({ peer: service.browserPeer })
+    })
+    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(TavernAssetLibrary, { dataDir: dir })
+    await ctx.plugin(TavernDomainEngine)
+
+    const sessionId = SessionId('field-shape')
+    ctx.sessions.create(sessionId)
+    const callHttp = makeHttpCaller(ctx.webServer.port!)
+    const sessionPath = (resource: string): string => `/api/tavern/sessions/${sessionId}/${resource}`
+
+    try {
+      // A guides field that is not an array used to become an empty list, which
+      // cleared every guide the session had and answered 200.
+      const seeded = await callHttp(
+        'PUT',
+        sessionPath('guide'),
+        JSON.stringify({ guides: [{ text: 'keep the prose terse', enabled: true }] }),
+      )
+      expect(seeded.status).toBe(200)
+      const cleared = await callHttp('PUT', sessionPath('guide'), JSON.stringify({ guides: 'all of them' }))
+      expect(cleared.status).toBe(400)
+      expect(String(cleared.json['error'])).toContain('guides')
+      const after = await callHttp('GET', sessionPath('guide'))
+      expect((after.json['guides'] as { text: string }[]).map(g => g.text)).toEqual(['keep the prose terse'])
+
+      // A guide element that is not an object is rejected rather than filtered out.
+      const badElement = await callHttp('PUT', sessionPath('guide'), JSON.stringify({ guides: ['terse'] }))
+      expect(badElement.status).toBe(400)
+
+      // A cast alias list holding a non-string was coerced with String().
+      const badAliases = await callHttp(
+        'POST',
+        sessionPath('cast'),
+        JSON.stringify({ name: 'NPC', aliases: [{ a: 1 }] }),
+      )
+      expect(badAliases.status).toBe(400)
+      expect(String(badAliases.json['error'])).toContain('aliases')
+
+      // A memory kind outside the union is rejected rather than silently
+      // downgraded to a note.
+      const badKind = await callHttp(
+        'POST',
+        sessionPath('memories'),
+        JSON.stringify({ title: 'T', content: 'c', kind: 'diary' }),
+      )
+      expect(badKind.status).toBe(400)
+      expect(String(badKind.json['error'])).toContain('kind')
+
+      // A well-formed write still succeeds.
+      const goodMemory = await callHttp(
+        'POST',
+        sessionPath('memories'),
+        JSON.stringify({ title: 'T', content: 'c', kind: 'pinned', pinned: true }),
+      )
+      expect(goodMemory.status).toBe(200)
     } finally {
       await ctx.fiber.dispose()
     }
