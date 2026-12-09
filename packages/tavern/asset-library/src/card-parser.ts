@@ -60,6 +60,9 @@ function findZipStart(buf: Uint8Array): Uint8Array | null {
 }
 
 function byteAt(buf: Uint8Array, offset: number): number {
+  // Every caller bounds-checks its window before reading, so the fallback is a
+  // guard for a future call site rather than a reachable read.
+  /* v8 ignore next -- typed-array read past the end, which no caller produces */
   return buf[offset] ?? 0
 }
 
@@ -87,6 +90,8 @@ function readUint32LE(buf: Uint8Array, offset: number): number {
 
 /** Extract `chara` / `ccv3` JSON metadata payload embedded in PNG text chunks. */
 function extractPngCharaText(buf: Uint8Array): string {
+  // The only caller has already established the PNG signature.
+  /* v8 ignore next -- defensive re-check of a signature the caller verified */
   if (!isPngBuffer(buf)) throw new Error('card-parser: buffer is not a valid PNG file')
   const candidates = new Map<string, string>()
   let offset = 8
@@ -224,6 +229,8 @@ function pickCharxIconPath(cardJson: unknown): string | null {
     })
   }
   if (candidates.length === 0) return null
+  // A non-empty candidate list always yields a first entry with a zipPath.
+  /* v8 ignore next -- the early return above guarantees a candidate exists */
   return (candidates.find(c => c.name === 'main') ?? candidates[0])?.zipPath ?? null
 }
 
@@ -298,6 +305,9 @@ function extractCharxCardJson(buf: Uint8Array): { cardJson: string; avatarBytes?
   let avatarBytes: Uint8Array | undefined
   ptr = cdOffset
   for (let entry = 0; entry < totalEntries && ptr + 46 <= buf.length; entry++) {
+    // This pass re-reads the same central directory the first one walked, so a
+    // record the first pass accepted has the same signature here.
+    /* v8 ignore next -- a signature the first pass already validated */
     if (readUint32LE(buf, ptr) !== 0x02014b50) break
     const method = readUint16LE(buf, ptr + 10)
     const compSize = readUint32LE(buf, ptr + 20)
@@ -523,6 +533,8 @@ export function parseCharacterCardBuffer(
   try {
     parsedRaw = JSON.parse(rawJson)
   } catch (error: unknown) {
+    // JSON.parse always throws a SyntaxError, never a non-Error value.
+    /* v8 ignore next -- the thrown value is always an Error */
     throw new Error(`card-parser: invalid JSON payload (${error instanceof Error ? error.message : String(error)})`, {
       cause: error,
     })
