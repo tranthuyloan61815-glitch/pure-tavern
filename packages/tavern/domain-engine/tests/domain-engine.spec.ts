@@ -728,13 +728,15 @@ describe('@deepseek-ai/dsh-tavern-domain-engine security & core domain', () => {
     }
   })
 
-  it('leaves a whole template literal when a conditional never closes', () => {
-    // The earlier pass-based resolver also kept an unbalanced block as written;
-    // the tree builder must not half-resolve it.
+  it('keeps an unclosed conditional literal without disabling the blocks that paired', () => {
+    // A trailing typo must not disable working conditionals earlier in the same
+    // template; the earlier resolver fell back to the whole text instead.
     expect(expandDynamicMacros('{{if .on}}unclosed', { vars: { on: true } }))
       .toBe('{{if .on}}unclosed')
     expect(expandDynamicMacros('{{if .on}}a{{/if}}{{if .on}}b', { vars: { on: true } }))
-      .toBe('{{if .on}}a{{/if}}{{if .on}}b')
+      .toBe('a{{if .on}}b')
+    expect(expandDynamicMacros('{{if .b}}B {{if .a}}A{{/if}}', { vars: { a: true, b: false } }))
+      .toBe('{{if .b}}B {{if .a}}A{{/if}}')
   })
 
   it('refuses a World Info keyword whose regex can backtrack catastrophically', () => {

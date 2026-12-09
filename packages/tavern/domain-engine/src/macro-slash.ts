@@ -237,10 +237,16 @@ function buildIfTree(text: string): readonly (string | IfNode)[] {
     cursor = elseEnd
   }
 
-  // A block still open never closed. Its opening tag and body are already in the
-  // tree, so rebuild from the raw text instead of emitting a half-resolved block:
-  // an unbalanced `{{if}}` must stay exactly as written.
-  if (stack.length > 0) return [text]
+  // A block still open never closed. Everything from the outermost unclosed
+  // opener to the end stays literal, but blocks that already paired keep their
+  // place: `roots` holds everything before it, so a trailing typo no longer
+  // disables the working conditionals earlier in the same template.
+  if (stack.length > 0) {
+    const unclosedFrom = stack[0]?.node.start ?? cursor
+    const literal = text.slice(unclosedFrom)
+    if (literal !== '') roots.push(literal)
+    return roots
+  }
   pushText(text.slice(cursor))
   return roots
 }
@@ -588,7 +594,11 @@ export function expandDynamicMacros(text: string, ctx: MacroExpansionContext = {
       let scopedBody: string | undefined
       let callEnd = call.end
       if (handler.scoped === true) {
-        const closePattern = new RegExp(`^\\{\\{\\s*\\/\\s*${escapeRegExpLiteral(call.name)}\\s*\\}\\}`, 'iu')
+        // SillyTavern closes a scoped comment with `{{///}}`, which the generic
+        // `{{/name}}` pattern cannot express for a name made of slashes.
+        const closePattern = call.name === '//'
+          ? /^\{\{\s*\/\/\/\s*\}\}/iu
+          : new RegExp(`^\\{\\{\\s*\\/\\s*${escapeRegExpLiteral(call.name)}\\s*\\}\\}`, 'iu')
         const closeHit = findTag(fragment, closePattern, call.end)
         if (closeHit !== null) {
           scopedBody = fragment.slice(call.end, closeHit.at)

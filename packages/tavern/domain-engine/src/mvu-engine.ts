@@ -203,21 +203,25 @@ function quoteBareObjectKeys(source: string): string {
   while (i < source.length) {
     const ch = source[i] ?? ''
     if (ch === '"' || ch === "'") {
-      // Copy the string verbatim, honoring backslash escapes.
+      // Copy the string, re-quoting a single-quoted literal as JSON and honoring
+      // backslash escapes. A model writes `{a: 'x'}` as readily as `{a: "x"}`.
       const quote = ch
-      out += ch
+      let body = ''
       i++
       while (i < source.length) {
         const inner = source[i] ?? ''
-        out += inner
         i++
         if (inner === '\\') {
-          out += source[i] ?? ''
+          const next = source[i] ?? ''
           i++
+          // `\'` is not a JSON escape; the quote needs no escaping once re-quoted.
+          body += next === "'" ? "'" : `\\${next}`
           continue
         }
         if (inner === quote) break
+        body += inner === '"' && quote === "'" ? '\\"' : inner
       }
+      out += `"${body}"`
       expectKey = false
       continue
     }

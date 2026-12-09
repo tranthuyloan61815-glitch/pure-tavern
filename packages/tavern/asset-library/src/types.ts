@@ -496,6 +496,12 @@ function stripInnermostBlocks(text: string): string {
     cursor = next + close[0].length
     at = cursor
   }
-  if (stack.length > 0) return text
+  // A block still open never closed. Its opener and body stay literal, but the
+  // blocks that already paired keep their removal: a trailing unclosed tag must
+  // not make the whole preview show its template source.
+  if (stack.length > 0) {
+    const unclosedFrom = stack[0]?.start ?? cursor
+    return out + text.slice(Math.min(cursor, unclosedFrom))
+  }
   return out + text.slice(cursor)
 }
