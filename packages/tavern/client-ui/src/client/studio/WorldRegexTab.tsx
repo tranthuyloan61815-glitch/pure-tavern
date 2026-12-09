@@ -160,7 +160,7 @@ export function WorldRegexTab({
                   .catch((e: unknown) => { onError(e instanceof Error ? e.message : String(e)) })
               }}
             >
-              ×
+              {t('common.removeGlyph')}
             </button>
           </div>
         ))}
@@ -220,7 +220,7 @@ export function WorldRegexTab({
                   .catch((e: unknown) => { onError(e instanceof Error ? e.message : String(e)) })
               }}
             >
-              ×
+              {t('common.removeGlyph')}
             </button>
           </div>
         ))}

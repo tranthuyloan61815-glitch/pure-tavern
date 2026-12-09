@@ -358,7 +358,7 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, t }: Tav
                 aria-label={t('status.remove')}
                 onClick={() => { void removeGuide(g.id) }}
               >
-                ×
+                {t('common.removeGlyph')}
               </button>
             </div>
           ))}

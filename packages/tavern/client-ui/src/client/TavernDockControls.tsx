@@ -278,7 +278,7 @@ export function TavernComposerDock({
           aria-expanded={candOpen}
           onClick={() => { setCandOpen(prev => !prev) }}
         >
-          {`✨ ${t('candidates.title')} (${candidates.length})`}
+          {`${t('candidates.sparkle')} ${t('candidates.title')} (${candidates.length})`}
         </button>
       )}
       {!isCreatorMode && items.map(qr => (
@@ -296,7 +296,7 @@ export function TavernComposerDock({
       {!isCreatorMode && candOpen && candidates.length > 0 && (
         <div className={css.candidatesPanel}>
           <div className={css.candidatesPanelHeader}>
-            <span className={css.candidatesPanelTitle}>{`✨ ${t('candidates.title')}`}</span>
+            <span className={css.candidatesPanelTitle}>{t('candidates.sparkle')} {t('candidates.title')}</span>
             {candFeedback !== null && (
               <span className={css.statusLine} role="status">{candFeedback}</span>
             )}
@@ -323,7 +323,7 @@ export function TavernComposerDock({
                 onClick={() => { setCandOpen(false) }}
                 aria-label={t('status.close')}
               >
-                ×
+                {t('common.removeGlyph')}
               </button>
             </div>
           </div>

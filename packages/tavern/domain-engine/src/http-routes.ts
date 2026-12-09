@@ -122,6 +122,30 @@ function requireOwner(ctx: Context, req: IncomingMessage, res: ServerResponse): 
   return true
 }
 
+/**
+ * Name the fields a body carried that the readers could not accept.
+ *
+ * A typed reader answers `undefined` for an absent field and for an invalid one
+ * alike, so a caller that omits the field on `undefined` answers 200 while the
+ * stored value stays as it was — the request looks applied and is not. This
+ * reports the difference so the route can reject instead.
+ * @param body - Parsed request body.
+ * @param fields - Field names this route reads through a typed reader.
+ * @param read - The reader for one field, or `undefined` when the field is absent.
+ * @returns The names that were present but rejected; empty when all are fine.
+ */
+function rejectedFields(
+  body: Record<string, unknown>,
+  fields: readonly { readonly name: string; readonly read: (v: unknown) => unknown }[],
+): readonly string[] {
+  const rejected: string[] = []
+  for (const field of fields) {
+    if (body[field.name] === undefined) continue
+    if (field.read(body[field.name]) === undefined) rejected.push(field.name)
+  }
+  return rejected
+}
+
 function asString(v: unknown, fallback = ''): string {
   return typeof v === 'string' ? v : fallback
 }
@@ -671,6 +695,17 @@ export function registerTavernHttpRoutes(
             const body = await readBoundedJson(req, res)
             if (body === null) return
             const name = asString(body['name'], 'Custom Preset').trim() || 'Custom Preset'
+            const rejected = rejectedFields(body, [
+              { name: 'isDefault', read: asOptionalBoolean },
+              { name: 'promptOrder', read: asOptionalStringArray },
+              { name: 'prompts', read: asOptionalPresetPrompts },
+              { name: 'wiScanDepth', read: asOptionalNumber },
+              { name: 'wiRecursive', read: asOptionalBoolean },
+            ])
+            if (rejected.length > 0) {
+              sendJson(res, 400, { code: 'BAD_REQUEST', error: `Invalid field(s): ${rejected.join(', ')}` })
+              return
+            }
             const preset = await assetStore.upsertPreset(readPresetInput(body, name))
             sendJson(res, 200, { preset })
             return
@@ -725,6 +760,20 @@ export function registerTavernHttpRoutes(
             const scriptName = asString(body['scriptName'], 'Regex Rule')
             const findRegex = asString(body['findRegex'])
             if (!findRegex) { sendJson(res, 400, { error: 'findRegex required' }); return }
+            const rejected = rejectedFields(body, [
+              { name: 'trimStrings', read: asOptionalStringArray },
+              { name: 'placement', read: asOptionalNumberArray },
+              { name: 'disabled', read: asOptionalBoolean },
+              { name: 'markdownOnly', read: asOptionalBoolean },
+              { name: 'promptOnly', read: asOptionalBoolean },
+              { name: 'runOnEdit', read: asOptionalBoolean },
+              { name: 'minDepth', read: asOptionalNumber },
+              { name: 'maxDepth', read: asOptionalNumber },
+            ])
+            if (rejected.length > 0) {
+              sendJson(res, 400, { code: 'BAD_REQUEST', error: `Invalid field(s): ${rejected.join(', ')}` })
+              return
+            }
             const rule = await assetStore.upsertRegexRule(readRegexRuleInput(body, scriptName, findRegex))
             sendJson(res, 200, { rule })
             return
@@ -771,6 +820,14 @@ export function registerTavernHttpRoutes(
             if (body === null) return
             const label = asString(body['label'], 'Quick Reply')
             const message = asString(body['message'])
+            const rejected = rejectedFields(body, [
+              { name: 'executeOnClick', read: asOptionalBoolean },
+              { name: 'order', read: asOptionalNumber },
+            ])
+            if (rejected.length > 0) {
+              sendJson(res, 400, { code: 'BAD_REQUEST', error: `Invalid field(s): ${rejected.join(', ')}` })
+              return
+            }
             const quickReply = await assetStore.upsertQuickReply(readQuickReplyInput(body, label, message))
             sendJson(res, 200, { quickReply })
             return
@@ -826,6 +883,15 @@ export function registerTavernHttpRoutes(
           if (method === 'POST' && segs.length === 1) {
             const body = await readBoundedJson(req, res)
             if (body === null) return
+            const rejected = rejectedFields(body, [
+              { name: 'rawAnswers', read: asOptionalProfileAnswers },
+              { name: 'defaultEnabledNewGames', read: asOptionalBoolean },
+              { name: 'confirm', read: asOptionalBoolean },
+            ])
+            if (rejected.length > 0) {
+              sendJson(res, 400, { code: 'BAD_REQUEST', error: `Invalid field(s): ${rejected.join(', ')}` })
+              return
+            }
             const profile = await assetStore.updateUserProfile(readUserProfileInput(body))
             sendJson(res, 200, { profile })
             return
