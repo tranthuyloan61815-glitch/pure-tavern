@@ -453,6 +453,34 @@ function stripScopedBlocks(text: string): string {
 }
 
 /**
+ * Find the `}}` that closes a tag opened at `from`, counting nested openers.
+ *
+ * A plain `indexOf('}}')` stops at a nested macro's own closing braces, so an
+ * argument holding a complete block — `{{#when::{{#when a}}x{{/when}}::y}}` —
+ * ended the tag early and the text after it was dropped.
+ * @param text - Text being scanned.
+ * @param from - Index just past the opening `{{`.
+ * @returns Index of the matching `}}`, or `-1` when the tag never closes.
+ */
+function indexOfTagClose(text: string, from: number): number {
+  let depth = 1
+  let cursor = from
+  for (;;) {
+    const nextOpen = text.indexOf('{{', cursor)
+    const nextClose = text.indexOf('}}', cursor)
+    if (nextClose < 0) return -1
+    if (nextOpen >= 0 && nextOpen < nextClose) {
+      depth += 1
+      cursor = nextOpen + 2
+      continue
+    }
+    depth -= 1
+    if (depth === 0) return nextClose
+    cursor = nextClose + 2
+  }
+}
+
+/**
  * Remove every scoped block whose body holds no further scoped opener.
  *
  * Scans once with a helper-name stack, so a closing tag only pairs with the
@@ -471,7 +499,7 @@ function stripInnermostBlocks(text: string): string {
     const rest = text.slice(next)
     const open = SCOPED_OPEN.exec(rest)
     if (open !== null) {
-      const tagEnd = text.indexOf('}}', next)
+      const tagEnd = indexOfTagClose(text, next + 2)
       if (tagEnd < 0) break
       stack.push({ name: (open[1] ?? '').toLowerCase(), start: next })
       at = tagEnd + 2

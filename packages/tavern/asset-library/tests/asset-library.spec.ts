@@ -480,6 +480,16 @@ describe('@deepseek-ai/dsh-tavern-asset-library', () => {
     expect(stripTavernPreviewMarkup('{{#each i}}{{#with o}}r{{/with}}{{/each}}')).toBe('')
   })
 
+  it('keeps the text around a block whose argument holds a nested tag', () => {
+    // The tag scan stopped at the first `}}`, so an argument carrying a complete
+    // block ended the tag early and the text after it was dropped.
+    expect(stripTavernPreviewMarkup('A{{#when::{{#when a}}x{{/when}}::y}}body{{/when}}B')).toBe('AB')
+    expect(stripTavernPreviewMarkup('A{{#when::x{{/when}}y}}body{{/when}}B')).toBe('AB')
+    expect(stripTavernPreviewMarkup('A{{#when::{{x}}::y}}body{{/when}}B')).toBe('AB')
+    expect(stripTavernPreviewMarkup('A{{#when::{{#if a}}x{{/if}}::y}}b1{{/when}}M{{#if c}}b2{{/if}}B'))
+      .toBe('AMB')
+  })
+
   it('gives concurrent scenario allocations distinct directories', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'tavern-alloc-'))
     try {
