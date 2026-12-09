@@ -1,0 +1,31 @@
+# Bilingual-pair consistency record for 2026-12-09-pure-tavern-macro-asset-semantics.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write .agents/notes/implemented/architecture/2026-12-09-pure-tavern-macro-asset-semantics.md
+/agent-note-pure-tavern-macro-and-asset-semantics-that-diverge-from-sillytavern:
+  en: 1b97967b11af0713
+  zh: 0bdde5709adfca8d
+/agent-note-pure-tavern-macro-and-asset-semantics-that-diverge-from-sillytavern/problem:
+  en: cf0e19a6ceba8b12
+  zh: 18b2aa344de9e2be
+/agent-note-pure-tavern-macro-and-asset-semantics-that-diverge-from-sillytavern/decision:
+  en: a15c7c13f167e5ac
+  zh: a15c7c13f167e5ac
+/agent-note-pure-tavern-macro-and-asset-semantics-that-diverge-from-sillytavern/decision/the-prompt-stage-matches-every-sillytavern-placement-not-one-number:
+  en: 7f68575433f0721d
+  zh: 8b273fdfa4a6d11c
+/agent-note-pure-tavern-macro-and-asset-semantics-that-diverge-from-sillytavern/decision/a-display-rule-migrates-without-sillytavern-s-channel-flags:
+  en: cc73bd27cd280fb7
+  zh: 847be69c908a163a
+/agent-note-pure-tavern-macro-and-asset-semantics-that-diverge-from-sillytavern/decision/only-the-newest-turn-may-assign-through-a-macro:
+  en: fa462376ee04180d
+  zh: 5b469347bf874707
+/agent-note-pure-tavern-macro-and-asset-semantics-that-diverge-from-sillytavern/decision/asset-writes-queue-on-the-store-instance-and-a-derived-stem-refuses-a-collision:
+  en: 68c923e02a286f91
+  zh: 8bf8f529b82ec6d6
+/agent-note-pure-tavern-macro-and-asset-semantics-that-diverge-from-sillytavern/alternatives-considered:
+  en: 8885cec6e8f52303
+  zh: f44420bd5d07b276
+/agent-note-pure-tavern-macro-and-asset-semantics-that-diverge-from-sillytavern/consequences:
+  en: f7c7daef115ab2eb
+  zh: 035bd37b2cc19c87
