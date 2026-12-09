@@ -677,6 +677,41 @@ describe('@deepseek-ai/dsh-tavern-domain-engine security & core domain', () => {
       )
       expect(badProfile.status).toBe(400)
       expect(String(badProfile.json['error'])).toContain('rawAnswers')
+
+      // A World Info entry list holding a non-object is rejected rather than
+      // coerced into an entry the caller did not send.
+      const badBook = await callHttp(
+        'POST',
+        '/api/tavern/worldbooks',
+        JSON.stringify({ name: 'Bad book', entries: ['not an entry'] }),
+      )
+      expect(badBook.status).toBe(400)
+      expect(String(badBook.json['error'])).toContain('entries')
+
+      // A script cursor move with a non-numeric index is rejected rather than
+      // ignored, which would answer 200 while the cursor stayed where it was.
+      const saved = await callHttp(
+        'POST',
+        '/api/tavern/scripts',
+        JSON.stringify({ title: 'Cursor script', rawText: 'one\n\ntwo' }),
+      )
+      expect(saved.status).toBe(200)
+      const scriptId = (saved.json['script'] as { id: string }).id
+      const badCursor = await callHttp(
+        'POST',
+        `/api/tavern/scripts/${scriptId}/cursor`,
+        JSON.stringify({ cursorIndex: 'three' }),
+      )
+      expect(badCursor.status).toBe(400)
+      expect(String(badCursor.json['error'])).toContain('cursorIndex')
+
+      // A well-formed cursor move still applies.
+      const goodCursor = await callHttp(
+        'POST',
+        `/api/tavern/scripts/${scriptId}/cursor`,
+        JSON.stringify({ cursorIndex: 1 }),
+      )
+      expect(goodCursor.status).toBe(200)
     } finally {
       await ctx.fiber.dispose()
     }

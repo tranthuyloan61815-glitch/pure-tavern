@@ -170,6 +170,11 @@ function asOptionalNumberArray(v: unknown): readonly number[] | undefined {
   return Array.isArray(v) && v.every((item): item is number => typeof item === 'number' && Number.isFinite(item)) ? v : undefined
 }
 
+/** Read a field that is a string or an explicit null, rejecting anything else. */
+function asOptionalStringOrNull(v: unknown): string | null | undefined {
+  return typeof v === 'string' || v === null ? v : undefined
+}
+
 /** Read an optional record of string values, rejecting anything else. */
 function asOptionalStringRecord(v: unknown): Record<string, string> | undefined {
   if (v === null || typeof v !== 'object' || Array.isArray(v)) return undefined
@@ -218,6 +223,20 @@ function readUserProfileInput(body: Record<string, unknown>): Parameters<TavernA
     ...(defaultEnabledNewGames !== undefined ? { defaultEnabledNewGames } : {}),
     ...(confirm !== undefined ? { confirm } : {}),
   }
+}
+
+/**
+ * Read an optional array of World Info entries, rejecting anything else.
+ *
+ * `normalizeWorldInfoEntry` is deliberately tolerant because it normalizes
+ * heterogeneous card exports; at a wire boundary a malformed element should be
+ * reported rather than coerced into an entry the caller did not send.
+ * @param v - Untyped request field.
+ * @returns The entries, or `undefined` when the value is not an array of objects.
+ */
+function asOptionalWorldEntries(v: unknown): readonly unknown[] | undefined {
+  if (!Array.isArray(v)) return undefined
+  return v.every(item => item !== null && typeof item === 'object' && !Array.isArray(item)) ? v : undefined
 }
 
 /** Read an optional array of preset prompt items, rejecting anything else. */
@@ -728,6 +747,14 @@ export function registerTavernHttpRoutes(
             if (body === null) return
             const name = asString(body['name'], 'World Info Book').trim() || 'World Info Book'
             const enabled = asOptionalBoolean(body['enabled'])
+            const rejected = rejectedFields(body, [
+              { name: 'enabled', read: asOptionalBoolean },
+              { name: 'entries', read: asOptionalWorldEntries },
+            ])
+            if (rejected.length > 0) {
+              sendJson(res, 400, { code: 'BAD_REQUEST', error: `Invalid field(s): ${rejected.join(', ')}` })
+              return
+            }
             const book = await assetStore.upsertWorldBook({
               name,
               ...(typeof body['id'] === 'string' ? { id: body['id'] } : {}),
@@ -870,6 +897,14 @@ export function registerTavernHttpRoutes(
           if (method === 'POST' && segs.length === 3 && seg2 === 'cursor') {
             const body = await readBoundedJson(req, res)
             if (body === null) return
+            const rejected = rejectedFields(body, [
+              { name: 'cursorIndex', read: asOptionalNumber },
+              { name: 'boundCardId', read: asOptionalStringOrNull },
+            ])
+            if (rejected.length > 0) {
+              sendJson(res, 400, { code: 'BAD_REQUEST', error: `Invalid field(s): ${rejected.join(', ')}` })
+              return
+            }
             const boundCardId = body['boundCardId']
             const script = await assetStore.updateScript(seg1, {
               ...(typeof body['cursorIndex'] === 'number' ? { cursorIndex: body['cursorIndex'] } : {}),
