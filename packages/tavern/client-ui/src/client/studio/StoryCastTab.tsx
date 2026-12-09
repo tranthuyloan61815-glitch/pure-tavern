@@ -123,12 +123,14 @@ export function StoryCastTab({
           className={css.input}
           value={scriptTitle}
           onChange={(e) => { setScriptTitle(e.target.value) }}
+          aria-label={t('story.scriptTitle')}
           placeholder={t('story.scriptTitle')}
         />
         <textarea
           className={css.textarea}
           value={scriptText}
           onChange={(e) => { setScriptText(e.target.value) }}
+          aria-label={t('story.scriptText')}
           placeholder={t('story.scriptText')}
         />
         <button type="button" className={`${css.btn} ${css.btnPrimary}`} disabled={busy} onClick={() => { void handleImportScript() }}>
@@ -171,12 +173,14 @@ export function StoryCastTab({
           className={css.input}
           value={memoryTitle}
           onChange={(e) => { setMemoryTitle(e.target.value) }}
+          aria-label={t('story.memoryTitle')}
           placeholder={t('story.memoryTitle')}
         />
         <textarea
           className={css.textarea}
           value={memoryContent}
           onChange={(e) => { setMemoryContent(e.target.value) }}
+          aria-label={t('story.memoryContent')}
           placeholder={t('story.memoryContent')}
         />
         <div className={css.row}>
@@ -217,6 +221,7 @@ export function StoryCastTab({
           className={css.input}
           value={castName}
           onChange={(e) => { setCastName(e.target.value) }}
+          aria-label={t('story.castName')}
           placeholder={t('story.castName')}
         />
         <input
@@ -224,6 +229,7 @@ export function StoryCastTab({
           className={css.input}
           value={castRole}
           onChange={(e) => { setCastRole(e.target.value) }}
+          aria-label={t('story.castRole')}
           placeholder={t('story.castRole')}
         />
         <input
@@ -231,6 +237,7 @@ export function StoryCastTab({
           className={css.input}
           value={castStyle}
           onChange={(e) => { setCastStyle(e.target.value) }}
+          aria-label={t('story.castStyle')}
           placeholder={t('story.castStyle')}
         />
         <div className={css.row}>

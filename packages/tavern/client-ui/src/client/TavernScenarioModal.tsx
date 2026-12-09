@@ -257,6 +257,7 @@ function TavernScenarioFormModal({
             data-modal-autofocus
             value={title}
             disabled={submitting || busy}
+            aria-label={t('scenario.namePlaceholder')}
             placeholder={t('scenario.namePlaceholder')}
             onChange={(e) => { setTitle(e.target.value) }}
           />
@@ -270,6 +271,7 @@ function TavernScenarioFormModal({
             rows={3}
             value={synopsis}
             disabled={submitting || busy}
+            aria-label={t('scenario.synopsisPlaceholder')}
             placeholder={t('scenario.synopsisPlaceholder')}
             onChange={(e) => { setSynopsis(e.target.value) }}
           />
@@ -388,6 +390,7 @@ function TavernScenarioFormModal({
               rows={3}
               value={rawScriptText}
               disabled={submitting || busy}
+              aria-label={t('scenario.scriptInlinePlaceholder')}
               placeholder={t('scenario.scriptInlinePlaceholder')}
               onChange={(e) => { setRawScriptText(e.target.value) }}
             />

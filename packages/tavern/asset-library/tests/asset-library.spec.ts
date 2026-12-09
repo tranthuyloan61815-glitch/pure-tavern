@@ -466,4 +466,48 @@ describe('@deepseek-ai/dsh-tavern-asset-library', () => {
       await rm(dir, { recursive: true, force: true })
     }
   })
+
+  it('keeps every entry when memory and cast writes run concurrently', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'tavern-mem-'))
+    try {
+      const store = new TavernAssetStore(dir)
+      await store.ensureReady()
+      // A whole-array rewrite read the file, changed it, and wrote it back, so
+      // concurrent callers each read the same array and the later write dropped
+      // the earlier change; a timestamp-only id also collided within a millisecond.
+      await Promise.all(
+        Array.from({ length: 10 }, (_, i) =>
+          store.upsertMemory('s1', { kind: 'note', title: `T${i}`, content: 'c', pinned: false })),
+      )
+      expect(await store.listMemories('s1')).toHaveLength(10)
+
+      const first = (await store.listMemories('s1'))[0]
+      await Promise.all([
+        store.upsertMemory('s1', { kind: 'note', title: 'NEW', content: 'n', pinned: false }),
+        store.deleteMemory('s1', first?.id ?? ''),
+      ])
+      const after = await store.listMemories('s1')
+      expect(after).toHaveLength(10)
+      expect(after.some(e => e.title === 'NEW')).toBe(true)
+      expect(after.some(e => e.id === first?.id)).toBe(false)
+
+      await Promise.all(
+        Array.from({ length: 5 }, (_, i) =>
+          store.upsertCastMember('s1', {
+            name: `NPC${i}`,
+            aliases: [],
+            roleSummary: 'r',
+            motivation: 'm',
+            personality: 'p',
+            appearance: 'a',
+            outfit: 'o',
+            speechStyle: 's',
+            relationships: 'rel',
+          })),
+      )
+      expect(await store.listCast('s1')).toHaveLength(5)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
 })

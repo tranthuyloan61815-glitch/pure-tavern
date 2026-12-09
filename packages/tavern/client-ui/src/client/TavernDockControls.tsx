@@ -272,6 +272,7 @@ export function TavernComposerDock({
         <button
           type="button"
           className={`${css.dockPill} ${candOpen ? css.dockPillAccent : ''}`}
+          aria-expanded={candOpen}
           onClick={() => { setCandOpen(prev => !prev) }}
         >
           {`✨ ${t('candidates.title')} (${candidates.length})`}
@@ -327,6 +328,7 @@ export function TavernComposerDock({
                 className={css.input}
                 value={candGuidance}
                 onChange={(e) => { setCandGuidance(e.target.value) }}
+                aria-label={t('candidates.guidancePlaceholder')}
                 placeholder={t('candidates.guidancePlaceholder')}
                 disabled={candBusy}
               />

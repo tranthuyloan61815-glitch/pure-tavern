@@ -157,6 +157,7 @@ export function ProfileThemeTab({
             className={css.input}
             value={qrLabel}
             onChange={(e) => { setQrLabel(e.target.value) }}
+            aria-label={t('quickReplies.label')}
             placeholder={t('quickReplies.label')}
           />
           <input
@@ -164,6 +165,7 @@ export function ProfileThemeTab({
             className={css.input}
             value={qrMessage}
             onChange={(e) => { setQrMessage(e.target.value) }}
+            aria-label={t('quickReplies.message')}
             placeholder={t('quickReplies.message')}
           />
           <button type="button" className={`${css.btn} ${css.btnPrimary}`} disabled={busy} onClick={() => { void addQuickReply() }}>

@@ -168,11 +168,15 @@ export function TavernStudioPanel({
           </div>
         </div>
       )}
-      <div className={css.tabBar}>
+      <div className={css.tabBar} role="tablist">
         {tabs.map(item => (
           <button
             key={item.key}
             type="button"
+            role="tab"
+            id={`tavern-studio-tab-${item.key}`}
+            aria-selected={subTab === item.key}
+            aria-controls={`tavern-studio-panel-${item.key}`}
             className={css.tabBtn}
             data-active={subTab === item.key}
             onClick={() => { setSubTab(item.key) }}
@@ -181,7 +185,12 @@ export function TavernStudioPanel({
           </button>
         ))}
       </div>
-      <div className={css.scrollBody}>
+      <div
+        className={css.scrollBody}
+        role="tabpanel"
+        id={`tavern-studio-panel-${subTab}`}
+        aria-labelledby={`tavern-studio-tab-${subTab}`}
+      >
         {statusMsg !== null && <div className={css.statusLine}>{statusMsg}</div>}
         {errorMsg !== null && <div className={css.errorLine}>{errorMsg}</div>}
 

@@ -88,6 +88,32 @@ async function assertStemFree(
   }
 }
 
+/** Serializes read-modify-write cycles per file inside this process. */
+const fileLocks = new Map<string, Promise<unknown>>()
+
+/**
+ * Run a read-modify-write cycle against one file with no interleaving.
+ *
+ * A whole-array rewrite read the file, changed it, and wrote it back, so two
+ * concurrent callers — background settlement and a user delete — both read the
+ * same array and the second write dropped the first change. Queueing per path
+ * makes the second caller read what the first wrote.
+ * @param filePath - File the cycle reads and writes.
+ * @param cycle - The read-modify-write work.
+ * @returns Whatever `cycle` returns.
+ */
+async function withFileLock<T>(filePath: string, cycle: () => Promise<T>): Promise<T> {
+  const previous = fileLocks.get(filePath) ?? Promise.resolve()
+  // A rejected predecessor must not reject this cycle; only its completion matters.
+  const next = previous.then(cycle, cycle)
+  fileLocks.set(filePath, next)
+  try {
+    return await next
+  } finally {
+    if (fileLocks.get(filePath) === next) fileLocks.delete(filePath)
+  }
+}
+
 /**
  * Write a file so a reader never observes a partial value.
  *
@@ -883,30 +909,38 @@ export class TavernAssetStore {
     sessionId: string,
     entry: Omit<TavernMemoryEntry, 'id' | 'sessionId' | 'createdAt' | 'updatedAt'> & { id?: string },
   ): Promise<TavernMemoryEntry> {
-    const all = await this.listMemories(sessionId)
-    const now = Date.now()
-    const id = safeId(entry.id ?? `mem-${now}`, 'mem')
-    const idx = all.findIndex(m => m.id === id)
-    const existing = idx >= 0 ? all[idx] : undefined
-    const next: TavernMemoryEntry = {
-      ...entry,
-      id,
-      sessionId,
-      createdAt: existing !== undefined ? existing.createdAt : now,
-      updatedAt: now,
-    }
-    const updated = idx >= 0 ? all.map((m, i) => (i === idx ? next : m)) : [...all, next]
-    await atomicWriteFile(join(this.dirs.memories, `${safeId(sessionId)}.json`), JSON.stringify(updated, null, 2))
-    return next
+    const filePath = join(this.dirs.memories, `${safeId(sessionId)}.json`)
+    return withFileLock(filePath, async () => {
+      const all = await this.listMemories(sessionId)
+      const now = Date.now()
+      // A timestamp alone collides when two entries are written in the same
+      // millisecond, so a random suffix keeps the second from overwriting the first.
+      const id = safeId(entry.id ?? `mem-${now}-${randomUUID().slice(0, 8)}`, 'mem')
+      const idx = all.findIndex(m => m.id === id)
+      const existing = idx >= 0 ? all[idx] : undefined
+      const next: TavernMemoryEntry = {
+        ...entry,
+        id,
+        sessionId,
+        createdAt: existing !== undefined ? existing.createdAt : now,
+        updatedAt: now,
+      }
+      const updated = idx >= 0 ? all.map((m, i) => (i === idx ? next : m)) : [...all, next]
+      await atomicWriteFile(filePath, JSON.stringify(updated, null, 2))
+      return next
+    })
   }
 
   /** Delete one memory entry by id from a session. */
   async deleteMemory(sessionId: string, memoryId: string): Promise<boolean> {
-    const all = await this.listMemories(sessionId)
-    const next = all.filter(m => m.id !== memoryId)
-    if (next.length === all.length) return false
-    await atomicWriteFile(join(this.dirs.memories, `${safeId(sessionId)}.json`), JSON.stringify(next, null, 2))
-    return true
+    const filePath = join(this.dirs.memories, `${safeId(sessionId)}.json`)
+    return withFileLock(filePath, async () => {
+      const all = await this.listMemories(sessionId)
+      const next = all.filter(m => m.id !== memoryId)
+      if (next.length === all.length) return false
+      await atomicWriteFile(filePath, JSON.stringify(next, null, 2))
+      return true
+    })
   }
 
   /** List NPC cast members tracked in a session. */
@@ -921,20 +955,23 @@ export class TavernAssetStore {
     sessionId: string,
     member: Omit<TavernCastMember, 'id' | 'sessionId' | 'updatedAt'> & { id?: string },
   ): Promise<TavernCastMember> {
-    const all = await this.listCast(sessionId)
-    const now = Date.now()
-    const id = safeId(member.id ?? member.name.toLowerCase().replace(/\s+/g, '-'), 'cast')
-    const idx = all.findIndex(m => m.id === id || m.name === member.name)
-    const existing = idx >= 0 ? all[idx] : undefined
-    const next: TavernCastMember = {
-      ...member,
-      id: existing !== undefined ? existing.id : id,
-      sessionId,
-      updatedAt: now,
-    }
-    const updated = idx >= 0 ? all.map((m, i) => (i === idx ? next : m)) : [...all, next]
-    await atomicWriteFile(join(this.dirs.cast, `${safeId(sessionId)}.json`), JSON.stringify(updated, null, 2))
-    return next
+    const filePath = join(this.dirs.cast, `${safeId(sessionId)}.json`)
+    return withFileLock(filePath, async () => {
+      const all = await this.listCast(sessionId)
+      const now = Date.now()
+      const id = safeId(member.id ?? member.name.toLowerCase().replace(/\s+/g, '-'), 'cast')
+      const idx = all.findIndex(m => m.id === id || m.name === member.name)
+      const existing = idx >= 0 ? all[idx] : undefined
+      const next: TavernCastMember = {
+        ...member,
+        id: existing !== undefined ? existing.id : id,
+        sessionId,
+        updatedAt: now,
+      }
+      const updated = idx >= 0 ? all.map((m, i) => (i === idx ? next : m)) : [...all, next]
+      await atomicWriteFile(filePath, JSON.stringify(updated, null, 2))
+      return next
+    })
   }
 
   // ---- Cross-Session User Profile (3-state + Per-Session Freeze) ----

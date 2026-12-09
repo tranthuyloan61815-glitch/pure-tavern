@@ -63,6 +63,7 @@ export function PresetsTab({ presets, t, onReload, onStatus, onError }: PresetsT
           className={css.input}
           value={name}
           onChange={(e) => { setName(e.target.value) }}
+          aria-label={t('presets.name')}
           placeholder={t('presets.name')}
         />
         <div className={css.row}>
@@ -83,6 +84,7 @@ export function PresetsTab({ presets, t, onReload, onStatus, onError }: PresetsT
           className={css.textarea}
           value={mainPrompt}
           onChange={(e) => { setMainPrompt(e.target.value) }}
+          aria-label={t('presets.systemPrompt')}
           placeholder={t('presets.systemPrompt')}
         />
         <button type="button" className={`${css.btn} ${css.btnPrimary}`} disabled={busy} onClick={() => { void handleSave() }}>

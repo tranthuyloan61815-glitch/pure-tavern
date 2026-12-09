@@ -327,6 +327,7 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, t }: Tav
               className={css.input}
               value={guideInput}
               onChange={(e) => { setGuideInput(e.target.value) }}
+              aria-label={t('status.guidePlaceholder')}
               placeholder={t('status.guidePlaceholder')}
             />
             <button type="button" className={`${css.btn} ${css.btnPrimary}`} disabled={loading} onClick={() => { void addGuide() }}>
@@ -488,6 +489,7 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, t }: Tav
               className={css.textarea}
               value={scriptInput}
               onChange={(e) => { setScriptInput(e.target.value) }}
+              aria-label={t('mvu.scriptPlaceholder')}
               placeholder={t('mvu.scriptPlaceholder')}
             />
             <div className={css.row}>
@@ -504,6 +506,7 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, t }: Tav
                 className={css.input}
                 value={slashInput}
                 onChange={(e) => { setSlashInput(e.target.value) }}
+                aria-label={t('mvu.slashPlaceholder')}
                 placeholder={t('mvu.slashPlaceholder')}
               />
               <button type="button" className={css.btn} onClick={() => { void runSlash() }} disabled={loading}>

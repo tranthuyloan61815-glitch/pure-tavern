@@ -164,6 +164,7 @@ export function TavernQuickStartModal({
               className={css.input}
               value={userName}
               onChange={(e) => { setUserName(e.target.value) }}
+              aria-label={t('quickstart.playerNamePlaceholder')}
               placeholder={t('quickstart.playerNamePlaceholder')}
               disabled={busy}
             />

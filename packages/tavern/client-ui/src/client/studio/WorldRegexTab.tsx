@@ -123,6 +123,7 @@ export function WorldRegexTab({
           className={css.input}
           value={bookName}
           onChange={(e) => { setBookName(e.target.value) }}
+          aria-label={t('world.bookName')}
           placeholder={t('world.bookName')}
         />
         <input
@@ -130,12 +131,14 @@ export function WorldRegexTab({
           className={css.input}
           value={keysText}
           onChange={(e) => { setKeysText(e.target.value) }}
+          aria-label={t('world.keys')}
           placeholder={t('world.keys')}
         />
         <textarea
           className={css.textarea}
           value={entryContent}
           onChange={(e) => { setEntryContent(e.target.value) }}
+          aria-label={t('world.content')}
           placeholder={t('world.content')}
         />
         <button type="button" className={`${css.btn} ${css.btnPrimary}`} disabled={busy} onClick={() => { void saveWorldEntry() }}>
@@ -166,6 +169,7 @@ export function WorldRegexTab({
           className={css.input}
           value={ruleName}
           onChange={(e) => { setRuleName(e.target.value) }}
+          aria-label={t('regex.name')}
           placeholder={t('regex.name')}
         />
         <input
@@ -173,6 +177,7 @@ export function WorldRegexTab({
           className={css.input}
           value={findRegex}
           onChange={(e) => { setFindRegex(e.target.value) }}
+          aria-label={t('regex.find')}
           placeholder={t('regex.find')}
         />
         <input
@@ -180,6 +185,7 @@ export function WorldRegexTab({
           className={css.input}
           value={replaceString}
           onChange={(e) => { setReplaceString(e.target.value) }}
+          aria-label={t('regex.replace')}
           placeholder={t('regex.replace')}
         />
         <button type="button" className={`${css.btn} ${css.btnPrimary}`} disabled={busy} onClick={() => { void saveRegexRule() }}>
@@ -190,6 +196,7 @@ export function WorldRegexTab({
           className={css.input}
           value={testInput}
           onChange={(e) => { setTestInput(e.target.value) }}
+          aria-label={t('regex.testInput')}
           placeholder={t('regex.testInput')}
         />
         {testInput !== '' && <div className={css.statusLine}>{t('regex.preview', { text: regexPreview })}</div>}
