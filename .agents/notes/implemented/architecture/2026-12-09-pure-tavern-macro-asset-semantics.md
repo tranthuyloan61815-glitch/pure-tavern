@@ -58,4 +58,4 @@ A macro assignment takes effect once per turn rather than once per assembly step
 
 Asset ids that would collide on a derived stem are rejected instead of overwriting, and concurrent writes to one file cannot lose an update within a store. Two store instances at one root can still interleave, and that is recorded as unsupported rather than defended.
 
-The placement stage semantics, the newest-turn rule, and the stem guard each have direct tests; the 400 path that rejects an invalid request field does not yet, and `readRegexRuleInput` has no field-level test.
+The placement stage semantics, the newest-turn rule, and the stem guard each have direct tests. The routes that reject an invalid request field are covered for presets, themes, regex rules, and the profile, including a control that an absent field is not an invalid one.

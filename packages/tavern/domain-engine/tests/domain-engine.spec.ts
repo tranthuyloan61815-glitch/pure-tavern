@@ -572,11 +572,27 @@ describe('@deepseek-ai/dsh-tavern-domain-engine security & core domain', () => {
     }
   })
 
-  it('drops a nested request field whose element is malformed', async () => {
+  it('rejects a nested request field whose element is malformed', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'dsh-tavern-http-nested-'))
     tempDirs.push(dir)
     const ctx = new Context()
     await ctx.plugin(WebServer, { host: '127.0.0.1', port: 0 })
+    // The routes require an owner connection; without this the handler never
+    // runs and every request answers 404, which an earlier version of this test
+    // accepted as "not a server error".
+    type MockBrowserAuth = ConstructorParameters<typeof HostConnectionService>[2]
+    const fakeAuth: MockBrowserAuth = Object.assign({} as MockBrowserAuth, {
+      isAuthenticated: () => true,
+      authenticateApi: () => undefined,
+      authorizeConnect: () => undefined,
+      authorizeIndex: () => true,
+      authenticatedUrl: (u: string) => u,
+    } satisfies Partial<MockBrowserAuth>)
+    await ctx.plugin((inner) => {
+      const service = new HostConnectionService(inner, ['127.0.0.1'], fakeAuth)
+      service.admit = () => ({ peer: service.browserPeer })
+    })
+    await ctx.plugin(LlmRuntime)
     await ctx.plugin(SessionStore)
     await ctx.plugin(TavernAssetLibrary, { dataDir: dir })
     await ctx.plugin(TavernDomainEngine)
@@ -603,8 +619,9 @@ describe('@deepseek-ai/dsh-tavern-domain-engine security & core domain', () => {
       })
 
     try {
-      // A prompt entry with a role outside the union must not be stored as
-      // whatever the body happened to contain.
+      // A prompt entry with a role outside the union is rejected rather than
+      // stored as whatever the body happened to contain, and rather than
+      // silently keeping the previous value under a 200.
       const badPrompts = await callHttp(
         'POST',
         '/api/tavern/presets',
@@ -613,23 +630,53 @@ describe('@deepseek-ai/dsh-tavern-domain-engine security & core domain', () => {
           prompts: [{ identifier: 'x', name: 'X', role: 'wizard', content: 'c', enabled: true }],
         }),
       )
-      expect(badPrompts.status).toBeLessThan(500)
+      expect(badPrompts.status).toBe(400)
+      expect(String(badPrompts.json['error'])).toContain('prompts')
       const listed = await callHttp('GET', '/api/tavern/presets')
       const stored = (listed.json['presets'] as { name: string; prompts?: unknown[] }[] | undefined)
         ?.find(p => p.name === 'Bad prompts')
-      expect(stored?.prompts).toBeUndefined()
+      expect(stored).toBeUndefined()
 
-      // A theme variable record holding a non-string value is dropped the same way.
+      // A theme variable record holding a non-string value is rejected the same way.
       const badTheme = await callHttp(
         'POST',
         '/api/tavern/themes',
         JSON.stringify({ name: 'Bad theme', variables: { count: 5 } }),
       )
-      expect(badTheme.status).toBeLessThan(500)
+      expect(badTheme.status).toBe(400)
+      expect(String(badTheme.json['error'])).toContain('variables')
       const themes = await callHttp('GET', '/api/tavern/themes')
       const storedTheme = (themes.json['themes'] as { name: string; variables?: unknown }[] | undefined)
         ?.find(t => t.name === 'Bad theme')
-      expect(storedTheme?.variables).toBeUndefined()
+      expect(storedTheme).toBeUndefined()
+
+      // A regex rule whose placement is not a number array is rejected too, and
+      // the valid fields beside it do not make the request succeed.
+      const badRule = await callHttp(
+        'POST',
+        '/api/tavern/regex',
+        JSON.stringify({ scriptName: 'Bad rule', findRegex: '/x/g', placement: ['two'] }),
+      )
+      expect(badRule.status).toBe(400)
+      expect(String(badRule.json['error'])).toContain('placement')
+
+      // An absent field is not an invalid one: this request still succeeds.
+      const goodRule = await callHttp(
+        'POST',
+        '/api/tavern/regex',
+        JSON.stringify({ scriptName: 'Good rule', findRegex: '/x/g' }),
+      )
+      expect(goodRule.status).toBe(200)
+
+      // A profile answer array with a missing field is rejected rather than
+      // dropped, so the stored answers cannot silently stay as they were.
+      const badProfile = await callHttp(
+        'POST',
+        '/api/tavern/profile',
+        JSON.stringify({ rawAnswers: [{ id: 'a', topic: 't', question: 'q' }] }),
+      )
+      expect(badProfile.status).toBe(400)
+      expect(String(badProfile.json['error'])).toContain('rawAnswers')
     } finally {
       await ctx.fiber.dispose()
     }
