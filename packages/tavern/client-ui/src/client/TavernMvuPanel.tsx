@@ -126,8 +126,10 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, t }: Tav
       const next = await tavernApi.updateSettings(activeSessionId, patch)
       setBackground(prev => prev === null ? null : { ...prev, settings: next })
     } catch (error: unknown) {
-      setErrorText(error instanceof Error ? error.message : String(error))
+      // Re-read first: reload clears the error line, so setting it afterwards is
+      // the only order that leaves the message on screen.
       await reload()
+      setErrorText(error instanceof Error ? error.message : String(error))
     }
   }
 
@@ -138,13 +140,15 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, t }: Tav
    * it and re-reads, so the controls match the session again.
    */
   const runAction = async (action: () => Promise<unknown>): Promise<void> => {
+    let failure: string | null = null
     try {
       await action()
     } catch (error: unknown) {
-      setErrorText(error instanceof Error ? error.message : String(error))
-    } finally {
-      await reload()
+      failure = error instanceof Error ? error.message : String(error)
     }
+    await reload()
+    // After the re-read, or reload clears it.
+    if (failure !== null) setErrorText(failure)
   }
 
   const addGuide = async () => {
@@ -178,8 +182,8 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, t }: Tav
     try {
       setGuides(await tavernApi.saveGuides(activeSessionId, next))
     } catch (error: unknown) {
-      setErrorText(error instanceof Error ? error.message : String(error))
       await reload()
+      setErrorText(error instanceof Error ? error.message : String(error))
     }
   }
 
