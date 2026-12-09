@@ -148,6 +148,16 @@ export function extractMvuUpdateRules(entries: readonly TavernWorldInfoEntry[] =
   return rules.join('\n\n')
 }
 
+/**
+ * Parse one MVU command operand.
+ *
+ * Model-written commands use JavaScript object literals with bare keys
+ * (`{sword: 1}`), which `JSON.parse` rejects; those keys are quoted before the
+ * parse so an inventory assignment lands as an object rather than as its source
+ * text. Single-quoted strings are already handled by the fallback below.
+ * @param raw - Raw operand text.
+ * @returns The parsed value, or the trimmed text when it is not a literal.
+ */
 function parseJsLiteral(raw: string): unknown {
   const s = raw.trim()
   if (!s) return undefined
@@ -162,6 +172,15 @@ function parseJsLiteral(raw: string): unknown {
     if (cleaned === 'false') return false
     if (cleaned === 'null') return null
     if (/^-?\d+(?:\.\d+)?$/u.test(cleaned)) return Number(cleaned)
+    // A bare-key object literal: quote each identifier key and retry.
+    if (cleaned.startsWith('{') && cleaned.endsWith('}')) {
+      const quoted = cleaned.replace(/([{,]\s*)([A-Za-z_$][\w$]*)\s*:/gu, '$1"$2":')
+      try {
+        return JSON.parse(quoted)
+      } catch {
+        return cleaned
+      }
+    }
     return cleaned
   }
 }

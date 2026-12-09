@@ -333,7 +333,10 @@ export function sanitizeTavernCss(rawCss: string, scopeSelector: string): string
     i = j
     if (prelude.startsWith('@')) {
       const lowerPrelude = prelude.toLowerCase()
-      if (lowerPrelude.startsWith('@media') && !/[<>;url(]/iu.test(prelude)) {
+      // Reject a prelude that could break out of the rule or reference an external
+      // resource. The character class must stay a class: spelling `url(` inside one
+      // rejects any prelude containing u, r, or l, which drops every @media rule.
+      if (lowerPrelude.startsWith('@media') && !/[<>;]/u.test(prelude) && !/\burl\s*\(/iu.test(prelude)) {
         const inner = sanitizeTavernCss(body, scopeSelector)
         if (inner) out.push(`${prelude} {\n${inner}\n}`)
       }

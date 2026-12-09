@@ -24,7 +24,8 @@ import { afterEach, describe, expect, it } from 'vitest'
 import TavernDomainEngine from '../src/index.ts'
 import { MAX_TAVERN_BODY_BYTES } from '../src/http-routes.ts'
 import { applyMvuCommands, extractInitVar, extractMvuUpdateRules, parseInlineMvuCommands } from '../src/mvu-engine.ts'
-import { expandDynamicMacros, isTavernFalsy } from '../src/macro-slash.ts'
+import { ConfigSchema, DEFAULT_TAVERN_CONFIG } from '../src/config.ts'
+import { expandDynamicMacros, expandDynamicMacrosWithOps, isTavernFalsy } from '../src/macro-slash.ts'
 import { evaluateNarrativeDamper, mergeWorldInfoEntries } from '../src/preset-engine.ts'
 import { computeMacroVarOpsCommit } from '../src/prompt-assembler.ts'
 import { applyTavernRegex, hasCatastrophicBacktracking } from '../src/regex-engine.ts'
@@ -682,5 +683,80 @@ describe('@deepseek-ai/dsh-tavern-domain-engine security & core domain', () => {
     ]
     const commit = computeMacroVarOpsCommit(events, [], 0, [{ op: 'set', path: 'counter', value: 1 }])
     expect(commit?.nextVariables).toEqual({ gold: 8, counter: 1 })
+  })
+
+  it('never writes a global shorthand into the session variable tree', () => {
+    // There is no cross-session store to commit a global write into, so an
+    // assignment through `$` would land in the local tree and change what the
+    // next read of `$name` returns. Reads still work.
+    expect(expandDynamicMacrosWithOps('{{$g = 7}}', { globalVars: {} }).varOps).toEqual([])
+    expect(expandDynamicMacrosWithOps('{{$g++}}', { globalVars: {} }).varOps).toEqual([])
+    expect(expandDynamicMacros('{{$g}}', { globalVars: { g: 'G' } })).toBe('G')
+    expect(expandDynamicMacrosWithOps('{{.x = 1}}', {}).varOps).toEqual([{ op: 'set', path: 'x', value: 1 }])
+  })
+
+  it('keeps a shorthand carrying an operator SillyTavern does not define literal', () => {
+    // The upstream lexer defines fifteen operators; `&&=` and a bare `|` are not
+    // among them, so they must not parse and then silently emit nothing.
+    expect(expandDynamicMacros('{{.a &&= 5}}', { vars: { a: 1 } })).toBe('{{.a &&= 5}}')
+    expect(expandDynamicMacros('{{.a | f}}', { vars: { a: 1 } })).toBe('{{.a | f}}')
+    // The fifteen that are defined still evaluate.
+    expect(expandDynamicMacros('{{.a == 1}}', { vars: { a: 1 } })).toBe('true')
+    expect(expandDynamicMacros('{{.a++}}', { vars: { a: 1 } })).toBe('2')
+  })
+
+  it('bounds a space or newline run so one macro cannot fill a prompt', () => {
+    expect(expandDynamicMacros('{{space::99999}}', {}).length).toBeLessThanOrEqual(4096)
+    expect(expandDynamicMacros('{{newline::99999}}', {}).length).toBeLessThanOrEqual(4096)
+    expect(expandDynamicMacros('{{space::3}}', {})).toBe('   ')
+  })
+
+  it('reports the local date, not the UTC one', () => {
+    // `toISOString()` reads a day early for a player east of Greenwich late at
+    // night; `{{time}}` already used the local zone.
+    const out = expandDynamicMacros('{{date}} {{time}}', { now: new Date('2026-12-10T01:30:00+08:00') })
+    expect(out).toBe('2026-12-10 01:30')
+  })
+
+  it('parses a bare-key object literal in an MVU assignment', () => {
+    // Model-written commands use `{sword: 1}`, which JSON.parse rejects; without
+    // quoting the keys the value landed as its own source text.
+    const cmds = parseInlineMvuCommands('<UpdateVariable>_.set("inv", {sword:1,shield:2})</UpdateVariable>')
+    expect(cmds[0]?.value).toEqual({ sword: 1, shield: 2 })
+    const nested = parseInlineMvuCommands('<UpdateVariable>_.set("o", {a:{b:1}})</UpdateVariable>')
+    expect(nested[0]?.value).toEqual({ a: { b: 1 } })
+  })
+
+  it('keeps an @media rule that has no url() reference', () => {
+    // The prelude check was a character class containing u, r, and l, so every
+    // @media rule matched it and was dropped whole.
+    expect(sanitizeTavernCss('@media screen { .a { color: red; } }', '.scope')).toContain('@media screen')
+    expect(sanitizeTavernCss('@media (min-width:600px) { .a { color: red; } }', '.scope'))
+      .toContain('@media (min-width:600px)')
+    // A url() reference is still refused.
+    expect(sanitizeTavernCss('@media screen { .a { background: url(http://x); } }', '.scope')).toBe('')
+  })
+
+  it('drops an elapsed World Info timed window instead of carrying it forward', () => {
+    const entry: TavernWorldInfoEntry = {
+      id: 'e1', comment: 'S', keys: ['lantern'], secondaryKeys: [], content: 'C', enabled: true,
+      constant: false, selective: false, selectiveLogic: 0, order: 100, depth: 4,
+      position: 'before_char', role: 'system', probability: 100, sticky: 2,
+    }
+    let state = evaluateWorldInfo({ entries: [entry], messages: ['lantern'] }).nextTimedState
+    expect(Object.keys(state.entries)).toEqual(['e1'])
+    for (let i = 0; i < 50; i++) {
+      state = evaluateWorldInfo({ entries: [entry], messages: ['nothing'], timedState: state }).nextTimedState
+    }
+    // The state is written to the session log every turn, so an elapsed window
+    // left in it grew the log without bound.
+    expect(state.entries).toEqual({})
+  })
+
+  it('rejects a negative tunable instead of silently changing what it means', () => {
+    expect(() => ConfigSchema({ memoryTopN: -1 })).toThrow()
+    expect(() => ConfigSchema({ diceLimit: 0 })).toThrow()
+    expect(() => ConfigSchema({ continueTailChars: -100 })).toThrow()
+    expect(ConfigSchema({}).memoryTopN).toBe(DEFAULT_TAVERN_CONFIG.memoryTopN)
   })
 })

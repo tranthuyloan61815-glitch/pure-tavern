@@ -199,10 +199,22 @@ export function splitListArgument(list: string): readonly string[] {
     .filter(Boolean)
 }
 
-/** Parse a positive integer argument, falling back to `fallback`. */
+/** Largest run of spaces or newlines one `{{space}}` / `{{newline}}` call emits. */
+const MAX_REPEAT_COUNT = 4096
+
+/**
+ * Parse a positive integer argument, falling back to `fallback` and capped.
+ *
+ * The cap keeps one macro call from filling a prompt: `{{space::99999999}}` would
+ * otherwise emit that many characters before any other text is reached.
+ * @param raw - Raw argument text.
+ * @param fallback - Count used when the argument is absent or not a positive number.
+ * @returns A count between 1 and {@link MAX_REPEAT_COUNT}.
+ */
 function positiveCount(raw: string | undefined, fallback: number): number {
   const parsed = Number((raw ?? '').trim())
-  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : fallback
+  if (!Number.isFinite(parsed) || parsed <= 0) return fallback
+  return Math.min(MAX_REPEAT_COUNT, Math.floor(parsed))
 }
 
 /** One parsed variable-shorthand expression. */
@@ -230,7 +242,12 @@ export interface VariableExpression {
 /** Scope prefix, then the variable name. */
 const VARIABLE_HEAD = /^([.$])\s*([A-Za-z][\w-]*[\w]|[A-Za-z])\s*/u
 /** Comparison, logical, and assignment operators, longest first. */
+// The set is SillyTavern's own, from the Operators block in MacroLexer.js:
+// `++ -- ??= ?? ||= || -= == != >= > <= < += =`. `&&=` and a bare `|` are not
+// in it, so including them here made `{{.a &&= 5}}` parse and then silently
+// emit nothing; left out, it stays literal as it does upstream.
 const VARIABLE_OPERATOR = /(\|\|=|&&=|\?\?=|\|\||\?\?|==|!=|>=|<=|\+\+|--|\+=|-=|\||=|>|<)/u
+const SUPPORTED_VARIABLE_OPERATOR = /^(?:\|\|=|\?\?=|\|\||\?\?|==|!=|>=|<=|\+\+|--|\+=|-=|=|>|<)$/u
 /** Everything a variable shorthand may carry after its operator. */
 const VARIABLE_OPERAND = /([\s\S]*)$/u
 
@@ -243,6 +260,8 @@ export function parseVariableExpression(inner: string): VariableExpression | nul
   if (rest === '') return { scope, name, operand: '' }
   const operatorMatch = VARIABLE_OPERATOR.exec(rest)
   if (operatorMatch === null || operatorMatch.index !== 0) return null
+  // A shorthand carrying an operator SillyTavern does not define stays literal.
+  if (!SUPPORTED_VARIABLE_OPERATOR.test(operatorMatch[0])) return null
   const operand = VARIABLE_OPERAND.exec(rest.slice(operatorMatch[0].length))?.[1] ?? ''
   return { scope, name, operator: operatorMatch[0], operand: operand.trim() }
 }
@@ -261,6 +280,15 @@ export function evaluateVariableExpression(expression: VariableExpression, runti
   const source = expression.scope === 'global' ? runtime.globalVars : runtime.vars
   const current = getByPath(source, expression.name)
   const resolveOperand = (): string => runtime.resolve(expression.operand)
+
+  // A mutation is an MVU command against the session's own variable tree. Pure
+  // Tavern has no cross-session global store to commit into, so writing through
+  // the `$` shorthand would silently land in the local tree and change what the
+  // next read of `$name` returns. Reads and comparisons still work.
+  const mutates = expression.operator === '=' || expression.operator === '++'
+    || expression.operator === '--' || expression.operator === '+=' || expression.operator === '-='
+    || expression.operator === '||=' || expression.operator === '??='
+  if (mutates && expression.scope === 'global') return ''
 
   switch (expression.operator) {
     case undefined:
@@ -361,7 +389,16 @@ registerFieldMacro('scenario', r => r.scenario)
 registerFieldMacro('personality', r => r.personality)
 registerFieldMacro('description', r => r.description)
 registerFieldMacro('pipe', r => r.pipe)
-registerFieldMacro('date', r => r.now.toISOString().slice(0, 10))
+/** Format a Date as `YYYY-MM-DD` in the local time zone. */
+function localDate(now: Date): string {
+  const month = String(now.getMonth() + 1).padStart(2, '0')
+  const day = String(now.getDate()).padStart(2, '0')
+  return `${String(now.getFullYear())}-${month}-${day}`
+}
+
+// Both use the local time zone: `toISOString()` would report a UTC date, which
+// reads a day early for a player east of Greenwich late at night.
+registerFieldMacro('date', r => localDate(r.now))
 registerFieldMacro('time', r => r.now.toTimeString().slice(0, 5))
 registerFieldMacro('noop', () => '')
 registerVariableMacro('getvar', 'local')

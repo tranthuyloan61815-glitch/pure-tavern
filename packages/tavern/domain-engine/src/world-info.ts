@@ -95,7 +95,15 @@ export function evaluateWorldInfo(opts: EvaluateWorldInfoOptions): WorldInfoEval
 
   const enabled = opts.entries.filter(e => e.enabled && e.content.trim() !== '')
   const activatedMap = new Map<string, TavernWorldInfoEntry>()
-  const nextTimedEntries: Record<string, TavernWorldTimedEntryState> = { ...prevTimed }
+  // Drop windows that have already elapsed. Carrying them forward kept every
+  // entry that ever fired in the timed state, and that state is written to the
+  // session log each turn, so a long conversation grew without bound.
+  const nextTimedEntries: Record<string, TavernWorldTimedEntryState> = {}
+  for (const [id, timed] of Object.entries(prevTimed)) {
+    if (timed.stickyUntilTurn >= turn || timed.cooldownUntilTurn >= turn) {
+      nextTimedEntries[id] = timed
+    }
+  }
 
   const corpusFor = (depthLimit: number, extraTexts: readonly string[]): string => {
     const recent = depthLimit <= 0 ? [] : opts.messages.slice(-depthLimit)
