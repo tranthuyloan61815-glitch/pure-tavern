@@ -93,7 +93,12 @@ function TavernScenarioFormModal({
   const [submitting, setSubmitting] = useState(false)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
 
+  const loadSeqRef = useRef(0)
   const loadFormOptions = useCallback(async () => {
+    // Editing A then B: A's in-flight response must not overwrite B's form, or a
+    // later save writes A's settings into B's workspace. Each run claims a
+    // sequence number and only the newest one may apply.
+    const seq = ++loadSeqRef.current
     setLoadingAssets(true)
     setErrorMsg(null)
     try {
@@ -107,6 +112,7 @@ function TavernScenarioFormModal({
           ? tavernApi.getScenario(workspaceId).catch(() => null)
           : Promise.resolve(null),
       ])
+      if (seq !== loadSeqRef.current) return
       setCards(nextCards)
       setPresets(nextPresets)
       setWorldBooks(nextBooks)
@@ -134,15 +140,17 @@ function TavernScenarioFormModal({
         setRawScriptText('')
       }
     } catch (error: unknown) {
+      if (seq !== loadSeqRef.current) return
       setErrorMsg(error instanceof Error ? error.message : String(error))
     } finally {
-      setLoadingAssets(false)
+      if (seq === loadSeqRef.current) setLoadingAssets(false)
     }
   }, [initialTitle, mode, workspaceId])
 
   useEffect(() => {
     if (!open) return
     void loadFormOptions()
+    return () => { loadSeqRef.current += 1 }
   }, [open, loadFormOptions])
 
   const handleImportCardFile = async (e: ChangeEvent<HTMLInputElement>): Promise<void> => {

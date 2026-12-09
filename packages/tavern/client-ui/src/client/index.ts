@@ -121,18 +121,24 @@ export function apply(ctx: ClientContext): void {
   const scenarioEditTarget = createSnapshotStore<TavernScenarioEditTarget | null>(null)
   const quickStartTarget = createSnapshotStore<TavernQuickStartTarget | null>(null)
 
+  let refreshSeq = 0
   const refreshScenarioMetadata = async (): Promise<void> => {
+    // Several paths trigger this concurrently (boot, a scenario change, a card
+    // import). Without a sequence guard a slow earlier response can land after a
+    // newer one and publish a stale list.
+    const seq = ++refreshSeq
     try {
       const [nextScenarios, nextCards, nextPresets] = await Promise.all([
         tavernApi.listScenarios(),
         tavernApi.listCards(),
         tavernApi.listPresets(),
       ])
+      if (seq !== refreshSeq) return
       scenariosStore.set(nextScenarios)
       cardsStore.set(nextCards)
       presetsStore.set(nextPresets)
     } catch {
-      // 忽略启动阶段网络暂态波动
+      // A boot-time refresh races the backend coming up; the next trigger refetches.
     }
   }
 

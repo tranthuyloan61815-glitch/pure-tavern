@@ -129,6 +129,22 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, t }: Tav
     }
   }
 
+  /**
+   * Run a server action, then re-read.
+   *
+   * A rejection must not become an unhandled promise rejection: the panel reports
+   * it and re-reads, so the controls match the session again.
+   */
+  const runAction = async (action: () => Promise<unknown>): Promise<void> => {
+    try {
+      await action()
+    } catch (error: unknown) {
+      setErrorText(error instanceof Error ? error.message : String(error))
+    } finally {
+      await reload()
+    }
+  }
+
   const addGuide = async () => {
     const text = guideInput.trim()
     if (!text) return
@@ -149,16 +165,28 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, t }: Tav
     }
   }
 
+  /**
+   * Write a guide list and adopt the stored answer.
+   *
+   * A failure surfaces and the guides are re-read, as `applySettings` does: a
+   * control that stays where the user put it while the server refused the change
+   * silently disagrees with the session.
+   */
+  const commitGuides = async (next: readonly TavernSessionGuideItem[]): Promise<void> => {
+    try {
+      setGuides(await tavernApi.saveGuides(activeSessionId, next))
+    } catch (error: unknown) {
+      setErrorText(error instanceof Error ? error.message : String(error))
+      await reload()
+    }
+  }
+
   const toggleGuide = async (id: string) => {
-    const next = guides.map(g => g.id === id ? { ...g, enabled: !g.enabled } : g)
-    const saved = await tavernApi.saveGuides(activeSessionId, next).catch(() => next)
-    setGuides(saved)
+    await commitGuides(guides.map(g => g.id === id ? { ...g, enabled: !g.enabled } : g))
   }
 
   const removeGuide = async (id: string) => {
-    const next = guides.filter(g => g.id !== id)
-    const saved = await tavernApi.saveGuides(activeSessionId, next).catch(() => next)
-    setGuides(saved)
+    await commitGuides(guides.filter(g => g.id !== id))
   }
 
   const applyMutation = useCallback(async () => {
@@ -351,7 +379,7 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, t }: Tav
               type="button"
               className={css.btn}
               disabled={loading}
-              onClick={() => { void tavernApi.retrySettlement(activeSessionId).then(() => reload()) }}
+              onClick={() => { void runAction(() => tavernApi.retrySettlement(activeSessionId)) }}
             >
               {t('status.retrySettlement')}
             </button>
@@ -399,7 +427,7 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, t }: Tav
                 type="button"
                 className={css.btn}
                 disabled={loading || activeScript.cursorIndex <= 0}
-                onClick={() => { void tavernApi.updateScriptCursor(activeScript.id, activeScript.cursorIndex - 1).then(() => reload()) }}
+                onClick={() => { void runAction(() => tavernApi.updateScriptCursor(activeScript.id, activeScript.cursorIndex - 1)) }}
               >
                 {t('story.prevChunk')}
               </button>
@@ -407,7 +435,7 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, t }: Tav
                 type="button"
                 className={css.btn}
                 disabled={loading || activeScript.cursorIndex + 1 >= activeScript.chunkCount}
-                onClick={() => { void tavernApi.updateScriptCursor(activeScript.id, activeScript.cursorIndex + 1).then(() => reload()) }}
+                onClick={() => { void runAction(() => tavernApi.updateScriptCursor(activeScript.id, activeScript.cursorIndex + 1)) }}
               >
                 {t('story.nextChunk')}
               </button>

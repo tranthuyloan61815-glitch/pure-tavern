@@ -10,7 +10,7 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { parseCharacterCardBuffer } from './card-parser.ts'
 import {
@@ -947,17 +947,23 @@ export class TavernAssetStore {
     let candidate = join(scenariosRoot, stem)
     let attempt = 0
     while (attempt < 32) {
+      // A non-recursive mkdir claims the name atomically: two concurrent callers
+      // that both saw the name as free cannot both succeed, where a stat-then-
+      // mkdir pair let both through and hand them the same directory.
       try {
-        await stat(candidate)
+        await mkdir(candidate)
+        return candidate
+      } catch (error: unknown) {
+        const code = error !== null && typeof error === 'object' && 'code' in error
+          ? (error as { code?: string }).code
+          : undefined
+        if (code !== 'EEXIST') throw error
         attempt += 1
         candidate = join(scenariosRoot, `${stem}-${attempt}`)
-      } catch {
-        await mkdir(candidate, { recursive: true })
-        return candidate
       }
     }
     const fallback = join(scenariosRoot, `${stem}-${randomUUID().slice(0, 8)}`)
-    await mkdir(fallback, { recursive: true })
+    await mkdir(fallback)
     return fallback
   }
 

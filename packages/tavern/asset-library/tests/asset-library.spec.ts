@@ -431,4 +431,21 @@ describe('@deepseek-ai/dsh-tavern-asset-library', () => {
     expect(stripTavernPreviewMarkup('{{#if a}}{{#unless b}}X{{/unless}}{{/if}}')).toBe('')
     expect(stripTavernPreviewMarkup('{{#each i}}{{#with o}}r{{/with}}{{/each}}')).toBe('')
   })
+
+  it('gives concurrent scenario allocations distinct directories', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'tavern-alloc-'))
+    try {
+      const store = new TavernAssetStore(dir)
+      await store.ensureReady()
+      const root = join(dir, 'scenarios-root')
+      // A stat-then-mkdir pair let every caller see the name as free and then
+      // create the same directory; a non-recursive mkdir claims it atomically.
+      const results = await Promise.all(
+        Array.from({ length: 10 }, () => store.allocateScenarioDirectory(root, 'Neon Rain')),
+      )
+      expect(new Set(results).size).toBe(results.length)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
 })
