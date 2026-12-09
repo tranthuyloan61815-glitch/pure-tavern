@@ -74,9 +74,10 @@ function interpolateFindPattern(
  */
 export function hasCatastrophicBacktracking(pattern: string): boolean {
   // A quantified group that itself contains an unbounded quantifier:
-  // `(a+)+`, `(a*)*`, `(\w+|x)+`, `(?:x*)+`. The inner repetition lets the engine
-  // split one input run many ways, and the outer repetition tries each split.
-  return /\((?:\?[:=!]|<[=!])?[^()]*[+*][^()]*\)[+*]/u.test(pattern)
+  // `(a+)+`, `(a*)*`, `(\w+|x)+`, `(?:x*)+`, `(a+){2,}`. The inner repetition lets
+  // the engine split one input run many ways and the outer repetition tries each
+  // split, so the outer bound must be an unbounded quantifier too.
+  return /\((?:\?[:=!]|<[=!])?[^()]*[+*][^()]*\)(?:[+*]|\{\d+,\d*\})/u.test(pattern)
 }
 
 /**

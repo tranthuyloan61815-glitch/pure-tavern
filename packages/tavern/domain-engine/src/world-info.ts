@@ -10,7 +10,7 @@
  */
 
 import { DEFAULT_TAVERN_CONFIG, type ResolvedConfig } from './config.ts'
-import { escapeRegExpLiteral } from './regex-engine.ts'
+import { escapeRegExpLiteral, hasCatastrophicBacktracking } from './regex-engine.ts'
 import type {
   TavernWorldInfoEntry,
   TavernWorldTimedEntryState,
@@ -37,6 +37,9 @@ function matchesKeyword(haystack: string, rawKey: string, entry: TavernWorldInfo
   if (!key) return false
   if (key.startsWith('/') && key.lastIndexOf('/') > 0) {
     const last = key.lastIndexOf('/')
+    // A card-authored keyword is user input that runs against every scanned
+    // message, so it gets the same backtracking guard as regex rules.
+    if (hasCatastrophicBacktracking(key.slice(1, last))) return false
     try {
       const re = new RegExp(key.slice(1, last), key.slice(last + 1))
       return re.test(haystack)

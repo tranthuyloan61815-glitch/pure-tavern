@@ -1,5 +1,5 @@
 import { crc32 } from 'node:zlib'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -384,5 +384,41 @@ describe('@deepseek-ai/dsh-tavern-asset-library', () => {
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
+  })
+
+  it('loads the library when one stored asset file is corrupt', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'tavern-corrupt-'))
+    try {
+      const store = new TavernAssetStore(dir)
+      const card = await store.importCardBuffer(
+        Buffer.from(JSON.stringify({
+          spec: 'chara_card_v2',
+          spec_version: '2.0',
+          data: { name: 'Intact', first_mes: 'Hello' },
+        })),
+        'intact.json',
+      )
+      // A truncated file in the card directory and in the baseline directory must
+      // not stop the service from starting: one bad asset cannot take the whole
+      // roleplay product offline.
+      await writeFile(join(dir, 'cards', 'broken.json'), '{"cardId":"broken","gre', 'utf8')
+      await writeFile(join(dir, 'cards-original', 'broken.json'), '{"cardId":"broken",', 'utf8')
+
+      const reopened = new TavernAssetStore(dir)
+      const cards = await reopened.listCards()
+      expect(cards.map(c => c.cardId)).toEqual([card.cardId])
+      expect(await reopened.getCard(card.cardId)).not.toBeNull()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('strips mixed-name scoped blocks from card preview text', async () => {
+    // The closing tag of an inner block names a different helper than the outer
+    // one, so pairing by depth alone read it as a new opener and left the whole
+    // template in the preview.
+    expect(stripTavernPreviewMarkup('A {{#when x}}B {{#if y}}C{{/if}} D{{/when}} E')).toBe('A  E')
+    expect(stripTavernPreviewMarkup('{{#if a}}{{#unless b}}X{{/unless}}{{/if}}')).toBe('')
+    expect(stripTavernPreviewMarkup('{{#each i}}{{#with o}}r{{/with}}{{/each}}')).toBe('')
   })
 })

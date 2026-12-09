@@ -396,8 +396,12 @@ describe('Phase 1 Tavern UX helpers', () => {
         assetStore: store,
         config: DEFAULT_TAVERN_CONFIG,
         scenario: null,
-        onVarOps: (ops) => {
-          reported.push(ops.map(op => ({ op: op.op, path: op.path, value: op.value })))
+        onVarOps: (commit) => {
+          reported.push(commit.ops.map(op => ({ op: op.op, path: op.path, value: op.value })))
+          // The commit carries the state the prompt was built from, so the caller
+          // never re-reads a log that may have moved on.
+          expect(commit.events.length).toBeGreaterThan(0)
+          expect(Array.isArray(commit.mergedWorldEntries)).toBe(true)
         },
       })
 
@@ -438,8 +442,8 @@ describe('Phase 1 Tavern UX helpers', () => {
         assetStore: store,
         config: DEFAULT_TAVERN_CONFIG,
         scenario: null,
-        onVarOps: (ops) => {
-          reported.push(ops.map(op => ({ op: op.op, path: op.path, value: op.value })))
+        onVarOps: (commit) => {
+          reported.push(commit.ops.map(op => ({ op: op.op, path: op.path, value: op.value })))
         },
       })
 

@@ -49,20 +49,21 @@ export function isTavernFalsy(value: string): boolean {
   return normalized === '' || normalized === 'false' || normalized === '0' || normalized === 'off'
 }
 
-/** One `{{if}}` block found by {@link findIfBlocks}. */
-interface IfBlock {
-  /** Index of the opening `{{` of `{{if …}}`. */
+/** One `{{if}}` block and the blocks nested directly inside it. */
+/** One `{{if}}` block and the blocks nested directly inside it. */
+interface IfNode {
+  /** Index of the opening `{{`. */
   readonly start: number
   /** Index just past the closing `}}` of `{{/if}}`. */
   readonly end: number
-  /** Raw condition text between `{{if` and the closing braces of the opening tag. */
+  /** Raw condition text between `{{if` and the opening tag's closing braces. */
   readonly condition: string
-  /** Raw then-branch text between the opening tag and `{{else}}` (or the closing tag). */
-  readonly thenBranch: string
-  /** Raw else-branch text, or `undefined` when the block has no `{{else}}`. */
-  readonly elseBranch: string | undefined
   /** Whether the opening tag carried the `#` preserve-whitespace flag. */
   readonly preserveWhitespace: boolean
+  /** Text before `{{else}}`, split around the blocks nested in it. */
+  readonly thenParts: readonly (string | IfNode)[]
+  /** Text after `{{else}}`, or `undefined` when the block has no else branch. */
+  readonly elseParts: readonly (string | IfNode)[] | undefined
 }
 
 /** Match an `{{if …}}` or `{{#if …}}` opening tag at the very start of a slice. */
@@ -136,86 +137,105 @@ function findTagClose(text: string, from: number): number {
   }
 }
 
-function findInnermostIfBlocks(text: string): readonly IfBlock[] {
-  const blocks: IfBlock[] = []
-  let searchFrom = 0
+/**
+ * Build the `{{if}}` block tree in one forward scan.
+ *
+ * A stack pairs each opening tag with its own `{{/if}}`; `{{else}}` attaches to the
+ * block currently open. Scanning once and evaluating bottom-up keeps nesting
+ * linear, where re-scanning for the innermost block each pass made deep nesting
+ * cubic. An unbalanced opening tag stays literal.
+ * @param text - Template text to scan.
+ * @returns The top-level nodes plus the text between them, in document order.
+ */
+function buildIfTree(text: string): readonly (string | IfNode)[] {
+  const roots: (string | IfNode)[] = []
+  const stack: { node: IfNode; thenParts: (string | IfNode)[]; elseParts: (string | IfNode)[] | null }[] = []
+  const target = (): (string | IfNode)[] => stack.at(-1)?.elseParts ?? stack.at(-1)?.thenParts ?? roots
+  const pushText = (fragment: string): void => {
+    if (fragment !== '') target().push(fragment)
+  }
+
+  let cursor = 0
   for (;;) {
-    const open = findTag(text, IF_OPEN, searchFrom)
-    if (open === null) return blocks
-    const start = open.at
-    const afterName = open.end
-    const tagEnd = findTagClose(text, afterName)
-    if (tagEnd < 0) return blocks
-    const condition = text.slice(afterName, tagEnd).trim()
-    const bodyStart = tagEnd + 2
-    const preserveWhitespace = /^\{\{\s*#/u.test(text.slice(start, start + 4))
+    const nextOpen = findTag(text, IF_OPEN, cursor)
+    const nextClose = findTag(text, IF_CLOSE, cursor)
+    const nextElse = findTag(text, ELSE_TAG, cursor)
+    const openAt = nextOpen?.at ?? Infinity
+    const closeAt = nextClose?.at ?? Infinity
+    const elseAt = nextElse?.at ?? Infinity
+    const earliest = Math.min(openAt, closeAt, elseAt)
+    if (earliest === Infinity) break
 
-    // Walk forward tracking depth so an inner {{if}} pairs with its own {{/if}}.
-    let depth = 1
-    let cursor = bodyStart
-    let closeStart = -1
-    let closeEnd = -1
-    let elseStart = -1
-    let elseEnd = -1
-    let hasNested = false
-    for (;;) {
-      const nextOpen = findTag(text, IF_OPEN, cursor)
-      const nextClose = findTag(text, IF_CLOSE, cursor)
-      const nextElse = findTag(text, ELSE_TAG, cursor)
-      const openAt = nextOpen?.at ?? -1
-      const closeAt = nextClose?.at ?? -1
-      const elseAt = nextElse?.at ?? -1
-
-      // The earliest tag wins; `{{else}}` only counts at the block's own depth.
-      const earliest = Math.min(
-        openAt < 0 ? Infinity : openAt,
-        closeAt < 0 ? Infinity : closeAt,
-        elseAt < 0 ? Infinity : elseAt,
-      )
-      if (earliest === Infinity) break
-      if (earliest === closeAt) {
-        depth -= 1
-        if (depth === 0) {
-          closeStart = closeAt
-          closeEnd = nextClose?.end ?? closeAt
-          break
-        }
-        cursor = nextClose?.end ?? closeAt
+    if (earliest === closeAt) {
+      const closeEnd = nextClose?.end ?? closeAt
+      const open = stack.pop()
+      if (open === undefined) {
+        // A closing tag with no opener is literal text, not a block boundary.
+        pushText(text.slice(cursor, closeEnd))
+        cursor = closeEnd
         continue
       }
-      if (earliest === openAt) {
-        hasNested = true
-        const nestedTagEnd = findTagClose(text, nextOpen?.end ?? openAt)
-        if (nestedTagEnd < 0) break
-        depth += 1
-        cursor = nestedTagEnd + 2
-        continue
+      // The block is already popped, so its own branches take the trailing text
+      // rather than the parent's target.
+      const tail = text.slice(cursor, closeAt)
+      if (tail !== '') {
+        (open.elseParts ?? open.thenParts).push(tail)
       }
-      if (depth === 1 && elseStart < 0) {
-        elseStart = elseAt
-        elseEnd = nextElse?.end ?? elseAt
-      }
-      cursor = nextElse?.end ?? elseAt
-    }
-
-    if (closeStart < 0) return blocks
-    if (hasNested) {
-      // Not innermost; continue scanning after the opening tag to find the inner one.
-      searchFrom = bodyStart
+      target().push({
+        start: open.node.start,
+        end: closeEnd,
+        condition: open.node.condition,
+        preserveWhitespace: open.node.preserveWhitespace,
+        thenParts: open.thenParts,
+        elseParts: open.elseParts ?? undefined,
+      })
+      cursor = closeEnd
       continue
     }
-    const thenBranch = text.slice(bodyStart, elseStart >= 0 ? elseStart : closeStart)
-    const elseBranch = elseStart >= 0 ? text.slice(elseEnd, closeStart) : undefined
-    blocks.push({
-      start,
-      end: closeEnd,
-      condition,
-      thenBranch,
-      elseBranch,
-      preserveWhitespace,
-    })
-    searchFrom = closeEnd
+
+    if (earliest === openAt) {
+      const nameEnd = nextOpen?.end ?? openAt
+      const tagEnd = findTagClose(text, nameEnd)
+      if (tagEnd < 0) {
+        // Unbalanced opener: the whole template stays literal rather than half-resolved.
+        return [text]
+      }
+      pushText(text.slice(cursor, openAt))
+      stack.push({
+        node: {
+          start: openAt,
+          end: tagEnd + 2,
+          condition: text.slice(nameEnd, tagEnd).trim(),
+          preserveWhitespace: /^\{\{\s*#/u.test(text.slice(openAt, openAt + 4)),
+          thenParts: [],
+          elseParts: undefined,
+        },
+        thenParts: [],
+        elseParts: null,
+      })
+      cursor = tagEnd + 2
+      continue
+    }
+
+    const elseEnd = nextElse?.end ?? elseAt
+    const open = stack.at(-1)
+    if (open === undefined || open.elseParts !== null) {
+      // An `{{else}}` outside a block, or a second one, is literal text.
+      pushText(text.slice(cursor, elseEnd))
+      cursor = elseEnd
+      continue
+    }
+    pushText(text.slice(cursor, elseAt))
+    open.elseParts = []
+    cursor = elseEnd
   }
+
+  // A block still open never closed. Its opening tag and body are already in the
+  // tree, so rebuild from the raw text instead of emitting a half-resolved block:
+  // an unbalanced `{{if}}` must stay exactly as written.
+  if (stack.length > 0) return [text]
+  pushText(text.slice(cursor))
+  return roots
 }
 
 /**
@@ -250,11 +270,13 @@ function trimScopedContent(body: string): string {
  * Evaluate `{{if cond}}…{{else}}…{{/if}}` blocks under SillyTavern semantics.
  *
  * The condition is resolved first and only the chosen branch is expanded, so a
- * macro in the unselected branch — `{{roll}}`, `{{random}}` — never runs. An
- * unbalanced block is left as written rather than silently dropped.
+ * macro in the unselected branch — `{{roll}}`, `{{random}}` — never runs. Nested
+ * blocks resolve bottom-up from a single scan. An unbalanced block is left as
+ * written rather than silently dropped.
  * @param text - Template text possibly containing conditional blocks.
  * @param resolve - Expands a fragment with the caller's macro context.
  * @param readVar - Reads a variable by shorthand path, or `undefined` when absent.
+ * @param readNamed - Reads a zero-argument macro by name, or `undefined`.
  * @returns Text with every resolvable block replaced.
  */
 export function evaluateScopedIf(
@@ -264,33 +286,32 @@ export function evaluateScopedIf(
   readNamed: (name: string) => string | undefined,
 ): string {
   if (!text.includes('{{') || !/\{\{\s*#?\s*if\b/iu.test(text)) return text
-  let out = text
-  // Resolve from the inside out; each pass clears at least one block.
-  for (let pass = 0; pass < 64; pass++) {
-    const blocks = findInnermostIfBlocks(out)
-    if (blocks.length === 0) return out
-    let next = ''
-    let cursor = 0
-    for (const block of blocks) {
-      next += out.slice(cursor, block.start)
-      next += evaluateOneIfBlock(block, resolve, readVar, readNamed)
-      cursor = block.end
-    }
-    next += out.slice(cursor)
-    out = next
+  return evaluateIfParts(buildIfTree(text), resolve, readVar, readNamed)
+}
+
+/** Resolve a sequence of text and nested blocks, bottom-up. */
+function evaluateIfParts(
+  parts: readonly (string | IfNode)[],
+  resolve: (fragment: string) => string,
+  readVar: (path: string, scope: 'local' | 'global') => unknown,
+  readNamed: (name: string) => string | undefined,
+): string {
+  let out = ''
+  for (const part of parts) {
+    out += typeof part === 'string' ? part : evaluateOneIfNode(part, resolve, readVar, readNamed)
   }
   return out
 }
 
-/** Resolve one block's condition, pick a branch, and expand only that branch. */
-function evaluateOneIfBlock(
-  block: IfBlock,
+/** Resolve one node's condition, pick a branch, and expand only that branch. */
+function evaluateOneIfNode(
+  node: IfNode,
   resolve: (fragment: string) => string,
   readVar: (path: string, scope: 'local' | 'global') => unknown,
   readNamed: (name: string) => string | undefined,
 ): string {
   let inverted = false
-  let condition = block.condition
+  let condition = node.condition
   if (/^\s*!/u.test(condition)) {
     inverted = true
     condition = condition.replace(/^\s*!\s*/u, '')
@@ -313,10 +334,10 @@ function evaluateOneIfBlock(
 
   let falsy = isTavernFalsy(value)
   if (inverted) falsy = !falsy
-  const chosen = falsy ? block.elseBranch : block.thenBranch
+  const chosen = falsy ? node.elseParts : node.thenParts
   if (chosen === undefined) return ''
-  const resolved = resolve(chosen)
-  return block.preserveWhitespace ? resolved : trimScopedContent(resolved)
+  const resolved = evaluateIfParts(chosen, resolve, readVar, readNamed)
+  return node.preserveWhitespace ? resolved : trimScopedContent(resolved)
 }
 
 /** Options supplied during dynamic macro & Mini-EJS expansion. */

@@ -9,11 +9,12 @@ import { HostConnectionService } from '@deepseek-ai/dsh-client-connection'
 import WebServer from '@deepseek-ai/dsh-host-webserver'
 import LlmRuntime, {
   LlmAdapter,
+  createAssistantMessage,
   type GenerateOptions,
   type StreamChunk,
   createUserMessage,
 } from '@deepseek-ai/dsh-llm'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore, { SessionId, SessionSeq, type SessionEvent } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import TavernAssetLibrary from '@deepseek-ai/dsh-tavern-asset-library'
@@ -25,7 +26,8 @@ import { MAX_TAVERN_BODY_BYTES } from '../src/http-routes.ts'
 import { applyMvuCommands, extractInitVar, extractMvuUpdateRules, parseInlineMvuCommands } from '../src/mvu-engine.ts'
 import { expandDynamicMacros, isTavernFalsy } from '../src/macro-slash.ts'
 import { evaluateNarrativeDamper, mergeWorldInfoEntries } from '../src/preset-engine.ts'
-import { applyTavernRegex } from '../src/regex-engine.ts'
+import { computeMacroVarOpsCommit } from '../src/prompt-assembler.ts'
+import { applyTavernRegex, hasCatastrophicBacktracking } from '../src/regex-engine.ts'
 import { sanitizeTavernCss, sanitizeTavernHtml, sanitizeTavernRichContent } from '../src/sanitizer.ts'
 import { TAVERN_REGEX_PLACEMENT, type TavernRegexRule, type TavernWorldInfoEntry } from '../src/types.ts'
 import { evaluateWorldInfo } from '../src/world-info.ts'
@@ -227,6 +229,16 @@ describe('@deepseek-ai/dsh-tavern-domain-engine security & core domain', () => {
       placement: TAVERN_REGEX_PLACEMENT.AI_OUTPUT,
       rules: [rule('(\\w+|x)+b')],
     })).toBe(evil)
+    // A bounded outer repetition over an unbounded inner one backtracks the same
+    // way, so it is refused too.
+    for (const pattern of ['(a+){2,}b', '(a+){3,}b', '(a*){2,}b']) {
+      expect(hasCatastrophicBacktracking(pattern), pattern).toBe(true)
+      expect(applyTavernRegex({
+        text: evil,
+        placement: TAVERN_REGEX_PLACEMENT.AI_OUTPUT,
+        rules: [rule(pattern)],
+      })).toBe(evil)
+    }
     // Ordinary patterns, including the status-card pattern cards actually ship,
     // still run.
     expect(applyTavernRegex({
@@ -609,5 +621,66 @@ describe('@deepseek-ai/dsh-tavern-domain-engine security & core domain', () => {
     } finally {
       Math.random = original
     }
+  })
+
+  it('resolves deeply nested conditional blocks in linear time', () => {
+    // Re-scanning for the innermost block each pass made nesting cubic: 100 levels
+    // took about a second and 500 levels did not finish. A card that nests
+    // conditionals must not be able to stall prompt assembly.
+    for (const depth of [100, 500]) {
+      const tpl = '{{if .on}}'.repeat(depth) + 'X' + '{{/if}}'.repeat(depth)
+      const started = Date.now()
+      expect(expandDynamicMacros(tpl, { vars: { on: true } })).toBe('X')
+      expect(Date.now() - started, `depth ${depth} must stay under 2s`).toBeLessThan(2000)
+    }
+  })
+
+  it('leaves a whole template literal when a conditional never closes', () => {
+    // The earlier pass-based resolver also kept an unbalanced block as written;
+    // the tree builder must not half-resolve it.
+    expect(expandDynamicMacros('{{if .on}}unclosed', { vars: { on: true } }))
+      .toBe('{{if .on}}unclosed')
+    expect(expandDynamicMacros('{{if .on}}a{{/if}}{{if .on}}b', { vars: { on: true } }))
+      .toBe('{{if .on}}a{{/if}}{{if .on}}b')
+  })
+
+  it('refuses a World Info keyword whose regex can backtrack catastrophically', () => {
+    const entry = (keys: readonly string[]): TavernWorldInfoEntry => ({
+      id: 'e1',
+      comment: 'Evil key',
+      keys,
+      secondaryKeys: [],
+      content: 'Never activated.',
+      enabled: true,
+      constant: false,
+      selective: false,
+      selectiveLogic: 0,
+      order: 100,
+      depth: 4,
+      position: 'before_char',
+      role: 'system',
+      probability: 100,
+    })
+    const message = 'a'.repeat(30) + 'b'
+    // The keyword never matches, so the entry stays inactive instead of stalling.
+    for (const key of ['/(a+)+b/', '/(a+){2,}b/']) {
+      const result = evaluateWorldInfo({ entries: [entry([key])], messages: [message] })
+      expect(result.activatedIds).toEqual([])
+    }
+    // An ordinary regex keyword still matches.
+    const ok = evaluateWorldInfo({ entries: [entry(['/l{2,}tern/'])], messages: ['the llltern'] })
+    expect(ok.activatedIds).toEqual(['e1'])
+  })
+
+  it('keeps every variable when a macro assignment commits on top of an existing commit', () => {
+    // The floor's own commit lands before the macro assignment, so truncating the
+    // projection at that floor would drop variables the assignment never touched.
+    const events: SessionEvent[] = [
+      { seq: SessionSeq(1), type: 'tavern/card-bound', time: 1, data: { cardId: 'c', cardName: 'A', greetings: ['g'], initialGreetingIndex: 0 } },
+      { seq: SessionSeq(2), type: 'assistant/message', time: 2, surfaceOp: 'append', data: { turn: 1, step: 1, message: createAssistantMessage({ content: [{ type: 'text', text: 'x' }], source: { provider: 'm', model: 'm' } }), stream: [] } },
+      { seq: SessionSeq(3), type: 'tavern/state-committed', time: 3, data: { targetSeq: SessionSeq(2), variables: { gold: 8 }, summary: 's', changes: [] } },
+    ]
+    const commit = computeMacroVarOpsCommit(events, [], 0, [{ op: 'set', path: 'counter', value: 1 }])
+    expect(commit?.nextVariables).toEqual({ gold: 8, counter: 1 })
   })
 })

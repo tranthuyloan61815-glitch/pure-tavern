@@ -272,6 +272,48 @@ export function deriveSessionMvuProjection(
 }
 
 /**
+ * Compute a commit for variable assignments a macro performed during assembly.
+ *
+ * Unlike {@link computeNextMvuCommit}, this reads the whole current state: a
+ * macro assignment lands after whatever commits already exist for the anchor
+ * floor, so truncating at that floor would drop variables the assignment never
+ * touched.
+ * @param events - Full session event log.
+ * @param mergedWorldEntries - World Info entries supplying `[initvar]` defaults.
+ * @param swipeIndex - Active swipe index recorded on the commit.
+ * @param commands - Mutations the macro run produced.
+ * @returns The commit to append, or `null` when no command applied.
+ */
+export function computeMacroVarOpsCommit(
+  events: readonly SessionEvent[],
+  mergedWorldEntries: readonly TavernWorldInfoEntry[],
+  swipeIndex: number,
+  commands: readonly { readonly op: 'set' | 'add' | 'assign' | 'insert' | 'remove'; readonly path: string; readonly value?: unknown }[],
+): {
+  readonly nextVariables: TavernVarMap
+  readonly summary: string
+  readonly changes: readonly MvuDiffEntry[]
+  readonly swipeIndex: number
+  readonly rejected: readonly MvuRejectedCommand[]
+} | null {
+  if (commands.length === 0) return null
+  const current = deriveSessionMvuProjection(events, mergedWorldEntries)
+  const applied = applyMvuCommands(current.variables, commands)
+  if (applied.changes.length === 0) return null
+  const summary = applied.changes
+    .slice(0, 6)
+    .map(c => c.kind === 'remove' ? `-${c.path}` : `${c.path}=${JSON.stringify(c.after)}`)
+    .join(', ')
+  return {
+    nextVariables: applied.nextState,
+    summary,
+    changes: applied.changes,
+    swipeIndex,
+    rejected: applied.rejected,
+  }
+}
+
+/**
  * Helper converting committed diffs when storing `tavern/state-committed`.
  *
  * `swipeIndex` is returned alongside the commit so the caller records the same
@@ -437,6 +479,18 @@ export function resolveWorldTimedState(events: readonly SessionEvent[]): TavernW
   return undefined
 }
 
+/** What an assembly hands its caller when macros assigned variables. */
+export interface MacroVarOpsCommit {
+  /** The mutations, in the order the macros produced them. */
+  readonly ops: readonly MvuCommand[]
+  /** The event log this assembly resolved against. */
+  readonly events: readonly SessionEvent[]
+  /** Merged World Info entries supplying `[initvar]` defaults for the commit. */
+  readonly mergedWorldEntries: readonly TavernWorldInfoEntry[]
+  /** Character name the assembly used, for the commit summary. */
+  readonly charName: string
+}
+
 /** Assemble full dynamic Pure Tavern messages for `agent/assemble-request`. */
 export async function assembleTavernMessages(opts: {
   readonly session: Session
@@ -445,8 +499,12 @@ export async function assembleTavernMessages(opts: {
   readonly assetStore: TavernAssetStore
   readonly config: ResolvedConfig
   readonly scenario?: TavernScenarioProfile | null | undefined
-  /** Receives the variable assignments macros performed while assembling. */
-  readonly onVarOps?: ((ops: readonly MvuCommand[]) => void) | undefined
+  /**
+   * Receives the variable assignments macros performed, together with the event
+   * log and merged World Info this assembly resolved against, so the caller can
+   * commit without re-reading state that may have moved on.
+   */
+  readonly onVarOps?: ((commit: MacroVarOpsCommit) => void) | undefined
   readonly onTimedState?: ((state: TavernWorldTimedState) => void) | undefined
   readonly prescreenWorldInfo?: (
     entries: readonly TavernWorldInfoEntry[],
@@ -704,7 +762,14 @@ export async function assembleTavernMessages(opts: {
     out.push(createUserMessage({ content: [{ type: 'text', text: '[Begin the scene naturally.]' }], source: { kind: 'user' } }))
   }
 
-  if (macroVarOps.length > 0) opts.onVarOps?.(macroVarOps)
+  if (macroVarOps.length > 0) {
+    opts.onVarOps?.({
+      ops: macroVarOps,
+      events,
+      mergedWorldEntries,
+      charName,
+    })
+  }
   return out
 }
 

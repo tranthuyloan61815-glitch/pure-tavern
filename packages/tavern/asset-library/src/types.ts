@@ -413,94 +413,76 @@ export function stripTavernPreviewMarkup(raw: string): string {
 /** Block helper names whose scoped bodies are removed from preview text. */
 const SCOPED_BLOCK_NAMES = 'when|if|unless|each|with'
 
-/** Match an opening scoped-block tag at the very start of a slice. */
-const SCOPED_OPEN = new RegExp(`^\\{\\{\\s*#?\\s*(?:${SCOPED_BLOCK_NAMES})\\b`, 'iu')
+/** Match an opening scoped-block tag and capture its helper name. */
+const SCOPED_OPEN = new RegExp(`^\\{\\{\\s*#?\\s*(${SCOPED_BLOCK_NAMES})\\b`, 'iu')
+/** Match a closing scoped-block tag and capture its helper name. */
+const SCOPED_CLOSE = /^\{\{\s*\/\s*(when|if|unless|each|with)\s*\}\}/iu
 
 /**
- * Remove `{{#name …}}…{{/name}}` blocks, including nested ones, from preview text.
+ * Remove `{{#name …}}…{{/name}}` blocks, including mixed nesting, from preview text.
  *
- * Scans tag positions and tracks depth so an inner block pairs with its own
- * closing tag; an unbalanced block is left as written rather than guessed at.
+ * Each pass removes the blocks that contain no further opener and re-runs, so
+ * nesting resolves from the inside out. Pairing by helper name lets `{{#when}}`
+ * wrap `{{#if}}`; the earlier per-name depth counter could not, because the inner
+ * block's closing tag read as a new opener. An unbalanced block leaves the text
+ * as written rather than half-stripped.
  * @param text - Preview text possibly containing scoped blocks.
  * @returns Text with every balanced scoped block removed.
  */
 function stripScopedBlocks(text: string): string {
   let out = text
-  // Remove innermost blocks first; each pass clears at least one.
-  for (let pass = 0; pass < 32; pass++) {
-    const next = stripOnePass(out)
+  for (let pass = 0; pass < 64; pass++) {
+    const next = stripInnermostBlocks(out)
     if (next === out) return out
     out = next
   }
   return out
 }
 
-/** Remove every scoped block that contains no nested scoped block. */
-function stripOnePass(text: string): string {
+/**
+ * Remove every scoped block whose body holds no further scoped opener.
+ *
+ * Scans once with a helper-name stack, so a closing tag only pairs with the
+ * matching opener on top of the stack; a mismatched closing tag stays literal.
+ * @param text - Text to strip one level from.
+ * @returns The text with this level's balanced blocks removed.
+ */
+function stripInnermostBlocks(text: string): string {
+  const stack: { name: string; start: number }[] = []
   let out = ''
   let cursor = 0
+  let at = 0
   for (;;) {
-    const openAt = indexOfTag(text, SCOPED_OPEN, cursor)
-    if (openAt < 0) return out + text.slice(cursor)
-    const openEnd = text.indexOf('}}', openAt)
-    if (openEnd < 0) return out + text.slice(cursor)
-    const nameMatch = /^\{\{\s*#?\s*([A-Za-z]+)/u.exec(text.slice(openAt))
-    const name = nameMatch?.[1] ?? ''
-    const closePattern = new RegExp(`^\\{\\{\\s*\\/\\s*${name}\\s*\\}\\}`, 'iu')
-
-    let depth = 1
-    let scan = openEnd + 2
-    let closeStart = -1
-    let closeEnd = -1
-    let hasNested = false
-    for (;;) {
-      const nextOpen = indexOfTag(text, SCOPED_OPEN, scan)
-      const nextClose = indexOfTag(text, closePattern, scan)
-      if (nextClose < 0) break
-      if (nextOpen >= 0 && nextOpen < nextClose) {
-        hasNested = true
-        const nestedEnd = text.indexOf('}}', nextOpen)
-        if (nestedEnd < 0) break
-        depth += 1
-        scan = nestedEnd + 2
-        continue
-      }
-      depth -= 1
-      if (depth === 0) {
-        closeStart = nextClose
-        closeEnd = nextClose + (closePattern.exec(text.slice(nextClose))?.[0].length ?? 0)
-        break
-      }
-      scan = nextClose + 2
-    }
-
-    if (closeStart < 0) return out + text.slice(cursor)
-    if (hasNested) {
-      // Not innermost; emit up to the opening tag and continue inside its body.
-      out += text.slice(cursor, openEnd + 2)
-      cursor = openEnd + 2
+    const next = text.indexOf('{{', at)
+    if (next < 0) break
+    const rest = text.slice(next)
+    const open = SCOPED_OPEN.exec(rest)
+    if (open !== null) {
+      const tagEnd = text.indexOf('}}', next)
+      if (tagEnd < 0) break
+      stack.push({ name: (open[1] ?? '').toLowerCase(), start: next })
+      at = tagEnd + 2
       continue
     }
-    out += text.slice(cursor, openAt)
-    cursor = closeEnd
+    const close = SCOPED_CLOSE.exec(rest)
+    if (close === null || stack.at(-1)?.name !== (close[1] ?? '').toLowerCase()) {
+      at = next + 1
+      continue
+    }
+    const opener = stack.pop()
+    if (opener === undefined) {
+      at = next + 1
+      continue
+    }
+    if (stack.length > 0) {
+      // An outer block still wraps this one; leave it for a later pass.
+      at = next + close[0].length
+      continue
+    }
+    out += text.slice(cursor, opener.start)
+    cursor = next + close[0].length
+    at = cursor
   }
-}
-
-/**
- * Find the next occurrence of an anchored tag pattern at or after `from`.
- *
- * `RegExp.exec` with `^` only matches the start of the string it is given, so
- * each candidate `{{` position is tested individually.
- * @param text - Text to search.
- * @param pattern - Anchored tag pattern.
- * @param from - Index to start searching from.
- * @returns Index of the tag, or `-1` when no occurrence follows.
- */
-function indexOfTag(text: string, pattern: RegExp, from: number): number {
-  let at = text.indexOf('{{', from)
-  while (at >= 0) {
-    if (pattern.test(text.slice(at))) return at
-    at = text.indexOf('{{', at + 1)
-  }
-  return -1
+  if (stack.length > 0) return text
+  return out + text.slice(cursor)
 }

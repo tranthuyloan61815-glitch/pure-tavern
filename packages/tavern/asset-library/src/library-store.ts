@@ -106,6 +106,23 @@ async function readJsonSafe<T>(filePath: string): Promise<T | null> {
   }
 }
 
+/**
+ * Read one JSON asset file for a directory listing or a startup scan.
+ *
+ * Unlike {@link readJsonSafe}, an unparsable file is skipped rather than thrown:
+ * one truncated asset must not stop the whole library from loading. Callers that
+ * need the fault reported read through `readJsonSafe` by id.
+ * @param filePath - Absolute path to the JSON file.
+ * @returns The parsed value, or `null` when the file is missing or unparsable.
+ */
+async function readJsonListing<T>(filePath: string): Promise<T | null> {
+  try {
+    return await readJsonSafe<T>(filePath)
+  } catch {
+    return null
+  }
+}
+
 /** Build the built-in default SillyTavern preset used on clean workspaces. */
 export function createBuiltinDefaultPreset(now: number = Date.now()): TavernPreset {
   return {
@@ -341,8 +358,8 @@ export class TavernAssetStore {
       for (const file of cardFiles) {
         if (!file.endsWith('.json')) continue
         const origPath = join(origDir, file)
-        if ((await readJsonSafe<TavernCardRecord>(origPath)) !== null) continue
-        const card = await readJsonSafe<TavernCardRecord>(join(this.dirs.cards, file))
+        if ((await readJsonListing<TavernCardRecord>(origPath)) !== null) continue
+        const card = await readJsonListing<TavernCardRecord>(join(this.dirs.cards, file))
         if (card === null) continue
         await atomicWriteFile(origPath, JSON.stringify({ ...card, baselineKind: 'backfilled' }, null, 2))
       }
@@ -366,7 +383,7 @@ export class TavernAssetStore {
     const items: T[] = []
     for (const file of entries) {
       if (!file.endsWith('.json')) continue
-      const parsed = await readJsonSafe<T>(join(dir, file))
+      const parsed = await readJsonListing<T>(join(dir, file))
       if (parsed !== null) items.push(parsed)
     }
     return items

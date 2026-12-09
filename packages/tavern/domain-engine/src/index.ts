@@ -28,6 +28,7 @@ import { parseInlineMvuCommands } from './mvu-engine.ts'
 import { extractPresetSamplingOverrides } from './preset-engine.ts'
 import {
   assembleTavernMessages,
+  computeMacroVarOpsCommit,
   computeNextMvuCommit,
   findActiveCardBinding,
   findLatestAssistantFloor,
@@ -100,35 +101,31 @@ export class TavernDomainService extends Service {
         assetStore: ctx.tavernAssets.store,
         config: resolved,
         scenario,
-        onVarOps: (ops) => {
+        onVarOps: ({ ops, events, mergedWorldEntries }) => {
           // A macro assignment (`{{.counter++}}`) is a model-visible state change, so
           // it becomes a durable event rather than an in-memory edit of the snapshot.
-          // oxlint-disable-next-line typescript/no-deprecated -- 提交前读取当前楼层与资产
-          const events = payload.session.snapshotEvents()
+          // The assembly hands over the log it resolved against, so this commits
+          // against the same state the prompt was built from and stays synchronous.
           const floor = findLatestAssistantFloor(events)
           const anchorSeq = floor?.targetSeq ?? events.at(-1)?.seq ?? SessionSeq(0)
-          const assets = resolveSessionTavernAssets(events, ctx.tavernAssets.store, scenario)
-          void assets.then(({ mergedWorldEntries }) => {
-            const commit = computeNextMvuCommit(
-              events,
-              mergedWorldEntries,
-              anchorSeq,
-              floor?.swipeIndex ?? 0,
-              ops.map(op => ({ op: op.op, path: op.path, ...(op.value !== undefined ? { value: op.value } : {}) })),
-            )
-            if (commit === null) return
-            payload.session.append('tavern/state-committed', {
-              targetSeq: anchorSeq,
-              ...(floor !== null ? { swipeIndex: commit.swipeIndex } : {}),
-              variables: commit.nextVariables,
-              summary: `Macro assignment: ${commit.summary}`,
-              changes: commit.changes.map(c => ({
-                kind: c.kind,
-                path: c.path,
-                ...(c.before !== undefined ? { before: c.before as TavernJsonValue } : {}),
-                ...(c.after !== undefined ? { after: c.after as TavernJsonValue } : {}),
-              })),
-            })
+          const commit = computeMacroVarOpsCommit(
+            events,
+            mergedWorldEntries,
+            floor?.swipeIndex ?? 0,
+            ops.map(op => ({ op: op.op, path: op.path, ...(op.value !== undefined ? { value: op.value } : {}) })),
+          )
+          if (commit === null) return
+          payload.session.append('tavern/state-committed', {
+            targetSeq: anchorSeq,
+            ...(floor !== null ? { swipeIndex: commit.swipeIndex } : {}),
+            variables: commit.nextVariables,
+            summary: `Macro assignment: ${commit.summary}`,
+            changes: commit.changes.map(c => ({
+              kind: c.kind,
+              path: c.path,
+              ...(c.before !== undefined ? { before: c.before as TavernJsonValue } : {}),
+              ...(c.after !== undefined ? { after: c.after as TavernJsonValue } : {}),
+            })),
           })
         },
         onTimedState: (state) => {
