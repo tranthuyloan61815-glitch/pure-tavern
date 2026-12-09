@@ -303,7 +303,7 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, t }: Tav
               {settings.promptMode !== 'minimal' && (
                 <details className={css.section}>
                   <summary className={css.sectionTitle}>{t('status.fineInjectTitle')}</summary>
-                  <div className={css.column}>
+                  <div className={css.cardGrid}>
                     {(
                       [
                         ['injectWorldInfo', 'status.injectWorldInfo'],
