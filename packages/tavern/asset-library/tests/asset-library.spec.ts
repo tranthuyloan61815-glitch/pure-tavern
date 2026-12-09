@@ -1,5 +1,5 @@
 import { crc32 } from 'node:zlib'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -11,6 +11,7 @@ import {
   TAVERN_REGEX_PLACEMENT,
   isSillyTavernPlacement,
   stripTavernPreviewMarkup,
+  type TavernCardRecord,
 } from '../src/types.ts'
 
 function makePngChunk(type: string, data: Uint8Array): Uint8Array {
@@ -462,6 +463,63 @@ describe('@deepseek-ai/dsh-tavern-asset-library', () => {
       expect((await store.listQuickReplies()).map(q => q.label)).toEqual(['first'])
       await store.upsertQuickReply({ id: 'A B', label: 'updated', message: 'm3' })
       expect((await store.listQuickReplies()).map(q => q.label)).toEqual(['updated'])
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('restores a baseline under the requested id even when its content disagrees', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'tavern-restore-id-'))
+    try {
+      const store = new TavernAssetStore(dir)
+      await store.ensureReady()
+      const record = (cardId: string): TavernCardRecord => ({
+        cardId,
+        cardRevisionId: 'r',
+        name: 'N',
+        creator: '',
+        tags: [],
+        greetings: ['g'],
+        data: {
+          name: 'N',
+          description: '',
+          personality: '',
+          scenario: '',
+          first_mes: 'g',
+          mes_example: '',
+          creator_notes: '',
+          system_prompt: '',
+          post_history_instructions: '',
+          alternate_greetings: [],
+          character_book: undefined,
+          tags: [],
+          creator: '',
+          character_version: '',
+          extensions: {},
+        },
+        worldInfoEntries: [],
+        embeddedRegex: [],
+        hasAvatar: false,
+        createdAt: 1,
+        updatedAt: 1,
+      })
+      // A hand-edited or legacy baseline whose content carries a different cardId
+      // than the file it occupies.
+      await writeFile(join(dir, 'cards', 'a-b.json'), JSON.stringify(record('a-b')), 'utf8')
+      await mkdir(join(dir, 'cards-original'), { recursive: true })
+      await writeFile(
+        join(dir, 'cards-original', 'a-b.json'),
+        JSON.stringify({ ...record('OTHER'), baselineKind: 'imported' }),
+        'utf8',
+      )
+
+      const restored = await store.restoreCardOriginal('a-b')
+      expect(restored?.cardId).toBe('a-b')
+      // The old code wrote it under the baseline's own cardId, which created a
+      // second card and left the requested one untouched with no provenance.
+      expect((await readdir(join(dir, 'cards'))).sort()).toEqual(['a-b.json'])
+      const listed = await store.listCards()
+      expect(listed.map(c => [c.cardId, c.baselineKind])).toEqual([['a-b', 'imported']])
     } finally {
       await rm(dir, { recursive: true, force: true })
     }

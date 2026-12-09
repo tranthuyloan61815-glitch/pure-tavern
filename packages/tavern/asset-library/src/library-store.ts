@@ -446,21 +446,38 @@ export class TavernAssetStore {
   }
 
   private async listJsonDirRaw<T>(dir: string): Promise<T[]> {
+    const items: T[] = []
+    for (const { value } of await this.listJsonDirWithStems(dir)) {
+      items.push(value as T)
+    }
+    return items
+  }
+
+  /**
+   * Read every parsable JSON file in a directory with the stem it was read from.
+   *
+   * The stem is how an id addresses the file, so callers that map records back to
+   * ids need it: a record's own id field can disagree with the file it occupies.
+   * @param dir - Directory to list.
+   * @returns Each parsed value paired with its file stem.
+   */
+  private async listJsonDirWithStems(
+    dir: string,
+  ): Promise<readonly { readonly stem: string; readonly value: unknown }[]> {
     let entries: string[]
     try {
       entries = await readdir(dir)
     } catch {
       return []
     }
-    const items: T[] = []
+    const items: { stem: string; value: unknown }[] = []
     for (const file of entries) {
       if (!file.endsWith('.json')) continue
-      const parsed = await readJsonListing<T>(join(dir, file))
-      if (parsed !== null) items.push(parsed)
+      const parsed = await readJsonListing<unknown>(join(dir, file))
+      if (parsed !== null) items.push({ stem: file.slice(0, -'.json'.length), value: parsed })
     }
     return items
   }
-
   private async listJsonDir<T>(dir: string): Promise<T[]> {
     await this.ensureReady()
     return this.listJsonDirRaw<T>(dir)
@@ -516,19 +533,29 @@ export class TavernAssetStore {
   /** 将工作版角色卡恢复为首次导入时保存的不可变原版快照。 */
   async restoreCardOriginal(cardId: string): Promise<TavernCardRecord | null> {
     await this.ensureReady()
-    const origPath = join(this.rootDir, 'cards-original', `${safeId(cardId, 'card')}.json`)
+    // The baseline is addressed by the requested id, so the restore must land on
+    // that same id. Writing it under the cardId stored inside the baseline file
+    // created a second card whenever the two disagreed — a hand-edited or legacy
+    // baseline did exactly that — and left the requested card untouched.
+    const stem = safeId(cardId, 'card')
+    const origPath = join(this.rootDir, 'cards-original', `${stem}.json`)
     const orig = await readJsonSafe<TavernCardRecord>(origPath)
     if (orig === null) return null
-    const restored: TavernCardRecord = { ...orig, updatedAt: Date.now() }
-    await atomicWriteFile(join(this.dirs.cards, `${restored.cardId}.json`), JSON.stringify(restored, null, 2))
+    const restored: TavernCardRecord = { ...orig, cardId: stem, updatedAt: Date.now() }
+    await atomicWriteFile(join(this.dirs.cards, `${stem}.json`), JSON.stringify(restored, null, 2))
     return restored
   }
 
   /** List all saved character card summaries sorted by most recently updated. */
   async listCards(): Promise<TavernCardSummary[]> {
     const cards = await this.listJsonDir<TavernCardRecord>(this.dirs.cards)
-    const baselines = await this.listJsonDirRaw<TavernCardRecord>(join(this.rootDir, 'cards-original'))
-    const baselineKinds = new Map(baselines.map(b => [b.cardId, b.baselineKind]))
+    const baselines = await this.listJsonDirWithStems(join(this.rootDir, 'cards-original'))
+    // Keyed by file stem, not by the cardId inside the baseline: a hand-edited or
+    // legacy baseline can carry a different id than the file it occupies, and
+    // keying by content hid that card's provenance.
+    const baselineKinds = new Map(
+      baselines.map(b => [b.stem, (b.value as TavernCardRecord).baselineKind]),
+    )
     return cards
       .sort((a, b) => b.updatedAt - a.updatedAt)
       .map((card): TavernCardSummary => {
