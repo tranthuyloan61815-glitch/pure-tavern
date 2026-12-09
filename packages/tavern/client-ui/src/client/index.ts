@@ -156,6 +156,8 @@ export function apply(ctx: ClientContext): void {
   const openCreateScenario = (): void => { void startCreateScenarioSession() }
 
   // 后台静默同步初始 Quick Replies、剧本摘要与激活的视觉主题
+  // A boot-time fetch that fails leaves the store at its empty initial value and
+  // the next trigger refetches; there is no user waiting on this to report to.
   void tavernApi.listQuickReplies()
     .then((items) => { quickRepliesStore.set(items) })
     .catch(() => {})

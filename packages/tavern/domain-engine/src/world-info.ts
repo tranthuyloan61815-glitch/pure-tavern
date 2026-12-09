@@ -53,6 +53,8 @@ function matchesKeyword(haystack: string, rawKey: string, entry: TavernWorldInfo
       const re = new RegExp(key.slice(1, last), key.slice(last + 1))
       return re.test(haystack)
     } catch {
+      // A card-authored keyword that is not a valid regex simply never matches;
+      // the entry stays inactive rather than failing the whole evaluation.
       return false
     }
   }

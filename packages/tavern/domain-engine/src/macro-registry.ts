@@ -516,6 +516,8 @@ registerMacro({
     try {
       return String(rollDiceExpr(args[0] ?? '1d20').total)
     } catch {
+      // SillyTavern emits the formula unchanged when it cannot parse it, so a
+      // prompt sees what the card wrote rather than an error.
       return args[0] ?? ''
     }
   },

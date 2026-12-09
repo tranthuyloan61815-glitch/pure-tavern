@@ -46,6 +46,8 @@ function parseJsonObjectLoose(raw: string): Record<string, unknown> | null {
       ? (parsed as Record<string, unknown>)
       : null
   } catch {
+    // A model reply that is not JSON at all is an ordinary outcome: the caller
+    // falls back rather than failing the background task.
     return null
   }
 }
@@ -212,6 +214,8 @@ export class TavernBackgroundRunner {
         : []
       return ids.length > 0 ? ids : null
     } catch {
+      // The prescreen is an optimization: a failed or timed-out call degrades to
+      // activating every candidate, which is what the foreground already does.
       return null
     } finally {
       clearTimeout(timer)

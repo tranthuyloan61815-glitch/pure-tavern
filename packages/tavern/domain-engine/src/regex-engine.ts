@@ -42,6 +42,8 @@ function parseRegexString(raw: string): RegExp | null {
       try {
         return new RegExp(pattern, flags)
       } catch {
+        // An unparsable find pattern means the rule cannot run; the caller skips
+        // it rather than failing the whole pass.
         return null
       }
     }
@@ -49,6 +51,7 @@ function parseRegexString(raw: string): RegExp | null {
   try {
     return new RegExp(trimmed, 'gu')
   } catch {
+    // Same as above: a bare pattern that does not compile disables its rule.
     return null
   }
 }

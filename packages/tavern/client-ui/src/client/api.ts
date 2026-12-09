@@ -52,6 +52,7 @@ async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
     try {
       parsed = JSON.parse(text) as Record<string, unknown>
     } catch {
+      // An error response need not be JSON; the raw text is the message then.
       if (!response.ok) throw new Error(text || `HTTP ${response.status}`)
     }
   }

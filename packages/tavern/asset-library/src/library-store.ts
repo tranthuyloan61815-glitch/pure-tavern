@@ -197,6 +197,8 @@ async function readJsonListing<T>(filePath: string): Promise<T | null> {
   try {
     return await readJsonSafe<T>(filePath)
   } catch {
+    // One unparsable asset must not stop a directory listing or the startup
+    // scan; an id lookup still goes through readJsonSafe and reports it.
     return null
   }
 }
@@ -476,6 +478,8 @@ export class TavernAssetStore {
     try {
       entries = await readdir(dir)
     } catch {
+      // A directory that does not exist yet lists as empty; ensureReady creates
+      // the ones this store owns before any listing runs.
       return []
     }
     const items: { stem: string; value: unknown }[] = []
@@ -606,6 +610,7 @@ export class TavernAssetStore {
     try {
       return await readFile(join(this.dirs.avatars, `${safeId(cardId)}.png`))
     } catch {
+      // A card imported from JSON has no avatar file; that is an ordinary answer.
       return null
     }
   }

@@ -199,6 +199,8 @@ export function TavernComposerDock({
             timer = setTimeout(() => { load(forceKeepPolling) }, 1500)
           }
         })
+        // A failed poll leaves the candidate list where it was and the poll chain
+        // ends; the next turn's own poll restarts it.
         .catch(() => {})
     }
 
