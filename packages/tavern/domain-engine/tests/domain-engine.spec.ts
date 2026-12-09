@@ -556,12 +556,31 @@ describe('@deepseek-ai/dsh-tavern-domain-engine security & core domain', () => {
   })
 
   it('applies SillyTavern falsy values rather than JavaScript truthiness', () => {
-    for (const falsy of ['', 'false', '0', 'off', 'no', 'FALSE', ' Off ']) {
+    // The set is `isFalseBoolean` from SillyTavern's utils.js plus the empty string.
+    for (const falsy of ['', 'false', '0', 'off', 'FALSE', ' Off ']) {
       expect(isTavernFalsy(falsy), `${JSON.stringify(falsy)} must be falsy`).toBe(true)
     }
     for (const truthy of ['1', 'true', 'yes', 'on', 'anything']) {
       expect(isTavernFalsy(truthy), `${JSON.stringify(truthy)} must be truthy`).toBe(false)
     }
+    // SillyTavern's documentation lists `no` as falsy, but its implementation and
+    // the {{if}} macro's own JSDoc do not; the code is authoritative.
+    expect(isTavernFalsy('no')).toBe(false)
+  })
+
+  it('dedents a scoped body the way SillyTavern trims it', () => {
+    // The first non-empty line sets the baseline; every line loses that much.
+    expect(expandDynamicMacros('{{if .on}}\n    base\n    more\n{{/if}}', { vars: { on: true } }))
+      .toBe('base\nmore')
+    // A line indented less than the baseline loses all of its leading whitespace
+    // rather than keeping a negative indent.
+    expect(expandDynamicMacros('{{if .on}}\n    base\n  less\n{{/if}}', { vars: { on: true } }))
+      .toBe('base\nless')
+    expect(expandDynamicMacros('{{if .on}}\n  a\n b\n{{/if}}', { vars: { on: true } })).toBe('a\nb')
+    // A body whose first non-empty line has no indentation only trims.
+    expect(expandDynamicMacros('{{if .on}}\na\n b\n{{/if}}', { vars: { on: true } })).toBe('a\n b')
+    // `#` preserves the body exactly.
+    expect(expandDynamicMacros('{{#if .on}}\n    keep\n{{/if}}', { vars: { on: true } })).toBe('\n    keep\n')
   })
 
   it('never runs a macro in the unselected branch', () => {

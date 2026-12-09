@@ -47,14 +47,19 @@ export function rollDiceExpr(
 /**
  * Whether a resolved condition string counts as false under SillyTavern's rule.
  *
- * ST treats `''`, `false`, `0`, `off`, and `no` as falsy (case-insensitive, trimmed);
- * everything else is truthy. Plain JS `Boolean` would call `'0'` and `'false'` truthy.
+ * The set matches `isFalseBoolean` in SillyTavern's `public/scripts/utils.js`
+ * plus the empty string — `off`, `false`, and `0`, compared case-insensitively
+ * after trimming. Plain JS `Boolean` would call `'0'` and `'false'` truthy.
+ *
+ * SillyTavern's own documentation also lists `no`, but neither its implementation
+ * nor the `{{if}}` macro's JSDoc treats it as falsy; the code is authoritative,
+ * so `no` is truthy here as it is there.
  * @param value - Condition text after macro and variable resolution.
  * @returns Whether the condition is falsy.
  */
 export function isTavernFalsy(value: string): boolean {
   const normalized = value.trim().toLowerCase()
-  return normalized === '' || normalized === 'false' || normalized === '0' || normalized === 'off' || normalized === 'no'
+  return normalized === '' || normalized === 'false' || normalized === '0' || normalized === 'off'
 }
 
 /** One `{{if}}` block found by {@link findIfBlocks}. */
@@ -226,21 +231,31 @@ function findInnermostIfBlocks(text: string): readonly IfBlock[] {
   }
 }
 
-/** Whether a scoped body keeps its leading and trailing whitespace. */
+/**
+ * Trim a scoped body and dedent it, matching SillyTavern's `trimScopedContent`.
+ *
+ * Leading and trailing whitespace goes, and the indentation of the first
+ * non-empty line is removed from every line. A line indented less than that
+ * baseline loses all of its leading whitespace instead of keeping a negative
+ * indent, so a mixed-indent block still reads as flush text.
+ * @param body - Raw scoped content between the opening and closing tags.
+ * @returns The trimmed and dedented body.
+ */
 function trimScopedContent(body: string): string {
+  if (!body) return ''
   const lines = body.split('\n')
-  let firstNonEmpty = -1
-  for (let i = 0; i < lines.length; i++) {
-    if ((lines[i] ?? '').trim() !== '') {
-      firstNonEmpty = i
+  let baseIndent = 0
+  for (const line of lines) {
+    if (line.trim() !== '') {
+      baseIndent = /^[ \t]*/u.exec(line)?.[0].length ?? 0
       break
     }
   }
-  if (firstNonEmpty < 0) return ''
-  const indent = /^[ \t]*/u.exec(lines[firstNonEmpty] ?? '')?.[0] ?? ''
-  const dedented = indent === ''
-    ? lines
-    : lines.map(line => (line.startsWith(indent) ? line.slice(indent.length) : line))
+  if (baseIndent === 0) return body.trim()
+  const dedented = lines.map((line) => {
+    const lineIndent = /^[ \t]*/u.exec(line)?.[0].length ?? 0
+    return lineIndent >= baseIndent ? line.slice(baseIndent) : line.trimStart()
+  })
   return dedented.join('\n').trim()
 }
 
