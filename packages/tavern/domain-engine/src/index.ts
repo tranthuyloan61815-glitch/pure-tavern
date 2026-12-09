@@ -20,7 +20,7 @@ import type {} from '@deepseek-ai/dsh-agent-preset-registry'
 import type {} from '@deepseek-ai/dsh-api-session-controller'
 import type {} from '@deepseek-ai/dsh-api-workspace-controller'
 import { createTavernGreetingMessage } from '@deepseek-ai/dsh-llm'
-import type { Session } from '@deepseek-ai/dsh-session'
+import { SessionSeq, type Session } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-tavern-asset-library'
 import type {} from '@deepseek-ai/dsh-workspace'
 import { registerTavernHttpRoutes } from './http-routes.ts'
@@ -100,6 +100,37 @@ export class TavernDomainService extends Service {
         assetStore: ctx.tavernAssets.store,
         config: resolved,
         scenario,
+        onVarOps: (ops) => {
+          // A macro assignment (`{{.counter++}}`) is a model-visible state change, so
+          // it becomes a durable event rather than an in-memory edit of the snapshot.
+          // oxlint-disable-next-line typescript/no-deprecated -- 提交前读取当前楼层与资产
+          const events = payload.session.snapshotEvents()
+          const floor = findLatestAssistantFloor(events)
+          const anchorSeq = floor?.targetSeq ?? events.at(-1)?.seq ?? SessionSeq(0)
+          const assets = resolveSessionTavernAssets(events, ctx.tavernAssets.store, scenario)
+          void assets.then(({ mergedWorldEntries }) => {
+            const commit = computeNextMvuCommit(
+              events,
+              mergedWorldEntries,
+              anchorSeq,
+              floor?.swipeIndex ?? 0,
+              ops.map(op => ({ op: op.op, path: op.path, ...(op.value !== undefined ? { value: op.value } : {}) })),
+            )
+            if (commit === null) return
+            payload.session.append('tavern/state-committed', {
+              targetSeq: anchorSeq,
+              ...(floor !== null ? { swipeIndex: commit.swipeIndex } : {}),
+              variables: commit.nextVariables,
+              summary: `Macro assignment: ${commit.summary}`,
+              changes: commit.changes.map(c => ({
+                kind: c.kind,
+                path: c.path,
+                ...(c.before !== undefined ? { before: c.before as TavernJsonValue } : {}),
+                ...(c.after !== undefined ? { after: c.after as TavernJsonValue } : {}),
+              })),
+            })
+          })
+        },
         onTimedState: (state) => {
           // Log the sticky/cooldown windows this turn evaluated against, so the
           // activated entries stay reconstructable from the session log.

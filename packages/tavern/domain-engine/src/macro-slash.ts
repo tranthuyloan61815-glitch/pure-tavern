@@ -1,48 +1,35 @@
 /**
- * Safe SillyTavern Macro expansion, Dice Roller, Mini-EJS subset evaluator
- * (no dynamic code execution / `eval`), and STscript pipe command runner.
+ * Safe SillyTavern Macro expansion, scoped `{{if}}` evaluator, Mini-EJS subset
+ * evaluator (no dynamic code execution / `eval`), and STscript pipe command runner.
+ *
+ * Macro definitions live in {@link ./macro-registry.ts}; this module owns the
+ * template scanning, scope resolution, and expansion order.
  *
  * @module @deepseek-ai/dsh-tavern-domain-engine/macro-slash
  */
 
-import { DEFAULT_TAVERN_CONFIG } from './config.ts'
 import { getByPath } from './mvu-engine.ts'
+import { escapeRegExpLiteral } from './regex-engine.ts'
+import {
+  evaluateVariableExpression,
+  getMacro,
+  parseVariableExpression,
+  rollDiceExpr,
+  stringifyMacroValue,
+  type MacroRuntime,
+} from './macro-registry.ts'
 import type { MvuCommand } from './types.ts'
 
-/** Outcome of rolling a dice expression (`XdY+/-Z`). */
-export interface DiceRollResult {
-  readonly expr: string
-  readonly rolls: readonly number[]
-  readonly mod: number
-  readonly total: number
-  readonly crit: 'critical_success' | 'critical_fail' | 'normal'
-}
-
-/**
- * Evaluate standard tabletop RPG dice syntax (`1d20+3`, `2d6-1`, `d100`).
- * @param rawExpr - Dice formula string.
- * @param config - Tunable dice bounds; omitted values keep the defaults.
- * @returns Individual die results, modifier, total sum, and critical marker.
- */
-export function rollDiceExpr(
-  rawExpr: string,
-  config: { diceLimit: number; diceSidesLimit: number } = DEFAULT_TAVERN_CONFIG,
-): DiceRollResult {
-  const m = /^(\d*)d(\d+)([+-]\d+)?$/iu.exec(rawExpr.trim() || '1d20')
-  if (m === null) throw new Error(`Invalid dice expression: ${rawExpr}`)
-  const count = Math.min(config.diceLimit, Math.max(1, Number(m[1] || '1')))
-  const sides = Math.min(config.diceSidesLimit, Math.max(2, Number(m[2])))
-  const mod = Number(m[3] || '0')
-  const rolls: number[] = []
-  for (let i = 0; i < count; i++) {
-    rolls.push(Math.floor(Math.random() * sides) + 1)
-  }
-  const sum = rolls.reduce((a, b) => a + b, 0) + mod
-  const crit: DiceRollResult['crit'] = count === 1 && sides === 20
-    ? (rolls[0] === 20 ? 'critical_success' : rolls[0] === 1 ? 'critical_fail' : 'normal')
-    : 'normal'
-  return { expr: `${count}d${sides}${mod === 0 ? '' : (mod > 0 ? `+${mod}` : String(mod))}`, rolls, mod, total: sum, crit }
-}
+export { rollDiceExpr, stringifyMacroValue, compareMacroValues } from './macro-registry.ts'
+export type { DiceRollResult, MacroHandler, MacroRuntime, VariableExpression } from './macro-registry.ts'
+export {
+  evaluateVariableExpression,
+  getMacro,
+  hasMacro,
+  listMacroNames,
+  parseVariableExpression,
+  registerMacro,
+} from './macro-registry.ts'
 
 /**
  * Whether a resolved condition string counts as false under SillyTavern's rule.
@@ -344,13 +331,8 @@ export interface MacroExpansionContext {
   readonly globalVars?: Record<string, unknown> | undefined
   readonly pipe?: string | undefined
   readonly now?: Date | undefined
-}
-
-function stringifyMacroValue(val: unknown): string {
-  if (val === undefined || val === null) return ''
-  if (typeof val === 'string') return val
-  if (typeof val === 'number' || typeof val === 'boolean' || typeof val === 'bigint') return String(val)
-  return JSON.stringify(val)
+  /** Collects the variable mutations this expansion produces. */
+  readonly varOps?: MvuCommand[] | undefined
 }
 
 function resolveVarExpr(expr: string, vars: Record<string, unknown>): unknown {
@@ -420,6 +402,94 @@ export function evaluateMiniEjs(text: string, vars: Record<string, unknown> = {}
   return out
 }
 
+/** One macro call located in a template. */
+interface MacroCall {
+  /** Index of the opening `{{`. */
+  readonly start: number
+  /** Index just past the closing `}}`. */
+  readonly end: number
+  /** Macro name as written. */
+  readonly name: string
+  /** Raw argument text, `::`-separated; empty for a zero-argument macro. */
+  readonly rawArgs: string
+  /** Scoped body, or `undefined` when the call is not scoped. */
+  readonly body?: string
+}
+
+/** Match a macro name at the very start of a slice. */
+const MACRO_NAME = /^(?:\/\/|[A-Za-z][\w-]*)/u
+/** Match a variable-shorthand prefix at the very start of a slice. */
+const SHORTHAND_PREFIX = /^[.$]/u
+
+/**
+ * Locate the next macro call at or after `from`.
+ *
+ * Unknown names are still returned so the caller can decide whether to keep them
+ * literal; an unbalanced `{{` with no closing braces ends the scan.
+ * @param text - Template text.
+ * @param from - Index to start scanning from.
+ * @returns The call, or `null` when no further macro opener follows.
+ */
+function findMacroCall(text: string, from: number): MacroCall | null {
+  let start = text.indexOf('{{', from)
+  while (start >= 0) {
+    // An escaped opener (`\{{`) is literal text, not a macro: the backslash keeps
+    // the scanner from treating it as a call, and the post-processor strips it.
+    if (start > 0 && text[start - 1] === '\\') {
+      start = text.indexOf('{{', start + 1)
+      continue
+    }
+    const inner = text.slice(start + 2)
+    const nameMatch = MACRO_NAME.exec(inner)
+    const isShorthand = SHORTHAND_PREFIX.test(inner)
+    if (nameMatch !== null || isShorthand) {
+      const afterName = nameMatch !== null ? start + 2 + nameMatch[0].length : start + 2
+      const close = findTagClose(text, afterName)
+      if (close < 0) return null
+      return {
+        start,
+        end: close + 2,
+        name: nameMatch !== null ? nameMatch[0] : '',
+        rawArgs: text.slice(afterName, close).trim(),
+      }
+    }
+    start = text.indexOf('{{', start + 1)
+  }
+  return null
+}
+
+/**
+ * Split a macro's raw argument text into positional arguments.
+ *
+ * `::` separates arguments; a single `:` is the legacy form SillyTavern still
+ * accepts. Whitespace around each argument is dropped.
+ * @param rawArgs - Text between the macro name and the closing braces.
+ * @returns Positional arguments; empty for a zero-argument call.
+ */
+function splitMacroArgs(rawArgs: string): readonly string[] {
+  if (rawArgs === '') return []
+  const withoutSeparator = rawArgs.startsWith('::')
+    ? rawArgs.slice(2)
+    : rawArgs.startsWith(':')
+      ? rawArgs.slice(1)
+      : rawArgs
+  return withoutSeparator.split('::').map(arg => arg.trim())
+}
+
+/**
+ * Restore escaped braces after expansion.
+ *
+ * `\{\{` never matches the macro opener, so it survives the scanner as plain
+ * text; the backslashes are removed only afterwards, as SillyTavern's
+ * `core:unescape-braces` post-processor does. This is how a prompt teaches the
+ * model macro syntax without the example resolving on every assembly.
+ * @param text - Expanded text still carrying backslash-escaped braces.
+ * @returns Text with each `\{` and `\}` reduced to the bare brace.
+ */
+export function unescapeBraces(text: string): string {
+  return text.replace(/\\([{}])/gu, '$1')
+}
+
 /**
  * Expand SillyTavern `{{...}}` dynamic macros, scoped `{{if}}` blocks, and safe
  * Mini-EJS blocks.
@@ -432,60 +502,83 @@ export function expandDynamicMacros(text: string, ctx: MacroExpansionContext = {
   const vars = ctx.vars ?? {}
   const globalVars = ctx.globalVars ?? {}
   const now = ctx.now ?? new Date()
+  const varOps = ctx.varOps ?? []
 
-  // Scoped conditionals resolve first so only the chosen branch reaches the
-  // substitution passes below; a macro in the unselected branch never runs.
-  const expandFlat = (fragment: string): string => {
-    let out = fragment
-    out = out.replace(/\{\{char\}\}/giu, ctx.charName ?? 'Character')
-    out = out.replace(/\{\{user\}\}/giu, ctx.userName ?? 'User')
-    out = out.replace(/\{\{persona\}\}/giu, ctx.persona ?? '')
-    out = out.replace(/\{\{scenario\}\}/giu, ctx.scenario ?? '')
-    out = out.replace(/\{\{personality\}\}/giu, ctx.personality ?? '')
-    out = out.replace(/\{\{description\}\}/giu, ctx.description ?? '')
-    // Variable shorthands read a local (`.name`) or global (`$name`) variable, as
-    // SillyTavern's `{{.myVar}}` / `{{$myGlobal}}` do.
-    out = out.replace(/\{\{\s*\.([A-Za-z][\w-]*)\s*\}\}/gu, (_, path: string) => stringifyMacroValue(getByPath(vars, path)))
-    out = out.replace(/\{\{\s*\$([A-Za-z][\w-]*)\s*\}\}/gu, (_, path: string) => stringifyMacroValue(getByPath(globalVars, path)))
-    // `{{random}}` and `{{pick}}` accept either separator: `::` between items or a
-    // comma list in one argument, as SillyTavern's list macros do.
-    out = out.replace(/\{\{(?:random|pick)::([^}]+)\}\}/giu, (_, list: string) => {
-      const items = (list.includes('::') ? list.split('::') : list.split(','))
-        .map(s => s.trim())
-        .filter(Boolean)
-      return items.length > 0 ? (items[Math.floor(Math.random() * items.length)] ?? '') : ''
-    })
-    out = out.replace(/\{\{roll::([^}]+)\}\}/giu, (_, expr: string) => {
-      try { return String(rollDiceExpr(expr).total) } catch { return expr }
-    })
-    out = out.replace(/\{\{getvar::([^}]+)\}\}/giu, (_, path: string) => {
-      const v = getByPath(vars, path)
-      return stringifyMacroValue(v)
-    })
-    out = out.replace(/\{\{getglobalvar::([^}]+)\}\}/giu, (_, path: string) => {
-      const v = getByPath(globalVars, path)
-      return stringifyMacroValue(v)
-    })
-    out = out.replace(/\{\{pipe\}\}/giu, ctx.pipe ?? '')
-    out = out.replace(/\{\{date\}\}/giu, now.toISOString().slice(0, 10))
-    out = out.replace(/\{\{time\}\}/giu, now.toTimeString().slice(0, 5))
-    return out
+  const runtime: MacroRuntime = {
+    vars,
+    globalVars,
+    charName: ctx.charName ?? 'Character',
+    userName: ctx.userName ?? 'User',
+    persona: ctx.persona ?? '',
+    scenario: ctx.scenario ?? '',
+    personality: ctx.personality ?? '',
+    description: ctx.description ?? '',
+    pipe: ctx.pipe ?? '',
+    now,
+    varOps,
+    resolve: fragment => expandFlat(fragment),
+  }
+
+  // One pass over a fragment, dispatching each call to its registered handler.
+  // Arguments resolve innermost-first because a nested macro's braces close before
+  // the outer tag's do.
+  function expandFlat(fragment: string): string {
+    let out = ''
+    let cursor = 0
+    for (;;) {
+      const call = findMacroCall(fragment, cursor)
+      if (call === null) return out + fragment.slice(cursor)
+
+      // A variable shorthand carries its operator in the raw text, not as a name.
+      if (call.name === '') {
+        const expression = parseVariableExpression(fragment.slice(call.start + 2, call.end - 2).trim())
+        if (expression === null) {
+          out += fragment.slice(cursor, call.end)
+          cursor = call.end
+          continue
+        }
+        out += fragment.slice(cursor, call.start) + evaluateVariableExpression(expression, runtime)
+        cursor = call.end
+        continue
+      }
+
+      const handler = getMacro(call.name)
+      if (handler === undefined) {
+        // Unknown macro: keep the syntax, as SillyTavern's resolveMacro does.
+        out += fragment.slice(cursor, call.end)
+        cursor = call.end
+        continue
+      }
+
+      // A scoped macro takes everything up to its closing tag as its last argument.
+      let scopedBody: string | undefined
+      let callEnd = call.end
+      if (handler.scoped === true) {
+        const closePattern = new RegExp(`^\\{\\{\\s*\\/\\s*${escapeRegExpLiteral(call.name)}\\s*\\}\\}`, 'iu')
+        const closeHit = findTag(fragment, closePattern, call.end)
+        if (closeHit !== null) {
+          scopedBody = fragment.slice(call.end, closeHit.at)
+          callEnd = closeHit.end
+        }
+      }
+
+      const rawArgs = splitMacroArgs(call.rawArgs)
+      const withBody = scopedBody !== undefined ? [...rawArgs, scopedBody] : rawArgs
+      const args = handler.delayArgs === true
+        ? withBody
+        : withBody.map(arg => expandFlat(arg))
+      out += fragment.slice(cursor, call.start) + handler.execute(args, runtime, withBody)
+      cursor = callEnd
+    }
   }
 
   // A bare macro name in a condition resolves to its context value, matching ST's
   // `{{if description}}`. An unknown name stays literal so a stray word in prose
   // does not silently become falsy.
   const readNamed = (name: string): string | undefined => {
-    const key = name.toLowerCase()
-    switch (key) {
-      case 'char': return ctx.charName ?? 'Character'
-      case 'user': return ctx.userName ?? 'User'
-      case 'persona': return ctx.persona ?? ''
-      case 'scenario': return ctx.scenario ?? ''
-      case 'personality': return ctx.personality ?? ''
-      case 'description': return ctx.description ?? ''
-      default: return undefined
-    }
+    const handler = getMacro(name)
+    if (handler === undefined || handler.minArgs > 0) return undefined
+    return handler.execute([], runtime)
   }
 
   const readScopedVar = (path: string, scope: 'local' | 'global'): unknown =>
@@ -510,7 +603,25 @@ export function expandDynamicMacros(text: string, ctx: MacroExpansionContext = {
     if (next === out) break
     out = next
   }
-  return expandFlat(evaluateMiniEjs(out, vars))
+  return unescapeBraces(expandFlat(evaluateMiniEjs(out, vars)))
+}
+
+/**
+ * Expand macros and report the variable mutations the run produced.
+ *
+ * Assignments such as `{{.counter++}}` cannot edit the derived snapshot, so they
+ * accumulate as MVU commands for the caller to commit as a session event.
+ * @param text - Source prompt or command string.
+ * @param ctx - Character metadata, MVU variables, global variables, and pipe state.
+ * @returns The expanded text plus every mutation the expansion produced.
+ */
+export function expandDynamicMacrosWithOps(
+  text: string,
+  ctx: MacroExpansionContext = {},
+): { readonly text: string; readonly varOps: readonly MvuCommand[] } {
+  const varOps: MvuCommand[] = []
+  const expanded = expandDynamicMacros(text, { ...ctx, varOps })
+  return { text: expanded, varOps }
 }
 
 /** Result of executing one STscript pipe slash command chain. */

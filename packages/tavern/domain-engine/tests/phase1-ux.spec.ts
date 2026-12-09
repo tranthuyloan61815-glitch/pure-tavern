@@ -13,7 +13,7 @@ import {
   resolveSessionUserName,
   resolveWorldTimedState,
 } from '../src/prompt-assembler.ts'
-import type { TavernWorldTimedState } from '../src/types.ts'
+import type { MvuCommand, TavernWorldTimedState } from '../src/types.ts'
 
 async function createTestSession(id: string) {
   const ctx = new Context()
@@ -371,5 +371,82 @@ describe('Phase 1 Tavern UX helpers', () => {
     expect(overridden.prescreenThreshold).toBe(3)
     // Untouched fields keep their defaults.
     expect(overridden.prescreenTimeoutMs).toBe(DEFAULT_TAVERN_CONFIG.prescreenTimeoutMs)
+  })
+
+  it('reports macro variable assignments instead of editing the derived snapshot', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'tavern-p1-varops-'))
+    const { ctx, session } = await createTestSession('s-varops')
+    try {
+      const store = new TavernAssetStore(dir)
+      await store.ensureReady()
+      session.append('tavern/card-bound', {
+        cardId: 'missing-card',
+        cardName: 'Alice',
+        greetings: ['Welcome'],
+        initialGreetingIndex: 0,
+      })
+
+      const reported: MvuCommand[][] = []
+      await assembleTavernMessages({
+        session,
+        baseMessages: [createUserMessage({
+          content: [{ type: 'text', text: '{{.counter++}} and {{.flag = on}}' }],
+          source: { kind: 'user' },
+        })],
+        assetStore: store,
+        config: DEFAULT_TAVERN_CONFIG,
+        scenario: null,
+        onVarOps: (ops) => {
+          reported.push(ops.map(op => ({ op: op.op, path: op.path, value: op.value })))
+        },
+      })
+
+      expect(reported).toHaveLength(1)
+      expect(reported[0]).toEqual([
+        { op: 'set', path: 'counter', value: 1 },
+        { op: 'set', path: 'flag', value: 'on' },
+      ])
+      // The prompt still shows the macro's output, and no session event was written
+      // by the assembler itself; the caller owns the commit.
+      expect(session.snapshotEvents().some(e => e.type === 'tavern/state-committed')).toBe(false)
+    } finally {
+      await ctx.fiber.dispose()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('leaves a macro assignment in an untaken branch unexecuted', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'tavern-p1-lazy-'))
+    const { ctx, session } = await createTestSession('s-lazy')
+    try {
+      const store = new TavernAssetStore(dir)
+      await store.ensureReady()
+      session.append('tavern/card-bound', {
+        cardId: 'missing-card',
+        cardName: 'Alice',
+        greetings: ['Welcome'],
+        initialGreetingIndex: 0,
+      })
+
+      const reported: MvuCommand[][] = []
+      await assembleTavernMessages({
+        session,
+        baseMessages: [createUserMessage({
+          content: [{ type: 'text', text: '{{if .off}}{{.counter++}}{{else}}safe{{/if}}' }],
+          source: { kind: 'user' },
+        })],
+        assetStore: store,
+        config: DEFAULT_TAVERN_CONFIG,
+        scenario: null,
+        onVarOps: (ops) => {
+          reported.push(ops.map(op => ({ op: op.op, path: op.path, value: op.value })))
+        },
+      })
+
+      expect(reported).toHaveLength(0)
+    } finally {
+      await ctx.fiber.dispose()
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })

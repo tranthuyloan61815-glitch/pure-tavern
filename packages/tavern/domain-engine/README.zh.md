@@ -56,7 +56,8 @@ kind: "package-reference"
 | [`src/world-info.ts`](src/world-info.ts) | 带 sticky、cooldown 与 delay 计时的递归世界书评估 |
 | [`src/preset-engine.ts`](src/preset-engine.ts) | 预设 slot 编译、采样覆盖、世界书合并、叙事阻尼 |
 | [`src/regex-engine.ts`](src/regex-engine.ts) | 按 placement 执行 SillyTavern 正则脚本 |
-| [`src/macro-slash.ts`](src/macro-slash.ts) | 宏展开、作用域 `{{if}}` 块、mini-EJS 子集与 STscript 命令 |
+| [`src/macro-slash.ts`](src/macro-slash.ts) | 模板扫描、作用域 `{{if}}` 解析、展开顺序与 STscript 命令 |
+| [`src/macro-registry.ts`](src/macro-registry.ts) | 每个宏一个 handler、变量简写表达式、骰子与比较 |
 | [`src/sanitizer.ts`](src/sanitizer.ts) | 面向富文本角色卡面板的 HTML/CSS 清理与 CSS 作用域限定 |
 | [`src/background-runner.ts`](src/background-runner.ts) | 候选项生成、MVU/姿势结算、世界书预筛 |
 | [`src/http-routes.ts`](src/http-routes.ts) | owner 鉴权的 `/api/tavern/*` 路由 |
@@ -124,5 +125,6 @@ Keep the scene in the candlelit cellar.
 - **动态提示词无法从会话日志重建**——组装在 `agent/assemble-request` 上运行并返回消息而不追加事件，因此回放能重现持久对话，却无法重现实际发送的世界书、预设、指引或 MVU 块。
 - **世界书 sticky 与 cooldown 计时保存在进程内存中**——`timedStates` 是以会话 id 为键的服务级 map，因此重启会重置每个 sticky 与 cooldown 窗口，下一轮激活的条目可能与同一份日志回放的结果不同。
 - **继承的系统消息每一步都会重发**——其他插件提交进日志的 system 或 developer 消息会作为常驻上下文带入每次角色扮演请求，因此长对话会反复为它付出 token。
-- **作用域 `{{if}}` 覆盖了 SillyTavern 的条件语法，但未覆盖其完整变量语言**——块级条件、`!` 取反、`.var`/`$var` 变量简写、嵌套条件，以及 ST 的 `''`/`false`/`0`/`off`/`no` 假值集合都已实现；`{{each}}`、变量操作符（`{{.name = 5}}`、`{{.counter++}}`、`{{.total += 5}}`）、比较宏（`{{.status == active}}`）与 `\{{` 转义尚未实现，因此使用它们的角色卡会把这些标签原样送达模型。
+- **作用域 `{{if}}` 覆盖了 SillyTavern 的条件语法，但未覆盖其完整变量语言**——块级条件、`!` 取反、`.var`/`$var` 变量简写、嵌套条件，以及 ST 的 `''`/`false`/`0`/`off` 假值集合都已实现；变量操作符（`{{.name = 5}}`、`{{.counter++}}`、`{{.score += 10}}`、`{{.name || Guest}}`、`{{.name ?? Guest}}` 及各自的赋值变体）、比较宏（`{{.status == active}}`、`>`、`>=`、`<`、`<=`）、`\{{` 转义、`{{//}}` 注释，以及 `space`/`newline`/`noop` 工具宏同样已实现。`{{each}}` 未实现——SillyTavern 1.19.1 自身也没有注册它。
+- **宏内的变量赋值会作为 `tavern/state-committed` 事件提交**——`{{.counter++}}` 无法编辑派生快照，因此展开会报告它的变更，由调用方追加事件。在提示词组装期间赋值的角色卡因此会改变持久状态，重放日志也能重现它。
 - **角色卡提供的 HTML 只做清理，不做沙箱隔离**——`sanitizeTavernRichContent` 限定 CSS 作用域并剥离活动内容，但渲染出的面板仍与页面共享 DOM。

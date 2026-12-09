@@ -48,6 +48,7 @@ import {
 } from './preset-engine.ts'
 import { applyTavernRegex } from './regex-engine.ts'
 import type {
+  MvuCommand,
   MvuDiffEntry,
   TavernBackgroundTaskStatus,
   TavernCandidateItem,
@@ -444,6 +445,8 @@ export async function assembleTavernMessages(opts: {
   readonly assetStore: TavernAssetStore
   readonly config: ResolvedConfig
   readonly scenario?: TavernScenarioProfile | null | undefined
+  /** Receives the variable assignments macros performed while assembling. */
+  readonly onVarOps?: ((ops: readonly MvuCommand[]) => void) | undefined
   readonly onTimedState?: ((state: TavernWorldTimedState) => void) | undefined
   readonly prescreenWorldInfo?: (
     entries: readonly TavernWorldInfoEntry[],
@@ -457,6 +460,9 @@ export async function assembleTavernMessages(opts: {
 
   const hasBound = boundEvent !== undefined
   const charName = card?.name ?? boundEvent?.data.cardName ?? scenario?.title ?? 'Character'
+  // Variable assignments inside macros (`{{.counter++}}`) collect here for the
+  // caller to commit as a session event; the derived snapshot stays untouched.
+  const macroVarOps: MvuCommand[] = []
 
   // Preserve non-tavern behavior seamlessly when neither card nor scenario is bound.
   if (!hasBound && scenario === null) {
@@ -608,7 +614,12 @@ export async function assembleTavernMessages(opts: {
     const rawText = extractMessageText(msg)
     const stripped = msg.role === 'assistant' ? stripMvuProtocolBlocks(rawText) : rawText
     const formatted = applyTavernRegex({
-      text: expandDynamicMacros(stripped, { charName, userName, vars: mvuProj.variables }),
+      text: expandDynamicMacros(stripped, {
+        charName,
+        userName,
+        vars: mvuProj.variables,
+        varOps: macroVarOps,
+      }),
       placement: TAVERN_PROMPT_PLACEMENT,
       rules,
       charName,
@@ -650,7 +661,12 @@ export async function assembleTavernMessages(opts: {
   // specific instruction on top of it.
   out.push(...inheritedSystemMessages)
   if (!isMinimal && card?.data.system_prompt) {
-    out.push(createSystemMessage(expandDynamicMacros(card.data.system_prompt, { charName, userName, vars: mvuProj.variables })))
+    out.push(createSystemMessage(expandDynamicMacros(card.data.system_prompt, {
+      charName,
+      userName,
+      vars: mvuProj.variables,
+      varOps: macroVarOps,
+    })))
   }
   for (const pre of compiled.preHistory) {
     out.push(
@@ -688,6 +704,7 @@ export async function assembleTavernMessages(opts: {
     out.push(createUserMessage({ content: [{ type: 'text', text: '[Begin the scene naturally.]' }], source: { kind: 'user' } }))
   }
 
+  if (macroVarOps.length > 0) opts.onVarOps?.(macroVarOps)
   return out
 }
 
