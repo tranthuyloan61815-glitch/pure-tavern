@@ -228,7 +228,12 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, t }: Tav
   const flatRows = projection?.variables ? flattenVariables(projection.variables) : []
   const settings = background?.settings
   const settlementStatus = background?.statuses.settlement
-  const activeScript = Array.isArray(scripts) ? scripts[0] : undefined
+  // The script this session reads, not the first one the library lists: the
+  // cursor buttons below write to whichever is shown, so a mismatch moved an
+  // unrelated script's cursor.
+  const activeScript = Array.isArray(scripts)
+    ? scripts.find(s => s.id === projection?.scriptId)
+    : undefined
 
   return (
     <div className={css.panel}>

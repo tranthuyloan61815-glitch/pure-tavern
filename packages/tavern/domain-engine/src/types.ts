@@ -72,6 +72,13 @@ export interface TavernSessionMvuProjection {
   readonly summary: string
   readonly targetSeq?: number | undefined
   readonly swipeIndex?: number | undefined
+  /**
+   * Id of the story script this session reads, when one is bound.
+   *
+   * Resolved the way the turn-stopping hook resolves it, so a panel can show the
+   * script in play rather than whichever the library lists first.
+   */
+  readonly scriptId?: string | undefined
 }
 
 /** 单个会话级持续导演指引（Guide）条目。 */

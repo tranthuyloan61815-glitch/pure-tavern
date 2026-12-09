@@ -847,7 +847,18 @@ export function registerTavernHttpRoutes(
             const merged = assets.mergedWorldEntries
 
             if (method === 'GET') {
-              sendJson(res, 200, deriveSessionMvuProjection(events, merged))
+              // The panel needs to know which script this session reads, so it can
+              // show that one rather than whichever the library happens to list
+              // first. The same resolution the turn-stopping hook advances.
+              const script = scenario?.scriptId !== undefined
+                ? await assetStore.getScript(scenario.scriptId)
+                : assets.boundEvent?.data.cardId !== undefined
+                  ? await assetStore.getScriptForCard(assets.boundEvent.data.cardId)
+                  : null
+              sendJson(res, 200, {
+                ...deriveSessionMvuProjection(events, merged),
+                ...(script !== null ? { scriptId: script.id } : {}),
+              })
               return
             }
             if (method === 'POST') {

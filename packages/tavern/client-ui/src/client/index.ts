@@ -354,10 +354,17 @@ export function apply(ctx: ClientContext): void {
   const fillDraft = (sessionId: SessionId, text: string): boolean => {
     const binding = ctx.sessions.binding(sessionId)
     if (binding === undefined) return false
-    return ctx.conversation.input.requestDraftInitialization(binding, {
-      prompt: text,
-      whenDraftExists: 'append',
-    }) !== 'blocked'
+    try {
+      return ctx.conversation.input.requestDraftInitialization(binding, {
+        prompt: text,
+        whenDraftExists: 'append',
+      }) !== 'blocked'
+    } catch {
+      // The hub throws when the binding is no longer retained — the session
+      // closed between the lookup and the call. That is the same outcome the
+      // caller already handles, so it answers false rather than rejecting.
+      return false
+    }
   }
 
   ctx.effect(() => ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({

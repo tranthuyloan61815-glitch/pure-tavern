@@ -76,35 +76,37 @@ export type ResolvedConfig = Required<{
 
 /** Service schema the Loader resolves plugin config through. */
 export const ConfigSchema: z<Config, ResolvedConfig> = z.object({
-  settlementWaitMs: z.number().min(0).default(8000),
-  prescreenTimeoutMs: z.number().min(0).default(4000),
-  prescreenThreshold: z.number().min(0).default(12),
-  prescreenCatalogLimit: z.number().min(1).default(40),
-  prescreenKeysPerEntry: z.number().min(1).default(6),
-  prescreenSnippetChars: z.number().min(1).default(90),
-  prescreenRecentMessages: z.number().min(1).default(4),
-  prescreenHistoryChars: z.number().min(1).default(1200),
+  settlementWaitMs: z.number().min(0).max(600_000).default(8000),
+  prescreenTimeoutMs: z.number().min(0).max(600_000).default(4000),
+  prescreenThreshold: z.number().min(0).max(1_000_000).default(12),
+  prescreenCatalogLimit: z.number().min(1).max(10_000).default(40),
+  prescreenKeysPerEntry: z.number().min(1).max(1_000).default(6),
+  prescreenSnippetChars: z.number().min(1).max(100_000).default(90),
+  prescreenRecentMessages: z.number().min(1).max(10_000).default(4),
+  prescreenHistoryChars: z.number().min(1).max(1_000_000).default(1200),
   backgroundSampling: z.object({
-    maxTokens: z.number().min(1).default(1200),
-    temperature: z.number().min(0).default(0.4),
+    maxTokens: z.number().min(1).max(1_000_000).default(1200),
+    temperature: z.number().min(0).max(2).default(0.4),
   }).default({}),
-  backgroundRecentMessages: z.number().min(1).default(6),
-  backgroundMessageChars: z.number().min(1).default(1200),
-  candidateLimit: z.number().min(1).default(6),
-  settlementFloorChars: z.number().min(1).default(3500),
+  backgroundRecentMessages: z.number().min(1).max(10_000).default(6),
+  backgroundMessageChars: z.number().min(1).max(1_000_000).default(1200),
+  candidateLimit: z.number().min(1).max(1_000).default(6),
+  settlementFloorChars: z.number().min(1).max(10_000_000).default(3500),
   // A negative top-N would make `slice(0, n)` drop entries from the end instead
   // of limiting the count, silently losing a memory or cast profile.
-  memoryTopN: z.number().min(0).default(8),
-  castTopN: z.number().min(0).default(8),
-  continueTailChars: z.number().min(1).default(160),
-  defaultScanDepth: z.number().min(0).default(6),
-  defaultRecursionSteps: z.number().min(0).default(3),
-  maxRecursionSteps: z.number().min(0).default(5),
-  damperShortChars: z.number().min(0).default(28),
-  damperBriefChars: z.number().min(0).default(75),
-  damperThreshold: z.number().min(1).default(2),
-  diceLimit: z.number().min(1).default(50),
-  diceSidesLimit: z.number().min(2).default(1000),
+  memoryTopN: z.number().min(0).max(10_000).default(8),
+  castTopN: z.number().min(0).max(10_000).default(8),
+  continueTailChars: z.number().min(1).max(1_000_000).default(160),
+  defaultScanDepth: z.number().min(0).max(10_000).default(6),
+  defaultRecursionSteps: z.number().min(0).max(100).default(3),
+  maxRecursionSteps: z.number().min(0).max(100).default(5),
+  damperShortChars: z.number().min(0).max(100_000).default(28),
+  damperBriefChars: z.number().min(0).max(100_000).default(75),
+  damperThreshold: z.number().min(1).max(10_000).default(2),
+  // Each die allocates a result slot, so an unbounded count allocates without
+  // limit: a misconfiguration of 1e9 exhausts memory before the roll returns.
+  diceLimit: z.number().min(1).max(10_000).default(50),
+  diceSidesLimit: z.number().min(2).max(1_000_000).default(1000),
 })
 
 /** Config values used when the engine runs without a resolved plugin config. */
