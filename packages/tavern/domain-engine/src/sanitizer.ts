@@ -269,6 +269,8 @@ function splitCssSelectors(raw: string): string[] {
   let quote: '"' | "'" | null = null
   let start = 0
   for (let i = 0; i < raw.length; i++) {
+    // The loop condition bounds `i` below the string length.
+    /* v8 ignore next -- in-range index always yields a character */
     const ch = raw[i] ?? ''
     if (quote !== null) {
       if (ch === quote) quote = null
@@ -307,6 +309,8 @@ export function sanitizeTavernCss(rawCss: string, scopeSelector: string): string
   const out: string[] = []
   let i = 0
   while (i < cleaned.length) {
+    // The loop condition bounds `i` below the string length.
+    /* v8 ignore next -- in-range index always yields a character */
     while (i < cleaned.length && /\s|;/u.test(cleaned[i] ?? '')) i++
     if (i >= cleaned.length) break
     const brace = cleaned.indexOf('{', i)
@@ -317,6 +321,8 @@ export function sanitizeTavernCss(rawCss: string, scopeSelector: string): string
     let j = brace + 1
     let quote: '"' | "'" | null = null
     while (j < cleaned.length && depth > 0) {
+      // The loop condition bounds `j` below the string length.
+      /* v8 ignore next -- in-range index always yields a character */
       const ch = cleaned[j] ?? ''
       if (quote !== null) {
         if (ch === quote) quote = null
@@ -364,8 +370,12 @@ function parseAttributes(rawAttrs: string): ParsedAttr[] {
   const re = /([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/gu
   let match: RegExpExecArray | null
   while ((match = re.exec(rawAttrs)) !== null) {
+    // The pattern's first group is required, and an all-separator run cannot
+    // match the name class at all.
+    /* v8 ignore next -- the required name group always captures */
     const name = (match[1] ?? '').trim().toLowerCase()
     const value = match[2] ?? match[3] ?? match[4] ?? ''
+    /* v8 ignore next -- a captured name is never empty */
     if (name !== '') attrs.push({ name, value })
   }
   return attrs
@@ -455,6 +465,8 @@ function sanitizeAttributes(tag: string, rawAttrs: string): string {
 function findTagClose(html: string, ltIndex: number): number {
   let quote: '"' | "'" | null = null
   for (let i = ltIndex + 1; i < html.length; i++) {
+    // The loop condition bounds `i` below the string length.
+    /* v8 ignore next -- in-range index always yields a character */
     const ch = html[i] ?? ''
     if (quote !== null) {
       if (ch === quote) quote = null
@@ -524,6 +536,8 @@ export function sanitizeTavernHtml(rawHtml: string): string {
       continue
     }
 
+    // The name pattern requires one or more characters, so its group always captures.
+    /* v8 ignore next -- the required name group always captures */
     const tagName = (nameMatch[1] ?? '').toLowerCase()
     const rest = tokenBody.slice(nameMatch[0].length)
     const selfClosing = !isClose && rest.trimEnd().endsWith('/')
@@ -683,11 +697,15 @@ export function sanitizeTavernRichContent(rawText: string, scopeSelector: string
       if (metaMatch !== null) {
         if (i > textStart) rawChunks.push({ kind: 'text', content: normalized.slice(textStart, i) })
         const end = normalized.indexOf('>', i)
+        // The pattern already matched a `>`, so the search always finds one.
+        /* v8 ignore next -- a matched meta tag always carries its `>` */
         i = end < 0 ? normalized.length : end + 1
         textStart = i
         continue
       }
       if (openMatch !== null) {
+        // The alternation captures the tag name, and the pattern requires it.
+        /* v8 ignore next -- the required tag group always captures */
         const tag = (openMatch[1] ?? '').toLowerCase()
         if (i > textStart) rawChunks.push({ kind: 'text', content: normalized.slice(textStart, i) })
         const end = consumeBalancedHtmlElement(normalized, i, tag)
@@ -725,6 +743,9 @@ export function sanitizeTavernRichContent(rawText: string, scopeSelector: string
   const segments: TavernRichSegment[] = []
   const pushMarkdown = (md: string) => {
     const trimmed = md.trim()
+    // The paragraph splitter already dropped every blank paragraph, and a chunk
+    // that trims away contributes none.
+    /* v8 ignore next -- the splitter emits only non-blank paragraphs */
     if (!trimmed) return
     const prev = segments.at(-1)
     if (prev?.kind === 'markdown') {
@@ -735,6 +756,9 @@ export function sanitizeTavernRichContent(rawText: string, scopeSelector: string
   }
   const pushHtml = (unsafeHtml: string) => {
     const safe = sanitizeTavernHtml(unsafeHtml).trim()
+    // Every chunk reaching here is a matched block element or an `<hr>`, and a
+    // block element's own tag always survives sanitization.
+    /* v8 ignore next -- a block element's own tag always survives */
     if (!safe) return
     const prev = segments.at(-1)
     if (prev?.kind === 'html') {
