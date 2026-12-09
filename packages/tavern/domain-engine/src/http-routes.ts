@@ -1013,6 +1013,23 @@ export function registerTavernHttpRoutes(
             if (method === 'POST') {
               const body = await readBoundedJson(req, res)
               if (body === null) return
+              // A body carrying neither a script nor a variable tree used to fall
+              // through both branches, leave the tree unchanged, and answer 200 —
+              // so a malformed request looked applied.
+              const hasScript = body['script'] !== undefined
+              const hasVariables = body['variables'] !== undefined
+              if (!hasScript && !hasVariables) {
+                sendJson(res, 400, { code: 'BAD_REQUEST', error: 'script or variables is required' })
+                return
+              }
+              if (hasScript && typeof body['script'] !== 'string') {
+                sendJson(res, 400, { code: 'BAD_REQUEST', error: 'Invalid field(s): script' })
+                return
+              }
+              if (hasVariables && (body['variables'] === null || typeof body['variables'] !== 'object' || Array.isArray(body['variables']))) {
+                sendJson(res, 400, { code: 'BAD_REQUEST', error: 'Invalid field(s): variables' })
+                return
+              }
               // Read again immediately before deriving: the handler's first read
               // happened before the body was consumed, so a turn-stopping commit
               // can land in between and a stale base would drop it.
@@ -1022,11 +1039,11 @@ export function registerTavernHttpRoutes(
               const current = deriveSessionMvuProjection(fresh, freshAssets.mergedWorldEntries)
               let nextVariables: TavernVarMap = current.variables
               let summary = 'Manual variable update'
-              if (typeof body['script'] === 'string') {
-                const cmds = parseInlineMvuCommands(body['script'])
+              if (hasScript) {
+                const cmds = parseInlineMvuCommands(body['script'] as string)
                 const applied = applyMvuCommands(current.variables, cmds)
                 nextVariables = applied.nextState
-              } else if (body['variables'] !== null && typeof body['variables'] === 'object' && !Array.isArray(body['variables'])) {
+              } else {
                 nextVariables = toTavernVarMap(body['variables'])
                 summary = asString(body['summary'], summary)
               }

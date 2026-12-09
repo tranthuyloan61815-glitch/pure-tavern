@@ -807,6 +807,29 @@ describe('@deepseek-ai/dsh-tavern-domain-engine security & core domain', () => {
         JSON.stringify({ title: 'T', content: 'c', kind: 'pinned', pinned: true }),
       )
       expect(goodMemory.status).toBe(200)
+
+      // An MVU commit carrying neither a script nor a variable tree used to fall
+      // through both branches, leave the tree unchanged, and answer 200.
+      const emptyCommit = await callHttp('POST', sessionPath('mvu'), JSON.stringify({}))
+      expect(emptyCommit.status).toBe(400)
+      expect(String(emptyCommit.json['error'])).toContain('script or variables')
+
+      const badScript = await callHttp('POST', sessionPath('mvu'), JSON.stringify({ script: 42 }))
+      expect(badScript.status).toBe(400)
+      expect(String(badScript.json['error'])).toContain('script')
+
+      const badVariables = await callHttp('POST', sessionPath('mvu'), JSON.stringify({ variables: ['a'] }))
+      expect(badVariables.status).toBe(400)
+      expect(String(badVariables.json['error'])).toContain('variables')
+
+      // The client sends a script, and that still commits.
+      const goodCommit = await callHttp(
+        'POST',
+        sessionPath('mvu'),
+        JSON.stringify({ script: '<UpdateVariable>_.set("gold", 8)</UpdateVariable>' }),
+      )
+      expect(goodCommit.status).toBe(200)
+      expect((goodCommit.json['variables'] as Record<string, unknown>)['gold']).toBe(8)
     } finally {
       await ctx.fiber.dispose()
     }
