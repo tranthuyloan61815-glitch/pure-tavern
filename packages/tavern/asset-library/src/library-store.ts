@@ -88,29 +88,44 @@ async function assertStemFree(
   }
 }
 
-/** Serializes read-modify-write cycles per file inside this process. */
-const fileLocks = new Map<string, Promise<unknown>>()
-
 /**
  * Run a read-modify-write cycle against one file with no interleaving.
  *
  * A whole-array rewrite read the file, changed it, and wrote it back, so two
  * concurrent callers — background settlement and a user delete — both read the
- * same array and the second write dropped the first change. Queueing per path
- * makes the second caller read what the first wrote.
+ * same array and the second write dropped the first change.
+ *
+ * The queue is a lock directory rather than an in-process map: `mkdir` claims
+ * the name atomically, so two store instances rooted at the same directory (and
+ * two processes) serialize as well, and the state lives on disk with the data it
+ * protects instead of in a module-level singleton.
  * @param filePath - File the cycle reads and writes.
  * @param cycle - The read-modify-write work.
  * @returns Whatever `cycle` returns.
  */
 async function withFileLock<T>(filePath: string, cycle: () => Promise<T>): Promise<T> {
-  const previous = fileLocks.get(filePath) ?? Promise.resolve()
-  // A rejected predecessor must not reject this cycle; only its completion matters.
-  const next = previous.then(cycle, cycle)
-  fileLocks.set(filePath, next)
+  const lockDir = `${filePath}.lock`
+  const deadline = Date.now() + 30_000
+  let held = false
+  while (!held) {
+    try {
+      await mkdir(lockDir)
+      held = true
+    } catch (error: unknown) {
+      const code = error !== null && typeof error === 'object' && 'code' in error
+        ? (error as { code?: string }).code
+        : undefined
+      if (code !== 'EEXIST') throw error
+      if (Date.now() > deadline) {
+        throw new Error(`tavern asset ${filePath} is locked by another writer`)
+      }
+      await new Promise<void>((resolve) => { setTimeout(resolve, 5) })
+    }
+  }
   try {
-    return await next
+    return await cycle()
   } finally {
-    if (fileLocks.get(filePath) === next) fileLocks.delete(filePath)
+    await rm(lockDir, { recursive: true, force: true }).catch(() => undefined)
   }
 }
 

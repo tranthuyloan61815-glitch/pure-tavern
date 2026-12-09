@@ -635,6 +635,28 @@ describe('@deepseek-ai/dsh-tavern-asset-library', () => {
     }
   })
 
+  it('serializes memory writes across two stores rooted at one directory', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'tavern-mem-two-'))
+    try {
+      const first = new TavernAssetStore(dir)
+      const second = new TavernAssetStore(dir)
+      await first.ensureReady()
+      await second.ensureReady()
+      // An in-process queue is per store, so two instances rooted at the same
+      // directory each read the same array and the later write dropped the
+      // earlier change. The lock is a directory on disk, so both serialize.
+      await Promise.all([
+        ...Array.from({ length: 10 }, (_, i) =>
+          first.upsertMemory('s1', { kind: 'note', title: `A${i}`, content: 'c', pinned: false })),
+        ...Array.from({ length: 10 }, (_, i) =>
+          second.upsertMemory('s1', { kind: 'note', title: `B${i}`, content: 'c', pinned: false })),
+      ])
+      expect(await first.listMemories('s1')).toHaveLength(20)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
   it('keeps every entry when memory and cast writes run concurrently', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'tavern-mem-'))
     try {
