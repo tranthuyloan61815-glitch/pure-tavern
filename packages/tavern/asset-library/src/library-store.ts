@@ -861,11 +861,17 @@ export class TavernAssetStore {
   async importScript(input: { id?: string; title: string; rawText: string; boundCardId?: string }): Promise<TavernScriptRecord> {
     await this.ensureReady()
     const now = Date.now()
-    const id = safeId(input.id ?? input.title.toLowerCase().replace(/\s+/g, '-'), 'script')
+    const sourceId = input.id ?? input.title.toLowerCase().replace(/\s+/g, '-')
+    const id = safeId(sourceId, 'script')
+    // safeId is lossy, so "My Story" and "My/Story" share a file. Re-importing
+    // under the id that already owns the stem is an update; a different source id
+    // landing there would silently replace another script and inherit its cursor.
+    await assertStemFree(this.dirs.scripts, id, sourceId, 'script')
     const existing = await readJsonSafe<TavernScriptRecord>(join(this.dirs.scripts, `${id}.json`))
     const chunks = splitScriptChunks(input.rawText)
     const record: TavernScriptRecord = {
       id,
+      sourceId,
       title: input.title,
       chunks,
       chunkCount: chunks.length,

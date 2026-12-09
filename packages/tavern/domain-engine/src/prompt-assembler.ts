@@ -667,6 +667,10 @@ export async function assembleTavernMessages(opts: {
   })
 
   // Apply regex to transcript turns without modifying stored session log, and strip internal protocol tags if appropriate.
+  // Only the newest turn may assign variables. A multi-step turn assembles the
+  // same history on every step, so letting an older message's `{{.counter++}}`
+  // collect a mutation would apply it once per step.
+  const lastIdx = rawTranscript.length - 1
   const historyOut: Message[] = rawTranscript.map((msg, idx) => {
     const depth = rawTranscript.length - 1 - idx
     const rawText = extractMessageText(msg)
@@ -676,7 +680,7 @@ export async function assembleTavernMessages(opts: {
         charName,
         userName,
         vars: mvuProj.variables,
-        varOps: macroVarOps,
+        ...(idx === lastIdx ? { varOps: macroVarOps } : {}),
       }),
       placement: TAVERN_PROMPT_PLACEMENT,
       rules,
@@ -719,11 +723,12 @@ export async function assembleTavernMessages(opts: {
   // specific instruction on top of it.
   out.push(...inheritedSystemMessages)
   if (!isMinimal && card?.data.system_prompt) {
+    // A card's static prompt is re-expanded on every assembly, so it must not
+    // collect mutations; only the newest turn does.
     out.push(createSystemMessage(expandDynamicMacros(card.data.system_prompt, {
       charName,
       userName,
       vars: mvuProj.variables,
-      varOps: macroVarOps,
     })))
   }
   for (const pre of compiled.preHistory) {

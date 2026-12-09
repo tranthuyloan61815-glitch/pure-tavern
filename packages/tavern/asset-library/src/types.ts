@@ -287,7 +287,7 @@ export interface TavernScriptChunk {
 }
 
 /** Imported story script / novel reference with reading cursor and optional card binding. */
-export interface TavernScriptRecord {
+export interface TavernScriptRecord extends TavernDerivedId {
   readonly id: string
   readonly title: string
   readonly chunks: readonly TavernScriptChunk[]

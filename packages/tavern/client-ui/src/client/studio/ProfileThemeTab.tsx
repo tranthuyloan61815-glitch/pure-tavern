@@ -182,7 +182,11 @@ export function ProfileThemeTab({
               type="button"
               className={`${css.btn} ${css.btnDanger}`}
               aria-label={t('status.remove')}
-              onClick={() => { void tavernApi.deleteQuickReply(qr.id).then(() => onReload()) }}
+              onClick={() => {
+                void tavernApi.deleteQuickReply(qr.id)
+                  .then(() => onReload())
+                  .catch((e: unknown) => { onError(e instanceof Error ? e.message : String(e)) })
+              }}
             >
               ×
             </button>

@@ -24,6 +24,7 @@ import type { TavernAssetStore } from '@deepseek-ai/dsh-tavern-asset-library'
 import { normalizeWorldInfoEntry } from '@deepseek-ai/dsh-tavern-asset-library/src/card-parser.ts'
 import type {
   TavernPreset,
+  TavernProfileAnswer,
   TavernQuickReply,
   TavernRegexRule,
 } from '@deepseek-ai/dsh-tavern-asset-library/types'
@@ -150,6 +151,49 @@ function asOptionalStringRecord(v: unknown): Record<string, string> | undefined 
   if (v === null || typeof v !== 'object' || Array.isArray(v)) return undefined
   const entries = Object.entries(v as Record<string, unknown>)
   return entries.every(([, item]) => typeof item === 'string') ? (v as Record<string, string>) : undefined
+}
+
+/** Read an optional array of profile answers, rejecting anything else. */
+function asOptionalProfileAnswers(v: unknown): readonly TavernProfileAnswer[] | undefined {
+  if (!Array.isArray(v)) return undefined
+  const items: TavernProfileAnswer[] = []
+  for (const raw of v) {
+    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+    const item = raw as Record<string, unknown>
+    const createdAt = asOptionalNumber(item['createdAt'])
+    if (typeof item['id'] !== 'string' || typeof item['topic'] !== 'string') return undefined
+    if (typeof item['question'] !== 'string' || typeof item['answer'] !== 'string') return undefined
+    if (createdAt === undefined) return undefined
+    items.push({
+      id: item['id'],
+      topic: item['topic'],
+      question: item['question'],
+      answer: item['answer'],
+      createdAt,
+    })
+  }
+  return items
+}
+
+/**
+ * Build the validated subset of a user-profile update body.
+ *
+ * The whole body used to reach the store, so an arbitrary `rawAnswers` shape was
+ * written into durable JSON.
+ * @param body - Parsed request body.
+ * @returns The fields to apply.
+ */
+function readUserProfileInput(body: Record<string, unknown>): Parameters<TavernAssetStore['updateUserProfile']>[0] {
+  const rawAnswers = asOptionalProfileAnswers(body['rawAnswers'])
+  const confirm = asOptionalBoolean(body['confirm'])
+  const defaultEnabledNewGames = asOptionalBoolean(body['defaultEnabledNewGames'])
+  return {
+    ...(rawAnswers !== undefined ? { rawAnswers } : {}),
+    ...(typeof body['draftText'] === 'string' ? { draftText: body['draftText'] } : {}),
+    ...(typeof body['confirmedText'] === 'string' ? { confirmedText: body['confirmedText'] } : {}),
+    ...(defaultEnabledNewGames !== undefined ? { defaultEnabledNewGames } : {}),
+    ...(confirm !== undefined ? { confirm } : {}),
+  }
 }
 
 /** Read an optional array of preset prompt items, rejecting anything else. */
@@ -761,9 +805,11 @@ export function registerTavernHttpRoutes(
           if (method === 'POST' && segs.length === 3 && seg2 === 'cursor') {
             const body = await readBoundedJson(req, res)
             if (body === null) return
+            const boundCardId = body['boundCardId']
             const script = await assetStore.updateScript(seg1, {
               ...(typeof body['cursorIndex'] === 'number' ? { cursorIndex: body['cursorIndex'] } : {}),
-              ...(body['boundCardId'] !== undefined ? { boundCardId: body['boundCardId'] as string | null } : {}),
+              ...(typeof boundCardId === 'string' ? { boundCardId }
+                : boundCardId === null ? { boundCardId: null } : {}),
             })
             if (script === null) { sendJson(res, 404, { error: 'SCRIPT_NOT_FOUND' }); return }
             sendJson(res, 200, { script })
@@ -780,7 +826,7 @@ export function registerTavernHttpRoutes(
           if (method === 'POST' && segs.length === 1) {
             const body = await readBoundedJson(req, res)
             if (body === null) return
-            const profile = await assetStore.updateUserProfile(body)
+            const profile = await assetStore.updateUserProfile(readUserProfileInput(body))
             sendJson(res, 200, { profile })
             return
           }

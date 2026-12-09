@@ -147,7 +147,11 @@ export function StoryCastTab({
                   type="button"
                   className={css.btn}
                   disabled={busy || sc.cursorIndex <= 0}
-                  onClick={() => { void tavernApi.updateScriptCursor(sc.id, sc.cursorIndex - 1).then(() => onReload()) }}
+                  onClick={() => {
+                    void tavernApi.updateScriptCursor(sc.id, sc.cursorIndex - 1)
+                      .then(() => onReload())
+                      .catch((e: unknown) => { onError(e instanceof Error ? e.message : String(e)) })
+                  }}
                 >
                   {t('story.prevChunk')}
                 </button>
@@ -155,7 +159,11 @@ export function StoryCastTab({
                   type="button"
                   className={css.btn}
                   disabled={busy || sc.cursorIndex + 1 >= sc.chunkCount}
-                  onClick={() => { void tavernApi.updateScriptCursor(sc.id, sc.cursorIndex + 1).then(() => onReload()) }}
+                  onClick={() => {
+                    void tavernApi.updateScriptCursor(sc.id, sc.cursorIndex + 1)
+                      .then(() => onReload())
+                      .catch((e: unknown) => { onError(e instanceof Error ? e.message : String(e)) })
+                  }}
                 >
                   {t('story.nextChunk')}
                 </button>
@@ -206,7 +214,11 @@ export function StoryCastTab({
               type="button"
               className={`${css.btn} ${css.btnDanger}`}
               aria-label={t('status.remove')}
-              onClick={() => { void tavernApi.deleteMemory(sessionId, mem.id).then(() => onReload()) }}
+              onClick={() => {
+                void tavernApi.deleteMemory(sessionId, mem.id)
+                  .then(() => onReload())
+                  .catch((e: unknown) => { onError(e instanceof Error ? e.message : String(e)) })
+              }}
             >
               ×
             </button>

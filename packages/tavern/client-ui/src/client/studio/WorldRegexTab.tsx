@@ -154,7 +154,11 @@ export function WorldRegexTab({
               type="button"
               className={`${css.btn} ${css.btnDanger}`}
               aria-label={t('status.remove')}
-              onClick={() => { void tavernApi.deleteWorldBook(book.id).then(() => onReload()) }}
+              onClick={() => {
+                void tavernApi.deleteWorldBook(book.id)
+                  .then(() => onReload())
+                  .catch((e: unknown) => { onError(e instanceof Error ? e.message : String(e)) })
+              }}
             >
               ×
             </button>
@@ -210,7 +214,11 @@ export function WorldRegexTab({
               type="button"
               className={`${css.btn} ${css.btnDanger}`}
               aria-label={t('status.remove')}
-              onClick={() => { void tavernApi.deleteRegexRule(rule.id).then(() => onReload()) }}
+              onClick={() => {
+                void tavernApi.deleteRegexRule(rule.id)
+                  .then(() => onReload())
+                  .catch((e: unknown) => { onError(e instanceof Error ? e.message : String(e)) })
+              }}
             >
               ×
             </button>
