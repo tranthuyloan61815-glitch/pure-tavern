@@ -92,9 +92,5 @@ None; the panels never assemble or send provider requests.
 These limits describe current browser behavior, not a task backlog.
 
 - **The brand slots lose to an official profile** — the three brand registrations use `priority: 50`, and slot shadowing renders the lowest priority. The shipped web-app bundle disables `ui-brand-official`, so the tavern marks show today, but enabling the official profile silently replaces them.
-- **Reloads have no cancellation guard** — the status panel and studio reloads lack a request sequence, so a response for a previously active session can still set state after the user switched sessions or unmounted the panel.
-- **A failed settings write leaves the control out of sync** — the injection switches and behavior toggles call the API without a `catch`, so a rejected write produces an unhandled rejection and a checkbox that disagrees with the server.
 - **The candidate polling interval is fixed in source** — the 1.5 s interval, the twenty-attempt cap, and the three extra polls are constants, not configuration.
-- **Custom theme CSS is injected unsandboxed** — `applyTavernThemeToDocument` writes a theme's `customCss` into a `<style>` element and only sets variables, never clears them, so switching themes leaves the previous theme's variables behind.
-- **Some product copy is not locale-owned** — the studio tabs pass status strings directly to their callbacks, which the i18n gate does not classify as copy, so those strings are English-only.
-- **Several controls lack accessible names** — the remove buttons in the guide, cast, World Info, and quick-reply lists, and the greeting previous/next arrows, carry no `aria-label`, and the card picker marks its selection with `data-active` rather than an ARIA state.
+- **Custom theme CSS is injected unsandboxed** — `applyTavernThemeToDocument` writes a theme's `customCss` into a `<style>` element in the page. The variable names it applied are recorded on the document root so switching themes removes the previous theme's custom properties, but the CSS itself runs in the page's own origin.

@@ -103,10 +103,8 @@ const merged = mergeWorldInfoEntries(globalEntries, cardEntries)
 这些限制描述当前的存储与解析约束，不是任务积压。
 
 - **资产无法回写到 SillyTavern 格式**——导入接受 PNG、JSON 与 CHARX 角色卡以及 JSONL transcript，但唯一的导出是领域引擎的 Markdown 故事。没有角色卡、世界书或正则规则导出，因此在 Pure Tavern 内编辑过的角色卡无法写回 SillyTavern PNG。
-- **`safeId` 不是单射**——它不转小写，把连续的非字母数字替换为 `-`，并把纯非 ASCII 标题剥离成随机后缀。因此 `"a b"` 与 `"a-b"` 共用一个 id，在大小写不敏感的文件系统上 `Foo` 与 `foo` 共用一个文件。`upsertScenario` 会覆盖冲突的档案，而不是拒绝它。
-- **按实体的写入没有串行化**——`ensureReady` 只保护初始目录创建。`upsertMemory`、`upsertCastMember`、`upsertPreset` 与 `upsertScenario` 都是读-改-写，因此针对同一个 id 的两个并发请求可能丢失一次更新。
-- **损坏的 JSON 文件读作不存在**——`readJsonSafe` 对缺失文件与无法解析的文件都返回 `null`，因此被截断的资产会从列表中静默消失，而不是报错。
-- **Windows 重命名失败会丢掉原子性**——`EPERM`/`EACCES` 回退路径直接写目标文件，因此写入中途崩溃可能截断一项资产。
-- **`cards-original` 只覆盖后续导入**——在备份存在之前导入的角色卡没有可恢复的备份，`restoreCardOriginal` 对它返回 `null`。
-- **CHARX 解析不读 ZIP64 记录**——条目超过 65535 个或中央目录超过 4 GB 的归档会失败，使用 store 或 deflate 以外压缩方法的条目会被跳过。
-- **CHARX 头像提取只匹配三个固定路径**——`assets/icon/images/main.png`、`icon.png` 与 `avatar.png`。主图标命名不同的打包器会得到没有头像的角色卡。
+- **派生 stem 会拒绝冲突的 id，而不是覆盖**——`safeId` 是有损映射，因此 `"a b"` 与 `"a-b"` 共用一个文件，在大小写不敏感的文件系统上 `Foo` 与 `foo` 也是。每个派生 id 的 upsert 都会拒绝会落到他人 stem 上的写入；在 `sourceId` 字段存在之前写下的记录回落到其 stem，因此存量库照常加载。
+- **读-改-写周期按 store 实例串行化**——记忆、演员表与角色卡写入在拥有它们的 store 上按文件排队。指向同一目录的两个 store 实例不是受支持的形态：曾为它试过磁盘锁目录，在并行负载下会丢写，因此队列覆盖的是生产实际构建的那一个 store。
+- **损坏的 JSON 文件在列举中读作不存在**——目录列举与启动基线扫描会跳过无法解析的文件，使单个截断资产不会阻止整个库加载。按 id 读取仍会报告它。
+- **`cards-original` 为存量角色卡补 `backfilled` 基线**——在备份存在之前导入的角色卡会记录其当前工作副本，使 `restoreCardOriginal` 有可恢复的内容，而 `backfilled` 标记说明该种子不是导入时的字节。
+- **CHARX 解析不读 ZIP64 记录**——条目超过 65535 个或中央目录超过 4 GB 的归档会失败，使用 store 或 deflate 以外压缩方法的条目会被跳过。SillyTavern 自身的 `charx.js` 也不处理 ZIP64，它通过完整的 ZIP 库读取。
