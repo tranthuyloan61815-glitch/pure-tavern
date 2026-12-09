@@ -6,7 +6,12 @@
  * @module @deepseek-ai/dsh-tavern-domain-engine/regex-engine
  */
 
-import { TAVERN_REGEX_PLACEMENT, type TavernRegexRule } from './types.ts'
+import {
+  TAVERN_PROMPT_PLACEMENT,
+  TAVERN_REGEX_PLACEMENT,
+  TAVERN_SILLYTAVERN_PLACEMENTS,
+  type TavernRegexRule,
+} from './types.ts'
 
 /** Regex substitution context parameters. */
 export interface ApplyRegexOptions {
@@ -61,6 +66,45 @@ function interpolateFindPattern(
     .replaceAll('{{user}}', esc(userName))
 }
 
+/** Whether an unbounded quantifier starts at `pos`. */
+function isUnboundedAt(pattern: string, pos: number): boolean {
+  const ch = pattern[pos]
+  if (ch === '+' || ch === '*') return true
+  // `{n,}` is unbounded; `{n}` and `{n,m}` are not.
+  return ch === '{' && /^\{\d+,\}/u.test(pattern.slice(pos))
+}
+
+/**
+ * Whether `from`..`to` holds an unbounded quantifier outside a character class.
+ *
+ * A backslash escapes the next character and a class may hold `+`, `*`, or `{`
+ * literally, so both are skipped.
+ */
+function containsUnboundedQuantifier(pattern: string, from: number, to: number): boolean {
+  let inClass = false
+  let i = from
+  while (i < to) {
+    const ch = pattern[i]
+    if (ch === '\\') {
+      i += 2
+      continue
+    }
+    if (inClass) {
+      if (ch === ']') inClass = false
+      i++
+      continue
+    }
+    if (ch === '[') {
+      inClass = true
+      i++
+      continue
+    }
+    if (isUnboundedAt(pattern, i)) return true
+    i++
+  }
+  return false
+}
+
 /**
  * Reject a find pattern that can backtrack catastrophically.
  *
@@ -69,19 +113,59 @@ function interpolateFindPattern(
  * exponential backtracking — would stall the assemble step. SillyTavern accepts
  * such patterns, so this is a Pure Tavern bound on what it will execute, not a
  * compatibility claim.
+ *
+ * The scan pairs parentheses, so a group nested inside another is seen: the
+ * earlier `[^()]*` form could not match `(?:(?:a+))+` and let it through.
  * @param pattern - Raw find pattern before compilation.
- * @returns Whether the pattern contains a nested unbounded quantifier.
+ * @returns Whether a group with an unbounded outer quantifier holds an unbounded one.
  */
 export function hasCatastrophicBacktracking(pattern: string): boolean {
-  // A quantified group that itself contains an unbounded quantifier:
-  // `(a+)+`, `(a*)*`, `(\w+|x)+`, `(?:x*)+`, `(a+){2,}`. The inner repetition lets
-  // the engine split one input run many ways and the outer repetition tries each
-  // split, so the outer bound must be an unbounded quantifier too.
-  return /\((?:\?[:=!]|<[=!])?[^()]*[+*][^()]*\)(?:[+*]|\{\d+,\d*\})/u.test(pattern)
+  const stack: number[] = []
+  const groups: { start: number; end: number; outerUnbounded: boolean }[] = []
+  let inClass = false
+  let i = 0
+  while (i < pattern.length) {
+    const ch = pattern[i]
+    if (ch === '\\') {
+      i += 2
+      continue
+    }
+    if (inClass) {
+      if (ch === ']') inClass = false
+      i++
+      continue
+    }
+    if (ch === '[') {
+      inClass = true
+      i++
+      continue
+    }
+    if (ch === '(') {
+      stack.push(i)
+      i++
+      continue
+    }
+    if (ch === ')') {
+      const start = stack.pop()
+      if (start !== undefined) {
+        groups.push({ start, end: i, outerUnbounded: isUnboundedAt(pattern, i + 1) })
+      }
+      i++
+      continue
+    }
+    i++
+  }
+  return groups.some(g => g.outerUnbounded && containsUnboundedQuantifier(pattern, g.start + 1, g.end))
 }
 
 /**
  * Execute matching enabled SillyTavern regex scripts against text for a target placement.
+ *
+ * `TAVERN_PROMPT_PLACEMENT` names the prompt-assembly stage rather than one
+ * SillyTavern target. A rule imported from a card carries SillyTavern numbers,
+ * and requiring it to also carry the Pure Tavern value left every imported rule
+ * inert during assembly — matching the stage means matching every SillyTavern
+ * target plus the Pure Tavern one.
  * @param opts - Placement, rules list, depth, and character/user names.
  * @returns Transformed text after sequential regex passes.
  */
@@ -91,11 +175,15 @@ export function applyTavernRegex(opts: ApplyRegexOptions): string {
   const depth = opts.depth ?? 0
   let out = opts.text
   if (!out || opts.rules.length === 0) return out
+  const isPromptStage = opts.placement === TAVERN_PROMPT_PLACEMENT
 
   for (const rule of opts.rules) {
     if (rule.disabled) continue
     const placements = rule.placement.length > 0 ? rule.placement : [TAVERN_REGEX_PLACEMENT.AI_OUTPUT]
-    if (!placements.includes(opts.placement)) continue
+    const matches = isPromptStage
+      ? placements.some(p => p === TAVERN_PROMPT_PLACEMENT || TAVERN_SILLYTAVERN_PLACEMENTS.includes(p))
+      : placements.includes(opts.placement)
+    if (!matches) continue
     if (opts.isEdit && !rule.runOnEdit) continue
     if (opts.markdownOnly && rule.promptOnly) continue
     if (opts.promptOnly && rule.markdownOnly) continue

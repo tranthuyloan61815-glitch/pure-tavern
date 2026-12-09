@@ -95,40 +95,28 @@ async function assertStemFree(
  * concurrent callers — background settlement and a user delete — both read the
  * same array and the second write dropped the first change.
  *
- * The queue is a lock directory rather than an in-process map: `mkdir` claims
- * the name atomically, so two store instances rooted at the same directory (and
- * two processes) serialize as well, and the state lives on disk with the data it
- * protects instead of in a module-level singleton. Contention backs off
- * exponentially so a busy directory does not spin on every waiter.
+ * The queue belongs to the store instance: two stores rooted at one directory
+ * serialize against each other only when they share it, which production does
+ * not do, and a lock directory on disk was tried and dropped — it lost writes
+ * under the full suite's parallel load and a crash could strand it.
+ * @param locks - This store's per-path queue.
  * @param filePath - File the cycle reads and writes.
  * @param cycle - The read-modify-write work.
  * @returns Whatever `cycle` returns.
  */
-async function withFileLock<T>(filePath: string, cycle: () => Promise<T>): Promise<T> {
-  const lockDir = `${filePath}.lock`
-  const deadline = Date.now() + 60_000
-  let held = false
-  let wait = 2
-  while (!held) {
-    try {
-      await mkdir(lockDir)
-      held = true
-    } catch (error: unknown) {
-      const code = error !== null && typeof error === 'object' && 'code' in error
-        ? (error as { code?: string }).code
-        : undefined
-      if (code !== 'EEXIST') throw error
-      if (Date.now() > deadline) {
-        throw new Error(`tavern asset ${filePath} is locked by another writer`)
-      }
-      await new Promise<void>((resolve) => { setTimeout(resolve, wait) })
-      wait = Math.min(wait * 2, 100)
-    }
-  }
+async function withFileLock<T>(
+  locks: Map<string, Promise<unknown>>,
+  filePath: string,
+  cycle: () => Promise<T>,
+): Promise<T> {
+  const previous = locks.get(filePath) ?? Promise.resolve()
+  // A rejected predecessor must not reject this cycle; only its completion matters.
+  const next = previous.then(cycle, cycle)
+  locks.set(filePath, next)
   try {
-    return await cycle()
+    return await next
   } finally {
-    await rm(lockDir, { recursive: true, force: true }).catch(() => undefined)
+    if (locks.get(filePath) === next) locks.delete(filePath)
   }
 }
 
@@ -402,6 +390,8 @@ export class TavernAssetStore {
   }
 
   private initialized = false
+  /** Serializes read-modify-write cycles per file for this store. */
+  private readonly fileLocks = new Map<string, Promise<unknown>>()
   private readyPromise: Promise<void> | null = null
 
   constructor(readonly rootDir: string) {
@@ -962,7 +952,7 @@ export class TavernAssetStore {
     // before the cycle can claim it.
     await this.ensureReady()
     const filePath = join(this.dirs.memories, `${safeId(sessionId)}.json`)
-    return withFileLock(filePath, async () => {
+    return withFileLock(this.fileLocks, filePath, async () => {
       const all = await this.listMemories(sessionId)
       const now = Date.now()
       // A timestamp alone collides when two entries are written in the same
@@ -987,7 +977,7 @@ export class TavernAssetStore {
   async deleteMemory(sessionId: string, memoryId: string): Promise<boolean> {
     await this.ensureReady()
     const filePath = join(this.dirs.memories, `${safeId(sessionId)}.json`)
-    return withFileLock(filePath, async () => {
+    return withFileLock(this.fileLocks, filePath, async () => {
       const all = await this.listMemories(sessionId)
       const next = all.filter(m => m.id !== memoryId)
       if (next.length === all.length) return false
@@ -1010,7 +1000,7 @@ export class TavernAssetStore {
   ): Promise<TavernCastMember> {
     await this.ensureReady()
     const filePath = join(this.dirs.cast, `${safeId(sessionId)}.json`)
-    return withFileLock(filePath, async () => {
+    return withFileLock(this.fileLocks, filePath, async () => {
       const all = await this.listCast(sessionId)
       const now = Date.now()
       const id = safeId(member.id ?? member.name.toLowerCase().replace(/\s+/g, '-'), 'cast')
