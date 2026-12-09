@@ -22,6 +22,7 @@ import ToolRuntime from '@deepseek-ai/dsh-tools'
 import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
 import { afterEach, describe, expect, it } from 'vitest'
 import TavernDomainEngine from '../src/index.ts'
+import { TavernBackgroundRunner } from '../src/background-runner.ts'
 import { MAX_TAVERN_BODY_BYTES } from '../src/http-routes.ts'
 import { applyMvuCommands, extractInitVar, extractMvuUpdateRules, parseInlineMvuCommands } from '../src/mvu-engine.ts'
 import { ConfigSchema, DEFAULT_TAVERN_CONFIG } from '../src/config.ts'
@@ -848,5 +849,55 @@ describe('@deepseek-ai/dsh-tavern-domain-engine security & core domain', () => {
     expect(run('{{hasvar::n}}').text).toBe('true')
     expect(run('{{hasvar::nope}}').text).toBe('false')
     expect(run('{{getvarkey::obj::hp}}').text).toBe('10')
+  })
+
+  it('does not run queued background work after the runner is stopped', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SessionStore)
+    const session = ctx.sessions.create(SessionId('bg-stop'))
+    // A bound card is what lets candidate generation reach its event writes;
+    // without it the job returns before appending anything.
+    session.append('tavern/card-bound', {
+      cardId: 'c1',
+      cardName: 'Aria',
+      greetings: ['Hello'],
+      initialGreetingIndex: 0,
+    })
+    session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: 'Continue the scene.' }],
+      source: { kind: 'user' },
+    }), { surfaceOp: 'append' })
+    const runner = new TavernBackgroundRunner(ctx, undefined as never, DEFAULT_TAVERN_CONFIG)
+
+    // Two jobs are queued before stop() clears the map. The queue keeps running
+    // after that, so each queued item re-checks; only the enqueue entry point
+    // used to, which let waiting work append to a disposed session.
+    const queued = Promise.all([
+      runner.generateCandidates(session),
+      runner.generateCandidates(session),
+    ])
+    runner.stop()
+    await queued
+
+    const events = session.snapshotEvents()
+    expect(events.some(e => e.type === 'tavern/background-status')).toBe(false)
+    await ctx.fiber.dispose()
+  })
+
+  it('releases the settlement wait timer once the pending work settles', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SessionStore)
+    const session = ctx.sessions.create(SessionId('bg-timer'))
+    const runner = new TavernBackgroundRunner(ctx, undefined as never, {
+      ...DEFAULT_TAVERN_CONFIG,
+      settlementWaitMs: 60_000,
+    })
+    // Nothing is pending, so the wait returns at once. With no clearTimeout the
+    // minute-long timer stayed armed on every step.
+    const started = Date.now()
+    await runner.waitForSettlement(session.id)
+    expect(Date.now() - started).toBeLessThan(1000)
+    runner.stop()
+    await ctx.fiber.dispose()
   })
 })

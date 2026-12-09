@@ -98,15 +98,17 @@ async function assertStemFree(
  * The queue is a lock directory rather than an in-process map: `mkdir` claims
  * the name atomically, so two store instances rooted at the same directory (and
  * two processes) serialize as well, and the state lives on disk with the data it
- * protects instead of in a module-level singleton.
+ * protects instead of in a module-level singleton. Contention backs off
+ * exponentially so a busy directory does not spin on every waiter.
  * @param filePath - File the cycle reads and writes.
  * @param cycle - The read-modify-write work.
  * @returns Whatever `cycle` returns.
  */
 async function withFileLock<T>(filePath: string, cycle: () => Promise<T>): Promise<T> {
   const lockDir = `${filePath}.lock`
-  const deadline = Date.now() + 30_000
+  const deadline = Date.now() + 60_000
   let held = false
+  let wait = 2
   while (!held) {
     try {
       await mkdir(lockDir)
@@ -119,7 +121,8 @@ async function withFileLock<T>(filePath: string, cycle: () => Promise<T>): Promi
       if (Date.now() > deadline) {
         throw new Error(`tavern asset ${filePath} is locked by another writer`)
       }
-      await new Promise<void>((resolve) => { setTimeout(resolve, 5) })
+      await new Promise<void>((resolve) => { setTimeout(resolve, wait) })
+      wait = Math.min(wait * 2, 100)
     }
   }
   try {

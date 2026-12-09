@@ -217,6 +217,9 @@ export class TavernDomainService extends Service {
       }
 
       const settings = resolveSessionSettings(events)
+      // Both runners record a failure as a tavern/background-status event and
+      // resolve rather than reject; this only stops a stray rejection from
+      // surfacing as an unhandled promise rejection.
       void this.backgroundRunner.runSettlement(agent.session, floor.targetSeq, floor.swipeIndex).catch(() => {})
       if (settings.autoCandidates) {
         void this.backgroundRunner.generateCandidates(agent.session).catch(() => {})

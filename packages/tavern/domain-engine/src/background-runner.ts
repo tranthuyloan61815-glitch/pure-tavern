@@ -168,12 +168,19 @@ export class TavernBackgroundRunner {
   async waitForSettlement(sessionId: string): Promise<void> {
     const pending = this.settlementPromises.get(sessionId)
     if (pending === undefined) return
-    await Promise.race([
-      pending.catch(() => {}),
-      new Promise<void>((resolve) => {
-        setTimeout(resolve, this.config.settlementWaitMs)
-      }),
-    ])
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      await Promise.race([
+        pending.catch(() => {}),
+        new Promise<void>((resolve) => {
+          // Every step awaits this race, so a timer left behind would hold one
+          // handle per step until it fired on its own.
+          timer = setTimeout(resolve, this.config.settlementWaitMs)
+        }),
+      ])
+    } finally {
+      if (timer !== undefined) clearTimeout(timer)
+    }
   }
 
   /**
@@ -214,7 +221,13 @@ export class TavernBackgroundRunner {
   private enqueue(sessionId: string, work: () => Promise<void>): Promise<void> {
     if (this.stopped) return Promise.resolve()
     const prev = this.chains.get(sessionId) ?? Promise.resolve()
-    const next = prev.then(work, work).finally(() => {
+    // The queue keeps running after stop() clears the map, so each queued item
+    // re-checks: work already waiting must not append to a disposed session.
+    const guarded = async (): Promise<void> => {
+      if (this.stopped) return
+      await work()
+    }
+    const next = prev.then(guarded, guarded).finally(() => {
       if (this.chains.get(sessionId) === next) {
         this.chains.delete(sessionId)
       }
