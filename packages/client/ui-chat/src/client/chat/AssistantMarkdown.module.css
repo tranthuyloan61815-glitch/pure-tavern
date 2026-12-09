@@ -93,7 +93,7 @@
 
 .tavernToggleBtn {
   padding: 2px 8px;
-  border: 0.5px solid var(--dsw-alias-border-subtle);
+  border: 0.5px solid var(--dsw-alias-border-l2);
   border-radius: var(--dsw-radius-sm);
   background: transparent;
   color: var(--dsw-alias-label-tertiary);
@@ -139,14 +139,14 @@
 
 .tavernHtml hr {
   border: 0;
-  border-top: 1px dashed var(--dsw-alias-border-subtle);
+  border-top: 1px dashed var(--dsw-alias-border-l2);
   margin: 12px 0;
 }
 
 .tavernHtml blockquote {
   margin: 8px 0;
   padding: 4px 12px;
-  border-left: 0.5px solid var(--dsw-alias-border-subtle);
+  border-left: 0.5px solid var(--dsw-alias-border-l2);
   color: var(--dsw-alias-label-secondary);
 }
 
@@ -167,9 +167,9 @@
   gap: 2px;
   margin-top: 6px;
   padding: 8px 12px;
-  border: 0.5px solid var(--dsw-alias-border-subtle);
+  border: 0.5px solid var(--dsw-alias-border-l2);
   border-radius: var(--dsw-radius-sm);
-  background: var(--dsw-alias-bg-secondary);
+  background: var(--dsw-alias-bg-layer-2);
 }
 
 .tavernHtml :global(.tk-r) {
@@ -180,7 +180,7 @@
   font-size: 13px;
   line-height: 1.55;
   color: var(--dsw-alias-label-secondary);
-  border-bottom: 1px dashed var(--dsw-alias-border-subtle);
+  border-bottom: 1px dashed var(--dsw-alias-border-l2);
 }
 
 .tavernHtml :global(.tk-r:last-child) {
@@ -199,9 +199,9 @@
 .tavernHtml details {
   padding: 8px 10px;
   margin: 6px 0;
-  border: 0.5px solid var(--dsw-alias-border-subtle);
+  border: 0.5px solid var(--dsw-alias-border-l2);
   border-radius: var(--dsw-radius-sm);
-  background: var(--dsw-alias-bg-secondary);
+  background: var(--dsw-alias-bg-layer-2);
 }
 
 .tavernHtml summary {
@@ -217,7 +217,7 @@
 .tavernHtml th,
 .tavernHtml td {
   padding: 6px 10px;
-  border: 0.5px solid var(--dsw-alias-border-subtle);
+  border: 0.5px solid var(--dsw-alias-border-l2);
 }
 
 /* Finalized footer offset (figma 43:32997); chrome lives in MessageIconActions. */
