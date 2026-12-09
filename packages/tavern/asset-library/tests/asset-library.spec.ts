@@ -448,4 +448,22 @@ describe('@deepseek-ai/dsh-tavern-asset-library', () => {
       await rm(dir, { recursive: true, force: true })
     }
   })
+
+  it('refuses to overwrite another record whose stem its id derives', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'tavern-stem-'))
+    try {
+      const store = new TavernAssetStore(dir)
+      await store.ensureReady()
+      // safeId is lossy: "A B" and "A-B" share one file.
+      await store.upsertQuickReply({ id: 'A B', label: 'first', message: 'm1' })
+      await expect(store.upsertQuickReply({ id: 'A-B', label: 'second', message: 'm2' }))
+        .rejects.toThrow(/already owned by "A B"/)
+      // The original record survives, and updating it still works.
+      expect((await store.listQuickReplies()).map(q => q.label)).toEqual(['first'])
+      await store.upsertQuickReply({ id: 'A B', label: 'updated', message: 'm3' })
+      expect((await store.listQuickReplies()).map(q => q.label)).toEqual(['updated'])
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
 })

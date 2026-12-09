@@ -19,6 +19,7 @@ import {
   type TavernCardRecord,
   type TavernCardSummary,
   type TavernCastMember,
+  type TavernDerivedId,
   type TavernMemoryEntry,
   type TavernPreset,
   type TavernQuickReply,
@@ -56,23 +57,68 @@ function safeId(raw: string, prefix = 'item'): string {
   return cleaned.slice(0, 96)
 }
 
+/**
+ * Reject a derived stem that another entity already owns.
+ *
+ * `safeId` is lossy, so two different source ids can derive one file. Writing
+ * there would silently replace the other entity's record and answer 200, so this
+ * throws instead. Records keep the source id they were written under, and the
+ * file name is only a derived stem.
+ * @param dir - Directory holding this entity kind.
+ * @param stem - Derived file stem.
+ * @param entityId - Source id this call is writing.
+ * @param kind - Entity name used in the failure message.
+ * @throws When a different entity already occupies `stem`.
+ */
+async function assertStemFree(
+  dir: string,
+  stem: string,
+  sourceId: string,
+  kind: string,
+): Promise<void> {
+  const occupant = await readJsonSafe<TavernDerivedId & { readonly id: string }>(join(dir, `${stem}.json`))
+  // A record written before `sourceId` existed can only answer with its stem,
+  // so it is treated as owning that stem.
+  const occupantSourceId = occupant?.sourceId ?? occupant?.id
+  if (occupant !== null && occupantSourceId !== sourceId) {
+    throw new Error(
+      `tavern ${kind} stem "${stem}" is already owned by "${occupantSourceId}"`
+      + ` and cannot hold "${sourceId}"`,
+    )
+  }
+}
+
+/**
+ * Write a file so a reader never observes a partial value.
+ *
+ * The bytes land in a sibling temp file and a rename publishes them. On Windows
+ * a rename over an existing file can fail with EPERM/EACCES while another handle
+ * holds the target, so the rename is retried briefly; falling back to an
+ * in-place overwrite is not an option, because a crash mid-write leaves a
+ * truncated asset that no later load can parse.
+ * @param filePath - Destination path.
+ * @param data - Bytes to write.
+ * @throws When the temp write fails, or the rename keeps failing past the retries.
+ */
 async function atomicWriteFile(filePath: string, data: string | Uint8Array): Promise<void> {
   const tempPath = `${filePath}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`
   await writeFile(tempPath, data)
-  try {
-    await rename(tempPath, filePath)
-  } catch (error: unknown) {
-    // Clean up stale temp file if Windows rename transiently fails; fallback overwrite via writeFile.
-    await rm(tempPath, { force: true }).catch(() => undefined)
-    const code = error !== null && typeof error === 'object' && 'code' in error
-      ? (error as { code?: string }).code
-      : undefined
-    if (code === 'EPERM' || code === 'EACCES') {
-      await writeFile(filePath, data)
+  let lastError: unknown
+  for (let attempt = 0; attempt < 5; attempt++) {
+    try {
+      await rename(tempPath, filePath)
       return
+    } catch (error: unknown) {
+      lastError = error
+      const code = error !== null && typeof error === 'object' && 'code' in error
+        ? (error as { code?: string }).code
+        : undefined
+      if (code !== 'EPERM' && code !== 'EACCES' && code !== 'EBUSY') break
+      await new Promise<void>((resolve) => { setTimeout(resolve, 20 * (attempt + 1)) })
     }
-    throw error
   }
+  await rm(tempPath, { force: true }).catch(() => undefined)
+  throw lastError
 }
 
 /**
@@ -533,6 +579,7 @@ export class TavernAssetStore {
     await this.ensureReady()
     const now = Date.now()
     const id = safeId(input.id ?? input.name.toLowerCase().replace(/\s+/g, '-'), 'preset')
+    await assertStemFree(this.dirs.presets, id, input.id ?? id, 'preset')
     const existing = await readJsonSafe<TavernPreset>(join(this.dirs.presets, `${id}.json`))
     if (input.isDefault) {
       const others = await this.listPresets()
@@ -547,6 +594,7 @@ export class TavernAssetStore {
       ...base,
       ...input,
       id,
+      sourceId: input.id ?? id,
       sampling: { ...base.sampling, ...input.sampling },
       promptOrder: input.promptOrder ?? base.promptOrder,
       prompts: input.prompts ?? base.prompts,
@@ -602,9 +650,11 @@ export class TavernAssetStore {
     await this.ensureReady()
     const now = Date.now()
     const id = safeId(input.id ?? input.name.toLowerCase().replace(/\s+/g, '-'), 'wi')
+    await assertStemFree(this.dirs.worldbooks, id, input.id ?? id, 'world book')
     const existing = await readJsonSafe<TavernWorldInfoBook>(join(this.dirs.worldbooks, `${id}.json`))
     const next: TavernWorldInfoBook = {
       id,
+      sourceId: input.id ?? id,
       name: input.name,
       ...(input.description ?? existing?.description ? { description: input.description ?? existing?.description } : {}),
       enabled: input.enabled ?? existing?.enabled ?? true,
@@ -642,9 +692,11 @@ export class TavernAssetStore {
   async upsertRegexRule(rule: Partial<TavernRegexRule> & Pick<TavernRegexRule, 'scriptName' | 'findRegex'>): Promise<TavernRegexRule> {
     await this.ensureReady()
     const id = safeId(rule.id ?? rule.scriptName, 'rx')
+    await assertStemFree(this.dirs.regex, id, rule.id ?? id, 'regex rule')
     const existing = await readJsonSafe<TavernRegexRule>(join(this.dirs.regex, `${id}.json`))
     const next: TavernRegexRule = {
       id,
+      sourceId: rule.id ?? id,
       scriptName: rule.scriptName,
       findRegex: rule.findRegex,
       replaceString: rule.replaceString ?? existing?.replaceString ?? '',
@@ -685,6 +737,7 @@ export class TavernAssetStore {
     await this.ensureReady()
     const now = Date.now()
     const id = safeId(theme.id ?? theme.name.toLowerCase().replace(/\s+/g, '-'), 'theme')
+    await assertStemFree(this.dirs.themes, id, theme.id ?? id, 'theme')
     const existing = await readJsonSafe<TavernThemeRecord>(join(this.dirs.themes, `${id}.json`))
     if (theme.active) {
       for (const other of await this.listThemes()) {
@@ -695,6 +748,7 @@ export class TavernAssetStore {
     }
     const next: TavernThemeRecord = {
       id,
+      sourceId: theme.id ?? id,
       name: theme.name,
       active: theme.active ?? existing?.active ?? false,
       mode: theme.mode ?? existing?.mode ?? 'dark',
@@ -716,9 +770,11 @@ export class TavernAssetStore {
   async upsertQuickReply(qr: Partial<TavernQuickReply> & Pick<TavernQuickReply, 'label' | 'message'>): Promise<TavernQuickReply> {
     await this.ensureReady()
     const id = safeId(qr.id ?? qr.label, 'qr')
+    await assertStemFree(this.dirs.quickReplies, id, qr.id ?? id, 'quick reply')
     const existing = await readJsonSafe<TavernQuickReply>(join(this.dirs.quickReplies, `${id}.json`))
     const next: TavernQuickReply = {
       id,
+      sourceId: qr.id ?? id,
       label: qr.label,
       message: qr.message,
       executeOnClick: qr.executeOnClick ?? existing?.executeOnClick ?? true,

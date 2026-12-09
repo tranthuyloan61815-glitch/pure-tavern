@@ -45,7 +45,7 @@ export interface TavernWorldInfoEntry {
 }
 
 /** Named World Info book (global or card-bound). */
-export interface TavernWorldInfoBook {
+export interface TavernWorldInfoBook extends TavernDerivedId {
   readonly id: string
   readonly name: string
   readonly description?: string | undefined
@@ -100,7 +100,7 @@ export function isSillyTavernPlacement(value: number): boolean {
 }
 
 /** Compiled-ready SillyTavern Regex transformation script. */
-export interface TavernRegexRule {
+export interface TavernRegexRule extends TavernDerivedId {
   readonly id: string
   readonly scriptName: string
   readonly findRegex: string
@@ -231,7 +231,7 @@ export interface TavernPresetSampling {
 }
 
 /** Complete SillyTavern Preset stored in the asset library. */
-export interface TavernPreset {
+export interface TavernPreset extends TavernDerivedId {
   readonly id: string
   readonly name: string
   readonly isDefault?: boolean | undefined
@@ -246,7 +246,20 @@ export interface TavernPreset {
 }
 
 /** Visual theme preset record (CSS token variables + layout mode). */
-export interface TavernThemeRecord {
+/**
+ * Id a record was written under before `safeId` derived its file stem.
+ *
+ * The stored `id` is the derived stem, because lookups and deletes address the
+ * file by it. Two different source ids can derive one stem, so a record also
+ * keeps what it was asked for; a write that would land on another record's stem
+ * is refused instead of overwriting it. Absent on records written before this
+ * field existed.
+ */
+export interface TavernDerivedId {
+  readonly sourceId?: string | undefined
+}
+
+export interface TavernThemeRecord extends TavernDerivedId {
   readonly id: string
   readonly name: string
   readonly active?: boolean | undefined
@@ -257,7 +270,7 @@ export interface TavernThemeRecord {
 }
 
 /** One clickable Quick Reply / slash macro preset button. */
-export interface TavernQuickReply {
+export interface TavernQuickReply extends TavernDerivedId {
   readonly id: string
   readonly label: string
   readonly message: string
