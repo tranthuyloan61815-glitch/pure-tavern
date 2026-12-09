@@ -245,6 +245,7 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, t }: Tav
               type="text"
               className={css.input}
               value={playerName}
+              aria-label={t('status.playerTitle')}
               onChange={(e) => { setPlayerName(e.target.value) }}
             />
             <button type="button" className={css.btn} disabled={loading} onClick={() => { void saveName() }}>
