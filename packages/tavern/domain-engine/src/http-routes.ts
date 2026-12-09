@@ -21,7 +21,7 @@ import type {} from '@deepseek-ai/dsh-host-webserver'
 import { createSystemMessage, createUserMessage, type GenerateOptions } from '@deepseek-ai/dsh-llm'
 import { foldSurface, SessionId, SessionSeq, tavernMessageProjections } from '@deepseek-ai/dsh-session'
 import type { TavernAssetStore } from '@deepseek-ai/dsh-tavern-asset-library'
-import { normalizeWorldInfoEntry } from '@deepseek-ai/dsh-tavern-asset-library/src/card-parser.ts'
+import { normalizeWorldInfoEntry } from '@deepseek-ai/dsh-tavern-asset-library/card-parser'
 import type {
   TavernPreset,
   TavernProfileAnswer,

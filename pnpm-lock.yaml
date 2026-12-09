@@ -18999,6 +18999,12 @@ importers:
       '@deepseek-ai/dsh-system-prompt':
         specifier: workspace:*
         version: link:../../packages/core/system-prompt
+      '@deepseek-ai/dsh-tavern-asset-library':
+        specifier: workspace:*
+        version: link:../../packages/tavern/asset-library
+      '@deepseek-ai/dsh-tavern-domain-engine':
+        specifier: workspace:*
+        version: link:../../packages/tavern/domain-engine
       '@deepseek-ai/dsh-terminal':
         specifier: workspace:*
         version: link:../../packages/terminal/terminal

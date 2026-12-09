@@ -15,7 +15,7 @@ import type {} from '@deepseek-ai/dsh-attachment'
 import type {} from '@deepseek-ai/dsh-api-workspace-controller'
 import type { Session } from '@deepseek-ai/dsh-session'
 import type { TavernAssetStore } from '@deepseek-ai/dsh-tavern-asset-library'
-import { parseCharacterCardBuffer } from '@deepseek-ai/dsh-tavern-asset-library/src/card-parser.ts'
+import { parseCharacterCardBuffer } from '@deepseek-ai/dsh-tavern-asset-library/card-parser'
 import {
   TAVERN_REGEX_PLACEMENT,
   type TavernWorldInfoEntry,
