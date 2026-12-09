@@ -468,6 +468,29 @@ describe('@deepseek-ai/dsh-tavern-asset-library', () => {
     }
   })
 
+  it('keeps the reading cursor when a script is re-imported under the same id', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'tavern-script-'))
+    try {
+      const store = new TavernAssetStore(dir)
+      await store.ensureReady()
+      const text = Array.from({ length: 12 }, (_, i) => `chunk ${i} ${'x'.repeat(500)}`).join('\n\n')
+      const first = await store.importScript({ title: 'My Story', rawText: text })
+      expect(first.chunkCount).toBeGreaterThan(3)
+      await store.updateScript(first.id, { cursorIndex: 3 })
+
+      // Re-importing a corrected script must not lose the reader's place.
+      const again = await store.importScript({ title: 'My Story', rawText: text })
+      expect(again.cursorIndex).toBe(3)
+      expect(again.createdAt).toBe(first.createdAt)
+
+      // A shorter replacement leaves the old cursor addressing nothing, so it resets.
+      const shorter = await store.importScript({ title: 'My Story', rawText: 'one short chunk' })
+      expect(shorter.cursorIndex).toBe(0)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
   it('restores a baseline under the requested id even when its content disagrees', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'tavern-restore-id-'))
     try {

@@ -854,15 +854,19 @@ export class TavernAssetStore {
     await this.ensureReady()
     const now = Date.now()
     const id = safeId(input.id ?? input.title.toLowerCase().replace(/\s+/g, '-'), 'script')
+    const existing = await readJsonSafe<TavernScriptRecord>(join(this.dirs.scripts, `${id}.json`))
     const chunks = splitScriptChunks(input.rawText)
     const record: TavernScriptRecord = {
       id,
       title: input.title,
       chunks,
       chunkCount: chunks.length,
-      cursorIndex: 0,
+      // Re-importing over the same id replaces the text, so a cursor past the new
+      // chunk count would point at nothing; keeping it while it still addresses a
+      // chunk means re-importing a corrected script does not lose the reader's place.
+      cursorIndex: existing !== null && existing.cursorIndex < chunks.length ? existing.cursorIndex : 0,
       ...(input.boundCardId ? { boundCardId: input.boundCardId } : {}),
-      createdAt: now,
+      createdAt: existing?.createdAt ?? now,
       updatedAt: now,
     }
     await atomicWriteFile(join(this.dirs.scripts, `${id}.json`), JSON.stringify(record, null, 2))
