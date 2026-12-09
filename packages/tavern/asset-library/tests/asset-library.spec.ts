@@ -553,6 +553,18 @@ describe('@deepseek-ai/dsh-tavern-asset-library', () => {
       ['inside.png', png([7, 7, 7])],
     ]), 'traversal.charx')
     expect(traversal.card.hasAvatar).toBe(false)
+
+    // A self-extracting archive prepends an executable stub, so the ZIP payload
+    // does not start at offset 0.
+    const sfx = parseCharacterCardBuffer(
+      Buffer.concat([Buffer.from(`MZ${'\0'.repeat(400)}`), makeZip([
+        ['card.json', Buffer.from(cardJson(undefined))],
+        ['assets/icon/images/main.png', png([2, 4, 6])],
+      ])]),
+      'sfx.charx',
+    )
+    expect(sfx.card.name).toBe('C')
+    expect(sfx.card.hasAvatar).toBe(true)
   })
 
   it('keeps the reading cursor when a script is re-imported under the same id', async () => {

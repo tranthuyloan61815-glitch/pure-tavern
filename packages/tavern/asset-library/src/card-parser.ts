@@ -39,6 +39,26 @@ function isZipBuffer(buf: Uint8Array): boolean {
   return buf.length >= 4 && buf[0] === 0x50 && buf[1] === 0x4b && (buf[2] === 0x03 || buf[2] === 0x05)
 }
 
+/**
+ * Locate the ZIP payload inside a buffer that may carry a prefix.
+ *
+ * A self-extracting CHARX archive prepends an executable stub, so the local file
+ * header is not at offset 0. SillyTavern searches for the signature rather than
+ * requiring it at the start.
+ * @param buf - Candidate archive bytes.
+ * @returns The buffer from the ZIP signature onward, or `null` when none is present.
+ */
+function findZipStart(buf: Uint8Array): Uint8Array | null {
+  if (buf.length < 4) return null
+  if (isZipBuffer(buf)) return buf
+  for (let i = 1; i + 4 <= buf.length; i++) {
+    if (buf[i] === 0x50 && buf[i + 1] === 0x4b && buf[i + 2] === 0x03 && buf[i + 3] === 0x04) {
+      return buf.subarray(i)
+    }
+  }
+  return null
+}
+
 function byteAt(buf: Uint8Array, offset: number): number {
   return buf[offset] ?? 0
 }
@@ -478,12 +498,13 @@ export function parseCharacterCardBuffer(
   let hasAvatar = false
   let avatarBuffer: Uint8Array | undefined
 
+  const zipStart = isPngBuffer(buf) ? null : findZipStart(buf)
   if (isPngBuffer(buf)) {
     rawJson = extractPngCharaText(buf)
     hasAvatar = true
     avatarBuffer = buf
-  } else if (isZipBuffer(buf)) {
-    const extracted = extractCharxCardJson(buf)
+  } else if (zipStart !== null) {
+    const extracted = extractCharxCardJson(zipStart)
     rawJson = extracted.cardJson
     if (extracted.avatarBytes !== undefined && isPngBuffer(extracted.avatarBytes)) {
       hasAvatar = true
