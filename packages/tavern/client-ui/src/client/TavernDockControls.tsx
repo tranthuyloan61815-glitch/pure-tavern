@@ -237,8 +237,12 @@ export function TavernComposerDock({
       return
     }
     const session = sessions.binding(sessionId)?.session
-    if (session !== undefined) {
+    if (session === undefined) return
+    try {
       await session.prompt([{ type: 'text', text: qr.message }], 'queue')
+    } catch (error: unknown) {
+      // A refused prompt must say so; without this the click looked ignored.
+      setSlashFeedback(error instanceof Error ? error.message : String(error))
     }
   }
 
@@ -363,7 +367,15 @@ export function TavernComposerDock({
                       return
                     }
                   } else {
-                    void sessions.binding(sessionId)?.session.prompt([{ type: 'text', text: cand.text }], 'queue')
+                    const session = sessions.binding(sessionId)?.session
+                    if (session === undefined) {
+                      setCandFeedback(t('candidates.draftBlocked'))
+                      return
+                    }
+                    void session.prompt([{ type: 'text', text: cand.text }], 'queue')
+                      .catch((error: unknown) => {
+                        setCandFeedback(error instanceof Error ? error.message : String(error))
+                      })
                   }
                   setCandFeedback(null)
                   setCandOpen(false)
