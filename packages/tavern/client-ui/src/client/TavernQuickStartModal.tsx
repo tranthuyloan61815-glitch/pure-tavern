@@ -41,7 +41,7 @@ export function TavernQuickStartModal({
   const [selectedCardId, setSelectedCardId] = useState<string>('')
   const [fullCard, setFullCard] = useState<TavernCardRecord | null>(null)
   const [greetingIndex, setGreetingIndex] = useState(0)
-  const [userName, setUserName] = useState('Traveler')
+  const [userName, setUserName] = useState(() => t('status.defaultPlayerName'))
   const [busy, setBusy] = useState(false)
   const [errorText, setErrorText] = useState<string | null>(null)
 

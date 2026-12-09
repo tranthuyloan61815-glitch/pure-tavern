@@ -22,7 +22,7 @@ export interface TavernDockInjected {
   readonly openStudio: (sessionId: SessionId, tab?: 'cards' | 'presets' | 'world' | 'story' | 'profile') => void
   readonly openMvu: (sessionId: SessionId) => void
   readonly openQuickStart?: ((sessionId: SessionId) => void) | undefined
-  readonly fillDraft?: ((sessionId: SessionId, text: string) => void) | undefined
+  readonly fillDraft?: ((sessionId: SessionId, text: string) => boolean) | undefined
   readonly openCreateScenario?: (() => void) | undefined
   readonly playScenario?: ((workspaceId: string) => void) | undefined
   readonly editScenario?: ((workspaceId: string, displayTitle: string) => void) | undefined
@@ -172,6 +172,7 @@ export function TavernComposerDock({
   const [candOpen, setCandOpen] = useState(false)
   const [candGuideOpen, setCandGuideOpen] = useState(false)
   const [candGuidance, setCandGuidance] = useState('')
+  const [candFeedback, setCandFeedback] = useState<string | null>(null)
   const prevRunningRef = useRef(false)
 
   useEffect(() => {
@@ -294,6 +295,9 @@ export function TavernComposerDock({
         <div className={css.candidatesPanel}>
           <div className={css.candidatesPanelHeader}>
             <span className={css.candidatesPanelTitle}>{`✨ ${t('candidates.title')}`}</span>
+            {candFeedback !== null && (
+              <span className={css.statusLine} role="status">{candFeedback}</span>
+            )}
             <div className={css.candidatesPanelActions}>
               <button
                 type="button"
@@ -349,8 +353,17 @@ export function TavernComposerDock({
                 type="button"
                 className={`${css.candidateCard} ${cand.kind === 'scene' ? css.candidateScene : ''}`}
                 onClick={() => {
-                  if (fillDraft !== undefined) fillDraft(sessionId, cand.text)
-                  else void sessions.binding(sessionId)?.session.prompt([{ type: 'text', text: cand.text }], 'queue')
+                  if (fillDraft !== undefined) {
+                    // A blocked composer would otherwise close the panel as if the
+                    // candidate had been accepted.
+                    if (!fillDraft(sessionId, cand.text)) {
+                      setCandFeedback(t('candidates.draftBlocked'))
+                      return
+                    }
+                  } else {
+                    void sessions.binding(sessionId)?.session.prompt([{ type: 'text', text: cand.text }], 'queue')
+                  }
+                  setCandFeedback(null)
                   setCandOpen(false)
                 }}
               >

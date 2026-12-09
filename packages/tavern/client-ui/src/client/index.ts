@@ -260,7 +260,7 @@ export function apply(ctx: ClientContext): void {
     if (target === undefined) return
     ctx.uiWorkspace.startSession(target.workspaceId, {
       agentPreset: 'scenario-creator',
-      prompt: `请调用 tavern_inspect_session_diagnostics 检查游玩会话 ${targetSessionId} 的最近正则、MVU 与后台状态并帮我排查显示或生成问题。`,
+      prompt: t('status.debugWithAgentPrompt', { sessionId: targetSessionId }),
       clearPreviousDraft: false,
     })
   }
@@ -343,11 +343,21 @@ export function apply(ctx: ClientContext): void {
     }),
   }, TavernHeroOptions)), 'tavern-client-ui: hero options')
 
-  const fillDraft = (sessionId: SessionId, text: string): void => {
+  /**
+   * Append a candidate to the composer draft.
+   * @param sessionId - Session whose composer receives the text.
+   * @param text - Candidate text to append.
+   * @returns Whether the composer took it; `false` while a submission is pending
+   *   or the session is gone, so the caller can keep the panel open and say so
+   *   instead of closing it as if the click had worked.
+   */
+  const fillDraft = (sessionId: SessionId, text: string): boolean => {
     const binding = ctx.sessions.binding(sessionId)
-    if (binding !== undefined) {
-      ctx.conversation.input.requestDraftInitialization(binding, { prompt: text, whenDraftExists: 'append' })
-    }
+    if (binding === undefined) return false
+    return ctx.conversation.input.requestDraftInitialization(binding, {
+      prompt: text,
+      whenDraftExists: 'append',
+    }) !== 'blocked'
   }
 
   ctx.effect(() => ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({

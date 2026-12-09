@@ -59,7 +59,9 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, t }: Tav
   const [playerName, setPlayerName] = useState(t('status.defaultPlayerName'))
   const [scripts, setScripts] = useState<TavernScriptRecord[]>([])
   const [scriptInput, setScriptInput] = useState('')
-  const [slashInput, setSlashInput] = useState(t('status.slashPlaceholder'))
+  // Empty, not the placeholder text: "Run" executes whatever is in the field, so
+  // seeding it with the `/roll 1d20` example would run that command on first click.
+  const [slashInput, setSlashInput] = useState('')
   const [slashOutput, setSlashOutput] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [errorText, setErrorText] = useState<string | null>(null)
