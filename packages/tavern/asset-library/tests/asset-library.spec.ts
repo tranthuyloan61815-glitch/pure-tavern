@@ -165,7 +165,7 @@ describe('@deepseek-ai/dsh-tavern-asset-library', () => {
     expect(parsed.card.worldInfoEntries[0]!.id).toBe('wi-card-0')
   })
 
-  it('maps SillyTavern regex placements by their real enum values', () => {
+  it('migrates SillyTavern regex placements by their real enum values', () => {
     const payload = {
       spec: 'chara_card_v2',
       spec_version: '2.0',
@@ -178,6 +178,7 @@ describe('@deepseek-ai/dsh-tavern-asset-library', () => {
             { id: 'reason', scriptName: 'Reasoning', findRegex: '/b/g', replaceString: '', placement: [6] },
             { id: 'md', scriptName: 'Markdown', findRegex: '/c/g', replaceString: '', placement: [0] },
             { id: 'legacy', scriptName: 'Legacy sendAs', findRegex: '/d/g', replaceString: '', placement: [4] },
+            { id: 'mixed', scriptName: 'Markdown and output', findRegex: '/e/g', replaceString: '', placement: [0, 2] },
           ],
         },
       },
@@ -186,9 +187,18 @@ describe('@deepseek-ai/dsh-tavern-asset-library', () => {
     const byId = new Map(parsed.card.embeddedRegex.map(r => [r.id, r]))
     expect(byId.get('wi')?.placement).toEqual([5])
     expect(byId.get('reason')?.placement).toEqual([6])
-    expect(byId.get('md')?.placement).toEqual([0])
-    expect(byId.get('legacy')?.placement).toEqual([TAVERN_REGEX_PLACEMENT.AI_OUTPUT])
-    expect(byId.get('legacy')?.droppedPlacements).toEqual([4])
+    // SillyTavern migrates the two retired placements on load, and Pure Tavern
+    // does the same so an imported card behaves as it does there. MD_DISPLAY has
+    // no prompt-side target, so it widens to every live one and the rule becomes
+    // markdownOnly + promptOnly; sendAs becomes SLASH_COMMAND.
+    expect(byId.get('md')?.placement).toEqual([1, 2, 3, 5, 6])
+    expect(byId.get('md')?.markdownOnly).toBe(true)
+    expect(byId.get('md')?.promptOnly).toBe(true)
+    expect(byId.get('legacy')?.placement).toEqual([TAVERN_REGEX_PLACEMENT.SLASH_COMMAND])
+    expect(byId.get('legacy')?.droppedPlacements).toBeUndefined()
+    // A rule that names a live target alongside a retired one keeps only the live.
+    expect(byId.get('mixed')?.placement).toEqual([2])
+    expect(byId.get('mixed')?.markdownOnly).toBe(true)
   })
 
   it('never lets a SillyTavern placement claim the Pure Tavern prompt stage', () => {

@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, waitFor, within } from '@testing-library/react'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
-import { allowAllAccess, contextMenuHook, makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
+import { allowAllAccess, bindSnapshotSelector, contextMenuHook, makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import type { SidebarRightTabInfo } from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import type { PaneId, TabId } from '@deepseek-ai/dsh-client-ui-dockkit'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
@@ -172,7 +172,8 @@ describe('Pure Tavern client-ui components', () => {
         {...standardSession}
         sessionId={'sess-1' as SessionId}
         sessions={sessionBinding}
-        quickReplies={quickReplies}
+        useQuickReplies={bindSnapshotSelector(quickReplies)}
+        useScenarios={bindSnapshotSelector(createSnapshotStore([]))}
         openStudio={openStudio}
         openMvu={openMvu}
         openCreateScenario={openCreateScenario}
@@ -189,7 +190,8 @@ describe('Pure Tavern client-ui components', () => {
         {...standardSession}
         sessionId={'sess-1' as SessionId}
         sessions={sessionBinding}
-        quickReplies={quickReplies}
+        useQuickReplies={bindSnapshotSelector(quickReplies)}
+        useScenarios={bindSnapshotSelector(createSnapshotStore([]))}
         openStudio={openStudio}
         openMvu={openMvu}
         openCreateScenario={openCreateScenario}
@@ -317,8 +319,8 @@ describe('Pure Tavern client-ui components', () => {
         useSessions={creatorSessions}
         sessionId={'sess-creator' as SessionId}
         sessions={{ binding: () => ({ session: { prompt: promptSpy } }) }}
-        quickReplies={createSnapshotStore([])}
-        scenarios={scenariosStore}
+        useQuickReplies={bindSnapshotSelector(createSnapshotStore([]))}
+        useScenarios={bindSnapshotSelector(scenariosStore)}
         openStudio={openStudio}
         openMvu={vi.fn()}
         t={t}
@@ -336,8 +338,8 @@ describe('Pure Tavern client-ui components', () => {
         useSessions={creatorSessions}
         sessionId={'sess-creator' as SessionId}
         sessions={{ binding: () => ({ session: { prompt: promptSpy } }) }}
-        quickReplies={createSnapshotStore([])}
-        scenarios={scenariosStore}
+        useQuickReplies={bindSnapshotSelector(createSnapshotStore([]))}
+        useScenarios={bindSnapshotSelector(scenariosStore)}
         openStudio={openStudio}
         openMvu={vi.fn()}
         playScenario={playScenario}

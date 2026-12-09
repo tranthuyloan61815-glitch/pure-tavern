@@ -308,19 +308,42 @@ function normalizeRegexRule(raw: unknown, index: number): TavernRegexRule | null
   if (!findRegex) return null
   const rawPlacement = Array.isArray(obj['placement']) ? obj['placement'] : [TAVERN_REGEX_PLACEMENT.AI_OUTPUT]
   const numeric = rawPlacement.map(Number)
-  const placement = numeric.filter(n => Number.isInteger(n) && isSillyTavernPlacement(n))
-  const droppedPlacements = numeric.filter(n => !Number.isInteger(n) || !isSillyTavernPlacement(n))
+  // SillyTavern migrates two retired placements on load; its own migration in
+  // extensions/regex/index.js is reproduced here so an imported card behaves the
+  // same way it does there.
+  //   MD_DISPLAY (0) — no prompt-side target exists for it, so the rule becomes
+  //     markdownOnly + promptOnly and the placement is dropped.
+  //   4 (sendAs)     — retired in favour of SLASH_COMMAND.
+  const hadMdDisplay = numeric.includes(TAVERN_REGEX_PLACEMENT.MD_DISPLAY)
+  const hadSendAs = numeric.includes(4)
+  const migrated = numeric
+    .filter(n => n !== TAVERN_REGEX_PLACEMENT.MD_DISPLAY && n !== 4)
+    .filter(n => Number.isInteger(n) && isSillyTavernPlacement(n))
+  // A rule whose only placement was a retired one widens to every live target,
+  // matching SillyTavern, rather than silently becoming a no-op.
+  const liveTargets = Object.values(TAVERN_REGEX_PLACEMENT)
+    .filter(n => n !== TAVERN_REGEX_PLACEMENT.MD_DISPLAY)
+  const placement = migrated.length > 0
+    ? migrated
+    : hadMdDisplay
+      ? liveTargets
+      : hadSendAs
+        ? [TAVERN_REGEX_PLACEMENT.SLASH_COMMAND]
+        : [TAVERN_REGEX_PLACEMENT.AI_OUTPUT]
+  const droppedPlacements = numeric.filter(
+    n => !Number.isInteger(n) || (!isSillyTavernPlacement(n) && n !== 4),
+  )
   return {
     id: asId(obj['id'], `rx-card-${index}`),
     scriptName: asString(obj['scriptName'], `Rule ${index + 1}`),
     findRegex,
     replaceString: asString(obj['replaceString']),
     trimStrings: asStringArray(obj['trimStrings']),
-    placement: placement.length > 0 ? placement : [TAVERN_REGEX_PLACEMENT.AI_OUTPUT],
+    placement,
     ...(droppedPlacements.length > 0 ? { droppedPlacements } : {}),
     disabled: Boolean(obj['disabled']),
-    markdownOnly: Boolean(obj['markdownOnly']),
-    promptOnly: Boolean(obj['promptOnly']),
+    markdownOnly: Boolean(obj['markdownOnly']) || hadMdDisplay,
+    promptOnly: Boolean(obj['promptOnly']) || hadMdDisplay,
     runOnEdit: obj['runOnEdit'] !== false,
     substituteRegex: obj['substituteRegex'] === 1 || obj['substituteRegex'] === 2 ? obj['substituteRegex'] : 0,
     minDepth: typeof obj['minDepth'] === 'number' ? obj['minDepth'] : null,

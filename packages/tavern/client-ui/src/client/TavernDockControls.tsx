@@ -1,7 +1,6 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type ChangeEvent, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ChangeEvent, type ReactNode } from 'react'
 import type { ISession, ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
-import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
-import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { HostObservable, InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { TavernQuickReply, TavernScenarioProfile } from '@deepseek-ai/dsh-tavern-asset-library/types'
 import type { TavernCandidateItem } from '@deepseek-ai/dsh-tavern-domain-engine/types'
@@ -16,8 +15,10 @@ export interface TavernDockInjected {
     readonly binding: (id: SessionId) => { readonly session: Pick<ISession, 'prompt'> } | undefined
     readonly tavern?: ISessions['tavern'] | undefined
   }
-  readonly quickReplies: ObservableSnapshot<readonly TavernQuickReply[]>
-  readonly scenarios?: ObservableSnapshot<readonly TavernScenarioProfile[]> | undefined
+  readonly hooks: {
+    readonly quickReplies: HostObservable<readonly TavernQuickReply[]>
+    readonly scenarios: HostObservable<readonly TavernScenarioProfile[]>
+  }
   readonly openStudio: (sessionId: SessionId, tab?: 'cards' | 'presets' | 'world' | 'story' | 'profile') => void
   readonly openMvu: (sessionId: SessionId) => void
   readonly openQuickStart?: ((sessionId: SessionId) => void) | undefined
@@ -25,12 +26,6 @@ export interface TavernDockInjected {
   readonly openCreateScenario?: (() => void) | undefined
   readonly playScenario?: ((workspaceId: string) => void) | undefined
   readonly editScenario?: ((workspaceId: string, displayTitle: string) => void) | undefined
-}
-
-const EMPTY_SCENARIOS_LIST: readonly TavernScenarioProfile[] = []
-const EMPTY_SCENARIOS_SNAPSHOT: ObservableSnapshot<readonly TavernScenarioProfile[]> = {
-  getSnapshot: () => EMPTY_SCENARIOS_LIST,
-  subscribe: () => () => {},
 }
 
 /** 空白新会话 Hero 输入栏旁提供的快速选卡 / 制作剧本会话 / 导入经典聊入口 (`conversation.hero.options`)。 */
@@ -155,8 +150,8 @@ export function TavernComposerDock({
   sessionId,
   sessions,
   useSessions,
-  quickReplies,
-  scenarios: scenariosSnapshot,
+  useQuickReplies,
+  useScenarios,
   fillDraft,
   playScenario,
   editScenario,
@@ -164,17 +159,9 @@ export function TavernComposerDock({
 }: PropsRuntime<'conversation.composer.dock'>
   & InjectFace<TavernDockInjected>
   & PropsLocale<typeof TAVERN_UI_NS>): ReactNode {
-  const items = useSyncExternalStore(
-    listener => quickReplies.subscribe(listener),
-    () => quickReplies.getSnapshot(),
-    () => quickReplies.getSnapshot(),
-  )
-  const scenarioSource = scenariosSnapshot ?? EMPTY_SCENARIOS_SNAPSHOT
-  const allScenarios = useSyncExternalStore(
-    listener => scenarioSource.subscribe(listener),
-    () => scenarioSource.getSnapshot(),
-    () => scenarioSource.getSnapshot(),
-  )
+  // The host owns the subscription; the component only selects from it.
+  const items = useQuickReplies(list => list)
+  const allScenarios = useScenarios(list => list)
   const agentPreset = useSessions(s => s.byId[sessionId]?.projectionValues?.agentPreset)
   const sessionRunning = useSessions(s => s.byId[sessionId]?.running === true)
   const isCreatorMode = agentPreset === 'scenario-creator'

@@ -327,8 +327,7 @@ export function apply(ctx: ClientContext): void {
     inject: (sessionId): TavernDockInjected => ({
       sessionId,
       sessions: ctx.sessions,
-      quickReplies: quickRepliesStore,
-      scenarios: scenariosStore,
+      hooks: { quickReplies: quickRepliesStore, scenarios: scenariosStore },
       openStudio,
       openMvu,
       openQuickStart,
@@ -353,8 +352,7 @@ export function apply(ctx: ClientContext): void {
     inject: (sessionId): TavernDockInjected => ({
       sessionId,
       sessions: ctx.sessions,
-      quickReplies: quickRepliesStore,
-      scenarios: scenariosStore,
+      hooks: { quickReplies: quickRepliesStore, scenarios: scenariosStore },
       openStudio,
       openMvu,
       fillDraft,
@@ -397,9 +395,9 @@ export function apply(ctx: ClientContext): void {
   }, TavernScenarioHoverBadge)), 'tavern-client-ui: scenario hover badge')
 
   // 注册剧本「...」与右键菜单的首项动作「剧本设定」及全局编辑弹窗
-  ctx.slots.inject('contextMenu.icon', function* () {
+  ctx.effect(() => ctx.slots.inject('contextMenu.icon', function* () {
     yield ctx.slots.register({ name: 'contextMenu.icon', key: 'tavern.scenarioSettings' }, IconSlidersTwoOutlineRegular)
-  })
+  }), 'tavern-client-ui: context menu icon')
   ctx.effect(() => ctx.contextMenus.register({
     id: 'tavern.scenarioSettings',
     target: 'workspace',
