@@ -58,6 +58,10 @@ export function parseSillyTavernChat(raw: string): TavernClassicChat {
           messages: rows.map(normalizeMessage).filter((m): m is TavernClassicMessage => m !== null),
         }
       }
+      // JSON that begins with `{` or `[` parses to an object or an array, so
+      // the false path here is unreachable; the JSONL fall-through below owns
+      // the case where the whole payload failed to parse.
+      /* v8 ignore next -- defensive arm: a parsed value this branch reaches is always an object */
       if (parsed !== null && typeof parsed === 'object') {
         const obj = parsed as Record<string, unknown>
         if (Array.isArray(obj['messages'])) {
@@ -121,6 +125,9 @@ export function exportSillyTavernJsonl(input: TavernClassicChatExport): string {
       is_user: msg.isUser,
       is_system: msg.isSystem,
       send_date: msg.sendDate ?? new Date().toISOString(),
+      // `active` is clamped into the non-empty `swipes`, so the fallback exists
+      // only because the indexed access is `T | undefined` under strict mode.
+      /* v8 ignore next -- index is clamped into a non-empty array above */
       mes: swipes[active] ?? '',
       swipes,
       swipe_id: active,
