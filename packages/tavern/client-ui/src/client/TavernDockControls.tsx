@@ -64,7 +64,7 @@ export function TavernHeroOptions({
     try {
       const text = await file.text()
       const fmt = file.name.toLowerCase().endsWith('.json') ? 'json' : 'jsonl'
-      const messages = parseClassicChatClientText(text, fmt)
+      const messages = parseClassicChatClientText(text)
       if (messages.length === 0) throw new Error(t('hero.chatExportEmpty'))
       const res = await sessions.tavern.importClassicChat({ sessionId, format: fmt, messages })
       if (!res.ok) setErrorMsg(res.error.message)

@@ -52,7 +52,7 @@ export function CardsTab({
     try {
       const text = await file.text()
       const fmt = file.name.toLowerCase().endsWith('.json') ? 'json' : 'jsonl'
-      const messages = parseClassicChatClientText(text, fmt)
+      const messages = parseClassicChatClientText(text)
       if (messages.length === 0) throw new Error(t('studio.chatEmpty'))
       const res = await api.importClassicChat({
         sessionId,

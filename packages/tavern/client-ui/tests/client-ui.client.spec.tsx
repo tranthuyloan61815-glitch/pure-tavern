@@ -56,7 +56,7 @@ describe('Pure Tavern client-ui components', () => {
       JSON.stringify({ name: 'Alice', is_user: false, is_system: false, mes: 'Hi there!', swipes: ['Hi there!', 'Hello!'], swipe_id: 1 }),
       JSON.stringify({ name: 'Hero', is_user: true, is_system: false, mes: 'How are you?' }),
     ].join('\n')
-    const items = parseClassicChatClientText(jsonl, 'jsonl')
+    const items = parseClassicChatClientText(jsonl)
     expect(items).toEqual([
       { role: 'assistant', text: 'Hello!', name: 'Alice', swipes: ['Hi there!', 'Hello!'], swipeIndex: 1 },
       { role: 'user', text: 'How are you?', name: 'Hero', swipes: ['How are you?'], swipeIndex: 0 },
@@ -70,14 +70,12 @@ describe('Pure Tavern client-ui components', () => {
     const line = (obj: Record<string, unknown>): string => JSON.stringify(obj)
     const past = parseClassicChatClientText(
       line({ name: 'A', is_user: false, mes: 'base', swipes: ['s0', 's1'], swipe_id: 7 }),
-      'jsonl',
     )[0]
     expect(past?.swipeIndex).toBe(1)
     expect(past?.text).toBe('s1')
 
     const negative = parseClassicChatClientText(
       line({ name: 'A', is_user: false, mes: 'base', swipes: ['s0', 's1'], swipe_id: -3 }),
-      'jsonl',
     )[0]
     expect(negative?.swipeIndex).toBe(0)
     expect(negative?.text).toBe('s0')

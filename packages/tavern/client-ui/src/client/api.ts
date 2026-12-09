@@ -1,3 +1,4 @@
+import { parseSillyTavernChat } from '@deepseek-ai/dsh-tavern-asset-library/jsonl'
 import type {
   TavernCardRecord,
   TavernCardSummary,
@@ -66,57 +67,25 @@ export function tavernCardAvatarUrl(cardId: string): string {
   return `./api/tavern/cards/${encodeURIComponent(cardId)}/avatar`
 }
 
-/** 将经典 SillyTavern `.jsonl` 或 `.json` 文本解析为可用于 RPC 导入的楼层数组。 */
-export function parseClassicChatClientText(rawText: string, formatHint: 'jsonl' | 'json'): readonly TavernImportMessageInput[] {
-  const trimmed = rawText.trim()
-  if (!trimmed) return []
-
-  const toItem = (obj: Record<string, unknown>): TavernImportMessageInput | null => {
-    const isUser = Boolean(obj['is_user'])
-    const isSystem = Boolean(obj['is_system'])
-    const role: 'user' | 'assistant' | 'system' = isUser ? 'user' : isSystem ? 'system' : 'assistant'
-    const rawSwipes = Array.isArray(obj['swipes']) ? obj['swipes'].filter((s): s is string => typeof s === 'string') : []
-    const text = typeof obj['mes'] === 'string' ? obj['mes'] : (rawSwipes[0] ?? '')
-    const swipes = rawSwipes.length > 0 ? rawSwipes : (text ? [text] : [])
-    if (!text && swipes.length === 0) return null
-    // A swipe can be deleted after its id was written, so the recorded index may
-    // point past the end. Keeping it would import a cursor that addresses no
-    // swipe; clamping lands on the last one that exists.
-    const rawIndex = typeof obj['swipe_id'] === 'number' && Number.isSafeInteger(obj['swipe_id'])
-      ? obj['swipe_id']
-      : 0
-    const swipeIndex = Math.min(Math.max(0, rawIndex), swipes.length - 1)
-    return {
-      role,
-      text: swipes[swipeIndex] ?? text,
-      ...(typeof obj['name'] === 'string' ? { name: obj['name'] } : {}),
-      ...(swipes.length > 0 ? { swipes, swipeIndex } : {}),
-    }
-  }
-
-  if (formatHint === 'json' && trimmed.startsWith('[')) {
-    const raw: unknown = JSON.parse(trimmed)
-    const arr = Array.isArray(raw) ? raw : []
-    return arr
-      .filter((x): x is Record<string, unknown> => x !== null && typeof x === 'object' && !Array.isArray(x))
-      .map(toItem)
-      .filter((x): x is TavernImportMessageInput => x !== null)
-  }
-
-  const lines = trimmed.split(/\r?\n/u).filter(line => line.trim() !== '')
-  const out: TavernImportMessageInput[] = []
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i]
-    if (line === undefined) continue
-    const parsed: unknown = JSON.parse(line)
-    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) continue
-    const rec = parsed as Record<string, unknown>
-    // 首行可能是 SillyTavern chat header metadata (`chat_metadata` / `user_name` 且无 `mes`)
-    if (i === 0 && typeof rec['mes'] !== 'string' && !Array.isArray(rec['swipes'])) continue
-    const item = toItem(rec)
-    if (item !== null) out.push(item)
-  }
-  return out
+/**
+ * 将经典 SillyTavern `.jsonl` 或 `.json` 文本解析为可用于 RPC 导入的楼层数组。
+ *
+ * The transcript itself is read by the asset library's `parseSillyTavernChat`,
+ * so the header detection, swipe clamping, and malformed-row handling have one
+ * implementation. This only maps its normalized messages onto the RPC shape;
+ * `sendDate` has no place in the session log, so it is not carried over.
+ * @param rawText - File contents as the user selected them.
+ * @returns Ordered messages ready for `importClassicChat`.
+ */
+export function parseClassicChatClientText(rawText: string): readonly TavernImportMessageInput[] {
+  const { messages } = parseSillyTavernChat(rawText)
+  return messages.map((msg): TavernImportMessageInput => ({
+    role: msg.isUser ? 'user' : msg.isSystem ? 'system' : 'assistant',
+    text: msg.swipes[msg.activeSwipe] ?? '',
+    name: msg.name,
+    swipes: msg.swipes,
+    swipeIndex: msg.activeSwipe,
+  }))
 }
 
 /** Custom property names this document has applied from a tavern theme. */
