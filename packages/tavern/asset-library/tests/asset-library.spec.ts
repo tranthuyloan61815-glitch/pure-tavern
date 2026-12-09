@@ -1,4 +1,4 @@
-import { crc32 } from 'node:zlib'
+import { crc32, deflateRawSync } from 'node:zlib'
 import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -23,6 +23,50 @@ function makePngChunk(type: string, data: Uint8Array): Uint8Array {
   const crcInput = Buffer.concat([typeBytes, Buffer.from(data)])
   out.writeUInt32BE(crc32(crcInput) >>> 0, 8 + data.length)
   return out
+}
+
+/** Build a store-and-deflate ZIP so a CHARX fixture exercises real extraction. */
+function makeZip(files: readonly (readonly [string, Uint8Array])[]): Uint8Array {
+  const locals: Buffer[] = []
+  const central: Buffer[] = []
+  let offset = 0
+  for (const [name, data] of files) {
+    const nameBuf = Buffer.from(name, 'utf8')
+    const body = Buffer.from(data)
+    const comp = deflateRawSync(body)
+    const sum = crc32(body) >>> 0
+    const lh = Buffer.alloc(30)
+    lh.writeUInt32LE(0x04034b50, 0)
+    lh.writeUInt16LE(20, 4)
+    lh.writeUInt16LE(8, 8)
+    lh.writeUInt32LE(sum, 14)
+    lh.writeUInt32LE(comp.length, 18)
+    lh.writeUInt32LE(body.length, 22)
+    lh.writeUInt16LE(nameBuf.length, 26)
+    locals.push(lh, nameBuf, comp)
+
+    const ch = Buffer.alloc(46)
+    ch.writeUInt32LE(0x02014b50, 0)
+    ch.writeUInt16LE(20, 4)
+    ch.writeUInt16LE(20, 6)
+    ch.writeUInt16LE(8, 10)
+    ch.writeUInt32LE(sum, 16)
+    ch.writeUInt32LE(comp.length, 20)
+    ch.writeUInt32LE(body.length, 24)
+    ch.writeUInt16LE(nameBuf.length, 28)
+    ch.writeUInt32LE(offset, 42)
+    central.push(ch, nameBuf)
+    offset += lh.length + nameBuf.length + comp.length
+  }
+  const localPart = Buffer.concat(locals)
+  const centralPart = Buffer.concat(central)
+  const eocd = Buffer.alloc(22)
+  eocd.writeUInt32LE(0x06054b50, 0)
+  eocd.writeUInt16LE(files.length, 8)
+  eocd.writeUInt16LE(files.length, 10)
+  eocd.writeUInt32LE(centralPart.length, 12)
+  eocd.writeUInt32LE(localPart.length, 16)
+  return Buffer.concat([localPart, centralPart, eocd])
 }
 
 function makeFakeCardPng(cardPayload: object, keyword = 'chara'): Uint8Array {
@@ -466,6 +510,49 @@ describe('@deepseek-ai/dsh-tavern-asset-library', () => {
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
+  })
+
+  it('reads the CHARX icon a card declares, not only the fixed paths', () => {
+    const png = (tail: readonly number[]): Buffer =>
+      Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), Buffer.from(tail)])
+    const cardJson = (assets: unknown): string => JSON.stringify({
+      spec: 'chara_card_v3',
+      spec_version: '3.0',
+      data: { name: 'C', first_mes: 'hi', assets },
+    })
+
+    // SillyTavern takes the first `icon` asset with an image extension, preferring
+    // one named `main`; guessing fixed paths missed any card whose icon is elsewhere.
+    const declared = parseCharacterCardBuffer(makeZip([
+      ['card.json', Buffer.from(cardJson([{ type: 'icon', name: 'main', ext: 'png', uri: 'embeded://art/face.png' }]))],
+      ['art/face.png', png([1, 2, 3])],
+    ]), 'declared.charx')
+    expect(declared.card.hasAvatar).toBe(true)
+    expect(Array.from(declared.avatarBuffer?.subarray(8) ?? [])).toEqual([1, 2, 3])
+
+    const mainWins = parseCharacterCardBuffer(makeZip([
+      ['card.json', Buffer.from(cardJson([
+        { type: 'icon', name: 'alt', ext: 'png', uri: 'embedded://a.png' },
+        { type: 'icon', name: 'main', ext: 'png', uri: 'embedded://b.png' },
+      ]))],
+      ['a.png', png([1, 2, 3])],
+      ['b.png', png([9, 9, 9])],
+    ]), 'main.charx')
+    expect(Array.from(mainWins.avatarBuffer?.subarray(8) ?? [])).toEqual([9, 9, 9])
+
+    // An archive that predates the assets manifest still resolves its fixed path.
+    const legacy = parseCharacterCardBuffer(makeZip([
+      ['card.json', Buffer.from(cardJson(undefined))],
+      ['assets/icon/images/main.png', png([4, 5, 6])],
+    ]), 'legacy.charx')
+    expect(legacy.card.hasAvatar).toBe(true)
+
+    // A traversal URI addresses nothing and is ignored rather than read.
+    const traversal = parseCharacterCardBuffer(makeZip([
+      ['card.json', Buffer.from(cardJson([{ type: 'icon', name: 'main', ext: 'png', uri: 'embeded://../outside.png' }]))],
+      ['inside.png', png([7, 7, 7])],
+    ]), 'traversal.charx')
+    expect(traversal.card.hasAvatar).toBe(false)
   })
 
   it('keeps the reading cursor when a script is re-imported under the same id', async () => {

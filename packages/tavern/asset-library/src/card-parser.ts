@@ -133,6 +133,80 @@ function extractPngCharaText(buf: Uint8Array): string {
 }
 
 /** Minimal spec-compliant Central Directory ZIP extractor for CHARX `.zip`/`.charx` archives. */
+/** URI prefixes SillyTavern accepts for an asset embedded in a CHARX archive. */
+const CHARX_EMBEDDED_URI_PREFIXES = ['embeded://', 'embedded://', '__asset:'] as const
+/** Extensions SillyTavern treats as an image when picking a CHARX icon. */
+const CHARX_IMAGE_EXTENSIONS: ReadonlySet<string> = new Set([
+  'png', 'jpg', 'jpeg', 'webp', 'gif', 'apng', 'avif', 'bmp', 'jfif',
+])
+
+/**
+ * Reduce a CHARX asset URI to its path inside the archive.
+ *
+ * SillyTavern accepts three prefixes, one of them misspelled in the wild, and
+ * normalizes the remainder before matching an entry name.
+ * @param uri - `uri` field of one `data.assets` entry.
+ * @returns The archive path, or `null` when the URI is not an embedded reference.
+ */
+function charxEmbeddedZipPath(uri: unknown): string | null {
+  if (typeof uri !== 'string') return null
+  const trimmed = uri.trim()
+  if (trimmed === '') return null
+  const lower = trimmed.toLowerCase()
+  for (const prefix of CHARX_EMBEDDED_URI_PREFIXES) {
+    if (!lower.startsWith(prefix)) continue
+    const raw = trimmed.slice(prefix.length).replaceAll('\\', '/').trim()
+    if (raw === '') return null
+    const normalized = raw.replace(/^\.\/+/u, '').replace(/^\/+/u, '')
+    // A traversal segment would address nothing in the archive.
+    if (normalized === '' || normalized === '.' || normalized.startsWith('..') || normalized.includes('/../')) {
+      return null
+    }
+    return normalized
+  }
+  return null
+}
+
+/** Normalize an extension field to a bare lowercase extension. */
+function charxExtension(value: unknown): string {
+  if (typeof value !== 'string') return ''
+  return value.trim().replace(/^\.+/u, '').toLowerCase()
+}
+
+/**
+ * Pick the avatar path a CHARX card declares.
+ *
+ * SillyTavern reads `data.assets` and takes the first `icon` entry with an image
+ * extension, preferring one named `main`; guessing fixed paths instead missed any
+ * card whose icon lives elsewhere.
+ * @param cardJson - Parsed `card.json` payload.
+ * @returns The archive path of the declared icon, or `null` when none qualifies.
+ */
+function pickCharxIconPath(cardJson: unknown): string | null {
+  if (cardJson === null || typeof cardJson !== 'object') return null
+  const data = (cardJson as Record<string, unknown>)['data']
+  if (data === null || typeof data !== 'object') return null
+  const assets = (data as Record<string, unknown>)['assets']
+  if (!Array.isArray(assets)) return null
+
+  const candidates: { name: string; zipPath: string }[] = []
+  for (const raw of assets) {
+    if (raw === null || typeof raw !== 'object') continue
+    const asset = raw as Record<string, unknown>
+    if (typeof asset['type'] !== 'string' || asset['type'].toLowerCase() !== 'icon') continue
+    const zipPath = charxEmbeddedZipPath(asset['uri'])
+    if (zipPath === null) continue
+    const ext = charxExtension(asset['ext']) || charxExtension(zipPath.split('.').pop())
+    if (!CHARX_IMAGE_EXTENSIONS.has(ext)) continue
+    candidates.push({
+      name: typeof asset['name'] === 'string' ? asset['name'].toLowerCase() : '',
+      zipPath,
+    })
+  }
+  if (candidates.length === 0) return null
+  return (candidates.find(c => c.name === 'main') ?? candidates[0])?.zipPath ?? null
+}
+
 function extractCharxCardJson(buf: Uint8Array): { cardJson: string; avatarBytes?: Uint8Array } {
   let eocdOffset = -1
   const minOffset = Math.max(0, buf.length - 65_557)
@@ -148,7 +222,8 @@ function extractCharxCardJson(buf: Uint8Array): { cardJson: string; avatarBytes?
   const cdOffset = readUint32LE(buf, eocdOffset + 16)
   let ptr = cdOffset
   let cardJson: string | undefined
-  let avatarBytes: Uint8Array | undefined
+  let declaredIconPath: string | undefined
+  const entryNames: string[] = []
 
   for (let entry = 0; entry < totalEntries && ptr + 46 <= buf.length; entry++) {
     if (readUint32LE(buf, ptr) !== 0x02014b50) break
@@ -163,8 +238,8 @@ function extractCharxCardJson(buf: Uint8Array): { cardJson: string; avatarBytes?
 
     const lower = name.toLowerCase()
     const isCardJson = lower === 'card.json' || lower.endsWith('/card.json')
-    const isMainAvatar = lower === 'assets/icon/images/main.png' || lower === 'icon.png' || lower === 'avatar.png'
-    if (!isCardJson && !isMainAvatar) continue
+    entryNames.push(lower)
+    if (!isCardJson) continue
     if (localHeaderOffset + 30 > buf.length || readUint32LE(buf, localHeaderOffset) !== 0x04034b50) continue
 
     const localNameLen = readUint16LE(buf, localHeaderOffset + 26)
@@ -176,16 +251,54 @@ function extractCharxCardJson(buf: Uint8Array): { cardJson: string; avatarBytes?
     else if (method === 8) raw = inflateRawSync(compressed)
     else continue
 
-    if (isCardJson && cardJson === undefined) {
+    if (cardJson === undefined) {
       cardJson = Buffer.from(raw).toString('utf8')
-    } else if (isMainAvatar && avatarBytes === undefined) {
-      avatarBytes = raw
+      try {
+        declaredIconPath = pickCharxIconPath(JSON.parse(cardJson))?.toLowerCase()
+      } catch {
+        // A card.json that does not parse is reported by the caller's own parse.
+      }
     }
   }
 
   if (cardJson === undefined) {
     throw new Error('card-parser: CHARX archive contains no card.json')
   }
+
+  // The declared icon wins; the fixed paths remain as a fallback for archives
+  // that predate the assets manifest.
+  const fallbackPath = ['assets/icon/images/main.png', 'icon.png', 'avatar.png']
+    .find(candidate => entryNames.includes(candidate))
+  const iconPath = declaredIconPath !== undefined && entryNames.includes(declaredIconPath)
+    ? declaredIconPath
+    : fallbackPath
+  if (iconPath === undefined) return { cardJson }
+
+  // A second pass over the central directory now that the wanted path is known.
+  let avatarBytes: Uint8Array | undefined
+  ptr = cdOffset
+  for (let entry = 0; entry < totalEntries && ptr + 46 <= buf.length; entry++) {
+    if (readUint32LE(buf, ptr) !== 0x02014b50) break
+    const method = readUint16LE(buf, ptr + 10)
+    const compSize = readUint32LE(buf, ptr + 20)
+    const nameLen = readUint16LE(buf, ptr + 28)
+    const extraLen = readUint16LE(buf, ptr + 30)
+    const commentLen = readUint16LE(buf, ptr + 32)
+    const localHeaderOffset = readUint32LE(buf, ptr + 42)
+    const name = Buffer.from(buf.subarray(ptr + 46, ptr + 46 + nameLen)).toString('utf8').toLowerCase()
+    ptr += 46 + nameLen + extraLen + commentLen
+    if (name !== iconPath) continue
+    if (localHeaderOffset + 30 > buf.length || readUint32LE(buf, localHeaderOffset) !== 0x04034b50) continue
+
+    const localNameLen = readUint16LE(buf, localHeaderOffset + 26)
+    const localExtraLen = readUint16LE(buf, localHeaderOffset + 28)
+    const payloadStart = localHeaderOffset + 30 + localNameLen + localExtraLen
+    const compressed = buf.subarray(payloadStart, payloadStart + compSize)
+    if (method === 0) avatarBytes = compressed
+    else if (method === 8) avatarBytes = inflateRawSync(compressed)
+    break
+  }
+
   return avatarBytes === undefined ? { cardJson } : { cardJson, avatarBytes }
 }
 
