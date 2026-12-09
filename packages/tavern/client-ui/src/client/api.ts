@@ -89,28 +89,32 @@ export function parseClassicChatClientText(rawText: string): readonly TavernImpo
   }))
 }
 
-/** Custom property names this document has applied from a tavern theme. */
-const appliedThemeVariables = new Set<string>()
+/** Property under which the document root records which theme variables it holds. */
+const APPLIED_THEME_VARIABLES = 'dshTavernAppliedThemeVariables'
 
 /**
  * 将选中视觉主题的 CSS 变量与安全自定义样式注入当前文档根元素。
  *
- * Variables are tracked so switching themes removes the previous theme's custom
- * properties instead of leaving them layered on top of the new ones.
+ * The applied variable names are recorded on the element they were set on rather
+ * than in module state, so switching themes removes the previous theme's custom
+ * properties instead of leaving them layered on top of the new ones, and the
+ * record cannot drift from the document it describes.
  */
 export function applyTavernThemeToDocument(theme: TavernThemeRecord): void {
   if (typeof document === 'undefined') return
   const root = document.documentElement
-  for (const key of appliedThemeVariables) {
+  const applied = root.dataset[APPLIED_THEME_VARIABLES] ?? ''
+  for (const key of applied.split(' ').filter(Boolean)) {
     if (!Object.hasOwn(theme.variables, key)) root.style.removeProperty(key)
   }
-  appliedThemeVariables.clear()
+  const next: string[] = []
   for (const [key, value] of Object.entries(theme.variables)) {
     if (key.startsWith('--')) {
       root.style.setProperty(key, value)
-      appliedThemeVariables.add(key)
+      next.push(key)
     }
   }
+  root.dataset[APPLIED_THEME_VARIABLES] = next.join(' ')
   const styleId = 'dsh-tavern-theme-custom'
   let styleEl = document.getElementById(styleId) as HTMLStyleElement | null
   if (theme.customCss && theme.customCss.trim() !== '') {

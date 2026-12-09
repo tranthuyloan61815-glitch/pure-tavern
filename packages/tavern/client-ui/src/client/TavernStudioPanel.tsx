@@ -169,17 +169,29 @@ export function TavernStudioPanel({
         </div>
       )}
       <div className={css.tabBar} role="tablist">
-        {tabs.map(item => (
+        {tabs.map((item, index) => (
           <button
             key={item.key}
             type="button"
             role="tab"
             id={`tavern-studio-tab-${item.key}`}
             aria-selected={subTab === item.key}
-            aria-controls={`tavern-studio-panel-${item.key}`}
+            // Only the selected tab has a rendered panel to point at.
+            {...(subTab === item.key ? { 'aria-controls': `tavern-studio-panel-${item.key}` } : {})}
+            // Roving tabindex: the tablist is one tab stop, arrows move within it.
+            tabIndex={subTab === item.key ? 0 : -1}
             className={css.tabBtn}
             data-active={subTab === item.key}
             onClick={() => { setSubTab(item.key) }}
+            onKeyDown={(event) => {
+              const step = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0
+              if (step === 0) return
+              event.preventDefault()
+              const next = tabs[(index + step + tabs.length) % tabs.length]
+              if (next === undefined) return
+              setSubTab(next.key)
+              document.getElementById(`tavern-studio-tab-${next.key}`)?.focus()
+            }}
           >
             {item.label}
           </button>
