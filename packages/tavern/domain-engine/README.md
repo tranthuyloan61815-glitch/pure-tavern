@@ -55,7 +55,7 @@ The `/api/tavern/*` routes require an owner principal, cap request bodies at 15 
 | [`src/world-info.ts`](src/world-info.ts) | Recursive World Info evaluation with sticky, cooldown, and delay timing |
 | [`src/preset-engine.ts`](src/preset-engine.ts) | Preset slot compilation, sampling overrides, World Info merge, narrative damper |
 | [`src/regex-engine.ts`](src/regex-engine.ts) | SillyTavern regex script execution by placement |
-| [`src/macro-slash.ts`](src/macro-slash.ts) | Macro expansion, the mini-EJS subset, and STscript commands |
+| [`src/macro-slash.ts`](src/macro-slash.ts) | Macro expansion, scoped `{{if}}` blocks, the mini-EJS subset, and STscript commands |
 | [`src/sanitizer.ts`](src/sanitizer.ts) | HTML/CSS sanitization and CSS scoping for rich card panels |
 | [`src/background-runner.ts`](src/background-runner.ts) | Candidate generation, MVU/posture settlement, World Info prescreening |
 | [`src/http-routes.ts`](src/http-routes.ts) | Owner-authenticated `/api/tavern/*` routes |
@@ -97,7 +97,7 @@ Every enabled module adds tokens to the request. The assembled prompt is rebuilt
 
 #### KV Cache effect
 
-The stable prefix and the history precede every per-turn block, so a turn that changes only guides, posture, MVU variables, or the damper leaves the prefix cacheable. Three mechanisms break that for a given turn: a `before_char` World Info entry that activates or deactivates rewrites the prefix, an `at_depth` entry splices into the middle of the history, and a `{{random::}}`, `{{pick::}}`, or `{{time}}` macro rewrites history text each call.
+The stable prefix and the history precede every per-turn block, so a turn that changes only guides, posture, MVU variables, or the damper leaves the prefix cacheable. Three mechanisms break that for a given turn: a `before_char` World Info entry that activates or deactivates rewrites the prefix, an `at_depth` entry splices into the middle of the history, and a `{{random::}}`, `{{pick::}}`, or `{{time}}` macro rewrites history text each call. A scoped `{{if}}` resolves before those passes and expands only its taken branch, so an untaken branch leaves no trace in the prefix.
 
 ### Scenario authoring tools
 
@@ -122,7 +122,5 @@ These limits describe current engine behavior, not a task backlog.
 - **The dynamic prompt is not reconstructable from the session log** — assembly runs on `agent/assemble-request` and returns messages without appending events, so a replay reproduces the durable conversation but not the World Info, preset, guide, or MVU blocks that were actually sent.
 - **World Info sticky and cooldown timing lives in process memory** — `timedStates` is a service-level map keyed by session id, so a restart resets every sticky and cooldown window and the next turn's activated entries can differ from what a replay of the same log would produce.
 - **An inherited system message is re-sent on every step** — a system or developer message another plugin committed to the log is carried into each roleplay request as standing context, so a long conversation pays for it repeatedly.
-- **Background settlement has no cancellation and no disposal** — `TavernBackgroundRunner` exposes no `stop()`, and a prescreen that loses the four-second race does not abort its underlying `llm.stream`, so the request keeps consuming tokens after the foreground has degraded.
-- **Tunable values are fixed in source** — the settlement wait, prescreen timeout and threshold, background sampling, and every truncation length are constants; the package declares no `Config`, so a deployment cannot change them without editing code.
-- **User-supplied regex rules run without a complexity limit** — a card or library rule's pattern executes against every history message with no timeout, so a catastrophically backtracking pattern blocks the assemble step.
+- **Scoped `{{if}}` covers SillyTavern's conditionals but not its full variable language** — blocks, `!` inversion, `.var`/`$var` shorthands, nested conditions, and ST's `''`/`false`/`0`/`off`/`no` falsy set are implemented; `{{each}}`, variable operators (`{{.name = 5}}`, `{{.counter++}}`, `{{.total += 5}}`), comparison macros (`{{.status == active}}`), and `\{{` escaping are not, so a card using them reaches the model unevaluated.
 - **Card-provided HTML is sanitized, not sandboxed** — `sanitizeTavernRichContent` scopes CSS and strips active content, but the rendered panel still shares the page's DOM.

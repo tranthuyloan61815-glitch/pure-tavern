@@ -325,7 +325,23 @@ describe('@deepseek-ai/dsh-tavern-asset-library', () => {
       '<initvar>{"hp":100}</initvar>',
       '<mvu-status/>',
     ].join('\n')
-    expect(stripTavernPreviewMarkup(raw)).toBe('推开木门，风铃轻响。')
+    // A conditional block is removed whole: preview text cannot evaluate it, and
+    // keeping only the body would present an untaken branch as if it were prose.
+    expect(stripTavernPreviewMarkup(raw)).toBe('')
+    expect(stripTavernPreviewMarkup('推开木门，风铃轻响。')).toBe('推开木门，风铃轻响。')
+  })
+
+  it('strips every scoped block form and nesting from card preview text', () => {
+    expect(stripTavernPreviewMarkup('{{#if .flag}}shown{{/if}}')).toBe('')
+    expect(stripTavernPreviewMarkup('{{#unless .flag}}hidden{{/unless}}')).toBe('')
+    expect(stripTavernPreviewMarkup('{{#each items}}row{{/each}}')).toBe('')
+    expect(stripTavernPreviewMarkup('{{#with obj}}field{{/with}}')).toBe('')
+    expect(stripTavernPreviewMarkup('{{#if .a}}yes{{else}}no{{/if}}')).toBe('')
+    expect(stripTavernPreviewMarkup('{{#if .a}}outer{{#if .b}}inner{{/if}}tail{{/if}}')).toBe('')
+    expect(stripTavernPreviewMarkup('before{{#if .a}}x{{/if}}after')).toBe('beforeafter')
+    // An unbalanced block is left as written rather than half-stripped.
+    expect(stripTavernPreviewMarkup('{{#if .a}}unclosed')).toBe('{{#if .a}}unclosed')
+    expect(stripTavernPreviewMarkup('prose {{/if}} more')).toBe('prose {{/if}} more')
   })
 
   it('backfills missing cards-original baseline backups on ensureReady for legacy cards', async () => {

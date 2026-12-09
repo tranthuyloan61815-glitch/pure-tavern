@@ -23,7 +23,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import TavernDomainEngine from '../src/index.ts'
 import { MAX_TAVERN_BODY_BYTES } from '../src/http-routes.ts'
 import { applyMvuCommands, extractInitVar, extractMvuUpdateRules, parseInlineMvuCommands } from '../src/mvu-engine.ts'
-import { expandDynamicMacros } from '../src/macro-slash.ts'
+import { expandDynamicMacros, isTavernFalsy } from '../src/macro-slash.ts'
 import { evaluateNarrativeDamper, mergeWorldInfoEntries } from '../src/preset-engine.ts'
 import { applyTavernRegex } from '../src/regex-engine.ts'
 import { sanitizeTavernCss, sanitizeTavernHtml, sanitizeTavernRichContent } from '../src/sanitizer.ts'
@@ -527,6 +527,68 @@ describe('@deepseek-ai/dsh-tavern-domain-engine security & core domain', () => {
       expect(tooLarge.status).toBe(413)
     } finally {
       await ctx.fiber.dispose()
+    }
+  })
+
+  it('evaluates scoped {{if}} blocks with SillyTavern truthiness and variable shorthands', () => {
+    const ctx = { vars: { show: true, hide: false, hp: 0, name: 'Alice' }, description: 'A desc', scenario: '' }
+    expect(expandDynamicMacros('{{if .show}}YES{{/if}}', ctx)).toBe('YES')
+    expect(expandDynamicMacros('{{if .hide}}YES{{else}}NO{{/if}}', ctx)).toBe('NO')
+    expect(expandDynamicMacros('{{if !.hide}}YES{{/if}}', ctx)).toBe('YES')
+    expect(expandDynamicMacros('{{if .hp}}YES{{else}}ZERO{{/if}}', ctx)).toBe('ZERO')
+    // A bare macro name resolves through the context.
+    expect(expandDynamicMacros('{{if description}}HAS{{else}}NONE{{/if}}', ctx)).toBe('HAS')
+    expect(expandDynamicMacros('{{if scenario}}HAS{{else}}NONE{{/if}}', ctx)).toBe('NONE')
+    // Nested blocks resolve from the inside out.
+    expect(expandDynamicMacros('{{if .show}}A{{if .hide}}B{{else}}C{{/if}}{{/if}}', ctx)).toBe('AC')
+    // A condition may itself be a nested macro.
+    expect(expandDynamicMacros('{{if {{getvar::show}}}}G{{/if}}', ctx)).toBe('G')
+    expect(expandDynamicMacros('{{if {{getvar::hide}}}}G{{else}}H{{/if}}', ctx)).toBe('H')
+    // `#` preserves the scoped body's whitespace; the plain form trims and dedents.
+    expect(expandDynamicMacros('{{#if .show}}  keep  {{/if}}', ctx)).toBe('  keep  ')
+    expect(expandDynamicMacros('{{if .show}}  trim  {{/if}}', ctx)).toBe('trim')
+    // An unbalanced block is left as written rather than dropped.
+    expect(expandDynamicMacros('{{if .show}}unbalanced', ctx)).toBe('{{if .show}}unbalanced')
+    // A missing variable is falsy.
+    expect(expandDynamicMacros('{{if .missing}}A{{else}}B{{/if}}', ctx)).toBe('B')
+    // A global shorthand reads the global table.
+    expect(expandDynamicMacros('{{if $flag}}ON{{else}}OFF{{/if}}', { globalVars: { flag: true } })).toBe('ON')
+  })
+
+  it('applies SillyTavern falsy values rather than JavaScript truthiness', () => {
+    for (const falsy of ['', 'false', '0', 'off', 'no', 'FALSE', ' Off ']) {
+      expect(isTavernFalsy(falsy), `${JSON.stringify(falsy)} must be falsy`).toBe(true)
+    }
+    for (const truthy of ['1', 'true', 'yes', 'on', 'anything']) {
+      expect(isTavernFalsy(truthy), `${JSON.stringify(truthy)} must be truthy`).toBe(false)
+    }
+  })
+
+  it('never runs a macro in the unselected branch', () => {
+    let randomCalls = 0
+    const original = Math.random
+    Math.random = () => { randomCalls += 1; return 0 }
+    try {
+      const out = expandDynamicMacros(
+        '{{if .off}}{{random::a::b}}{{roll::1d20}}{{else}}safe{{/if}}',
+        { vars: { off: false } },
+      )
+      expect(out).toBe('safe')
+      expect(randomCalls).toBe(0)
+    } finally {
+      Math.random = original
+    }
+  })
+
+  it('accepts both :: and comma separators for list macros', () => {
+    const original = Math.random
+    Math.random = () => 0
+    try {
+      expect(expandDynamicMacros('{{random::a::b::c}}', {})).toBe('a')
+      expect(expandDynamicMacros('{{random::a,b,c}}', {})).toBe('a')
+      expect(expandDynamicMacros('{{pick::x::y}}', {})).toBe('x')
+    } finally {
+      Math.random = original
     }
   })
 })

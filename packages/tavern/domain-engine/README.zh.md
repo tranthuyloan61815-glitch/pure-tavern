@@ -56,7 +56,7 @@ kind: "package-reference"
 | [`src/world-info.ts`](src/world-info.ts) | 带 sticky、cooldown 与 delay 计时的递归世界书评估 |
 | [`src/preset-engine.ts`](src/preset-engine.ts) | 预设 slot 编译、采样覆盖、世界书合并、叙事阻尼 |
 | [`src/regex-engine.ts`](src/regex-engine.ts) | 按 placement 执行 SillyTavern 正则脚本 |
-| [`src/macro-slash.ts`](src/macro-slash.ts) | 宏展开、mini-EJS 子集与 STscript 命令 |
+| [`src/macro-slash.ts`](src/macro-slash.ts) | 宏展开、作用域 `{{if}}` 块、mini-EJS 子集与 STscript 命令 |
 | [`src/sanitizer.ts`](src/sanitizer.ts) | 面向富文本角色卡面板的 HTML/CSS 清理与 CSS 作用域限定 |
 | [`src/background-runner.ts`](src/background-runner.ts) | 候选项生成、MVU/姿势结算、世界书预筛 |
 | [`src/http-routes.ts`](src/http-routes.ts) | owner 鉴权的 `/api/tavern/*` 路由 |
@@ -99,7 +99,7 @@ Keep the scene in the candlelit cellar.
 
 #### KV Cache 影响
 
-稳定前缀与历史位于每个按轮次变化的块之前，因此只改动指引、姿势、MVU 变量或阻尼的轮次仍让前缀可缓存。三种机制会在某个轮次打破这一点：激活或失活的 `before_char` 世界书条目会改写前缀，`at_depth` 条目会插入历史中间，`{{random::}}`、`{{pick::}}` 或 `{{time}}` 宏每次调用都会改写历史文本。
+稳定前缀与历史位于每个按轮次变化的块之前，因此只改动指引、姿势、MVU 变量或阻尼的轮次仍让前缀可缓存。三种机制会在某个轮次打破这一点：激活或失活的 `before_char` 世界书条目会改写前缀，`at_depth` 条目会插入历史中间，`{{random::}}`、`{{pick::}}` 或 `{{time}}` 宏每次调用都会改写历史文本。作用域 `{{if}}` 在这些阶段之前求值，且只展开被选中的分支，因此未选中的分支不会在前缀中留下痕迹。
 
 ### 剧本创作工具
 
@@ -124,7 +124,5 @@ Keep the scene in the candlelit cellar.
 - **动态提示词无法从会话日志重建**——组装在 `agent/assemble-request` 上运行并返回消息而不追加事件，因此回放能重现持久对话，却无法重现实际发送的世界书、预设、指引或 MVU 块。
 - **世界书 sticky 与 cooldown 计时保存在进程内存中**——`timedStates` 是以会话 id 为键的服务级 map，因此重启会重置每个 sticky 与 cooldown 窗口，下一轮激活的条目可能与同一份日志回放的结果不同。
 - **继承的系统消息每一步都会重发**——其他插件提交进日志的 system 或 developer 消息会作为常驻上下文带入每次角色扮演请求，因此长对话会反复为它付出 token。
-- **后台结算没有取消也没有释放**——`TavernBackgroundRunner` 不暴露 `stop()`，输掉四秒竞速的预筛也不会中止其底层的 `llm.stream`，因此前台已降级后该请求仍在消耗 token。
-- **可调取值固定在源码中**——结算等待、预筛超时与阈值、后台采样以及每个截断长度都是常量；本包不声明 `Config`，因此部署无法在不修改代码的情况下调整它们。
-- **用户提供的正则规则运行时没有复杂度上限**——角色卡或资产库规则的 pattern 会无超时地作用于每条历史消息，因此灾难性回溯的 pattern 会阻塞组装步骤。
+- **作用域 `{{if}}` 覆盖了 SillyTavern 的条件语法，但未覆盖其完整变量语言**——块级条件、`!` 取反、`.var`/`$var` 变量简写、嵌套条件，以及 ST 的 `''`/`false`/`0`/`off`/`no` 假值集合都已实现；`{{each}}`、变量操作符（`{{.name = 5}}`、`{{.counter++}}`、`{{.total += 5}}`）、比较宏（`{{.status == active}}`）与 `\{{` 转义尚未实现，因此使用它们的角色卡会把这些标签原样送达模型。
 - **角色卡提供的 HTML 只做清理，不做沙箱隔离**——`sanitizeTavernRichContent` 限定 CSS 作用域并剥离活动内容，但渲染出的面板仍与页面共享 DOM。

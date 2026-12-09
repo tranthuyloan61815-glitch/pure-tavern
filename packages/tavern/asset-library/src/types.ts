@@ -384,16 +384,123 @@ export interface TavernScenarioProfile {
   readonly updatedAt: number
 }
 
-/** 剥离角色卡简介与开场白预览中的 `<style>`、Handlebars `{{#when}}`、`<initvar>` 等模板与协议源码。 */
+/**
+ * 剥离角色卡简介与开场白预览中的 `<style>`、Handlebars `{{#when}}`、`<initvar>` 等模板与协议源码。
+ *
+ * This is display-only: the stored card keeps every tag. Preview text cannot run
+ * a template, so conditional blocks are removed whole rather than resolved —
+ * a block whose tag is stripped but whose body remains would read as stray prose.
+ * The scoped-block pass handles nesting and `{{#if}}`/`{{#each}}`/`{{#unless}}`/
+ * `{{#with}}`/`{{#when}}`, which a single-level tag regex cannot.
+ * @param raw - Card description or greeting text as stored.
+ * @returns Text with template and protocol markup removed for display.
+ */
 export function stripTavernPreviewMarkup(raw: string): string {
-  return raw
-    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '')
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
-    .replace(/<initvar\b[^>]*>[\s\S]*?<\/initvar>/gi, '')
-    .replace(/<UpdateVariable\b[^>]*>[\s\S]*?<\/UpdateVariable>/gi, '')
-    .replace(/<\/?mvu-status\b[^>]*\/?>/gi, '')
-    .replace(/\[initvar\][\s\S]*?\[\/initvar\]/gi, '')
-    .replace(/\{\{(?:#when|\/when|:else|\/\/|if\b|\/if\b)(?:[^{}]|\{\{[^{}]*\}\})*\}\}/gi, '')
+  return stripScopedBlocks(
+    raw
+      .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '')
+      .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
+      .replace(/<initvar\b[^>]*>[\s\S]*?<\/initvar>/gi, '')
+      .replace(/<UpdateVariable\b[^>]*>[\s\S]*?<\/UpdateVariable>/gi, '')
+      .replace(/<\/?mvu-status\b[^>]*\/?>/gi, '')
+      .replace(/\[initvar\][\s\S]*?\[\/initvar\]/gi, ''),
+  )
+    .replace(/\{\{(?::else|\/\/)\}\}/gi, '')
     .replace(/\n{3,}/g, '\n\n')
     .trim()
+}
+
+/** Block helper names whose scoped bodies are removed from preview text. */
+const SCOPED_BLOCK_NAMES = 'when|if|unless|each|with'
+
+/** Match an opening scoped-block tag at the very start of a slice. */
+const SCOPED_OPEN = new RegExp(`^\\{\\{\\s*#?\\s*(?:${SCOPED_BLOCK_NAMES})\\b`, 'iu')
+
+/**
+ * Remove `{{#name …}}…{{/name}}` blocks, including nested ones, from preview text.
+ *
+ * Scans tag positions and tracks depth so an inner block pairs with its own
+ * closing tag; an unbalanced block is left as written rather than guessed at.
+ * @param text - Preview text possibly containing scoped blocks.
+ * @returns Text with every balanced scoped block removed.
+ */
+function stripScopedBlocks(text: string): string {
+  let out = text
+  // Remove innermost blocks first; each pass clears at least one.
+  for (let pass = 0; pass < 32; pass++) {
+    const next = stripOnePass(out)
+    if (next === out) return out
+    out = next
+  }
+  return out
+}
+
+/** Remove every scoped block that contains no nested scoped block. */
+function stripOnePass(text: string): string {
+  let out = ''
+  let cursor = 0
+  for (;;) {
+    const openAt = indexOfTag(text, SCOPED_OPEN, cursor)
+    if (openAt < 0) return out + text.slice(cursor)
+    const openEnd = text.indexOf('}}', openAt)
+    if (openEnd < 0) return out + text.slice(cursor)
+    const nameMatch = /^\{\{\s*#?\s*([A-Za-z]+)/u.exec(text.slice(openAt))
+    const name = nameMatch?.[1] ?? ''
+    const closePattern = new RegExp(`^\\{\\{\\s*\\/\\s*${name}\\s*\\}\\}`, 'iu')
+
+    let depth = 1
+    let scan = openEnd + 2
+    let closeStart = -1
+    let closeEnd = -1
+    let hasNested = false
+    for (;;) {
+      const nextOpen = indexOfTag(text, SCOPED_OPEN, scan)
+      const nextClose = indexOfTag(text, closePattern, scan)
+      if (nextClose < 0) break
+      if (nextOpen >= 0 && nextOpen < nextClose) {
+        hasNested = true
+        const nestedEnd = text.indexOf('}}', nextOpen)
+        if (nestedEnd < 0) break
+        depth += 1
+        scan = nestedEnd + 2
+        continue
+      }
+      depth -= 1
+      if (depth === 0) {
+        closeStart = nextClose
+        closeEnd = nextClose + (closePattern.exec(text.slice(nextClose))?.[0].length ?? 0)
+        break
+      }
+      scan = nextClose + 2
+    }
+
+    if (closeStart < 0) return out + text.slice(cursor)
+    if (hasNested) {
+      // Not innermost; emit up to the opening tag and continue inside its body.
+      out += text.slice(cursor, openEnd + 2)
+      cursor = openEnd + 2
+      continue
+    }
+    out += text.slice(cursor, openAt)
+    cursor = closeEnd
+  }
+}
+
+/**
+ * Find the next occurrence of an anchored tag pattern at or after `from`.
+ *
+ * `RegExp.exec` with `^` only matches the start of the string it is given, so
+ * each candidate `{{` position is tested individually.
+ * @param text - Text to search.
+ * @param pattern - Anchored tag pattern.
+ * @param from - Index to start searching from.
+ * @returns Index of the tag, or `-1` when no occurrence follows.
+ */
+function indexOfTag(text: string, pattern: RegExp, from: number): number {
+  let at = text.indexOf('{{', from)
+  while (at >= 0) {
+    if (pattern.test(text.slice(at))) return at
+    at = text.indexOf('{{', at + 1)
+  }
+  return -1
 }
