@@ -28,6 +28,15 @@ export interface EvaluateWorldInfoOptions {
   readonly charName?: string | undefined
   readonly userName?: string | undefined
   readonly timedState?: TavernWorldTimedState | undefined
+  /**
+   * Turn index the windows are measured against.
+   *
+   * A turn with tool calls assembles the prompt once per step, so counting
+   * evaluations burned a sticky or cooldown window per step instead of per turn.
+   * The caller passes the number of completed assistant floors; omitting it keeps
+   * the previous count-one-per-evaluation behaviour.
+   */
+  readonly turn?: number | undefined
   readonly randomFn?: (() => number) | undefined
   readonly config?: ResolvedConfig | undefined
 }
@@ -89,7 +98,7 @@ export function evaluateWorldInfo(opts: EvaluateWorldInfoOptions): WorldInfoEval
   const maxRecursion = opts.recursive === false
     ? 0
     : Math.min(config.maxRecursionSteps, Math.max(0, opts.maxRecursionSteps ?? config.defaultRecursionSteps))
-  const turn = (opts.timedState?.turn ?? 0) + 1
+  const turn = opts.turn ?? (opts.timedState?.turn ?? 0) + 1
   const prevTimed = opts.timedState?.entries ?? {}
   const randomFn = opts.randomFn ?? Math.random
 

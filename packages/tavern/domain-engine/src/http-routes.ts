@@ -864,7 +864,13 @@ export function registerTavernHttpRoutes(
             if (method === 'POST') {
               const body = await readBoundedJson(req, res)
               if (body === null) return
-              const current = deriveSessionMvuProjection(events, merged)
+              // Read again immediately before deriving: the handler's first read
+              // happened before the body was consumed, so a turn-stopping commit
+              // can land in between and a stale base would drop it.
+              // oxlint-disable-next-line typescript/no-deprecated -- 提交前重读最新事件
+              const fresh = session.snapshotEvents()
+              const freshAssets = await resolveSessionTavernAssets(fresh, assetStore, scenario)
+              const current = deriveSessionMvuProjection(fresh, freshAssets.mergedWorldEntries)
               let nextVariables: TavernVarMap = current.variables
               let summary = 'Manual variable update'
               if (typeof body['script'] === 'string') {
@@ -875,8 +881,14 @@ export function registerTavernHttpRoutes(
                 nextVariables = toTavernVarMap(body['variables'])
                 summary = asString(body['summary'], summary)
               }
-              const anchorSeq = findLatestAssistantFloor(events)?.targetSeq ?? events.at(-1)?.seq ?? SessionSeq(0)
-              const anchorSwipe = findLatestAssistantFloor(events)?.swipeIndex
+              if (nextVariables === current.variables) {
+                // Nothing to commit; appending an identical tree would grow the log.
+                sendJson(res, 200, { variables: nextVariables, summary })
+                return
+              }
+              const floor = findLatestAssistantFloor(fresh)
+              const anchorSeq = floor?.targetSeq ?? fresh.at(-1)?.seq ?? SessionSeq(0)
+              const anchorSwipe = floor?.swipeIndex
               session.append('tavern/state-committed', {
                 targetSeq: anchorSeq,
                 ...(anchorSwipe !== undefined ? { swipeIndex: anchorSwipe } : {}),

@@ -566,6 +566,10 @@ export async function assembleTavernMessages(opts: {
     charName,
     userName,
     timedState: prevTimed,
+    // One turn may assemble several times — once per tool-call step — so the
+    // windows count completed floors rather than evaluations. Counting
+    // evaluations burned a sticky or cooldown window per step.
+    turn: events.filter(e => e.type === 'assistant/message' && e.surfaceOp === 'append').length,
     config: opts.config,
   })
   opts.onTimedState?.(wi.nextTimedState)
