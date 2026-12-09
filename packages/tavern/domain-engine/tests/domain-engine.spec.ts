@@ -543,6 +543,69 @@ describe('@deepseek-ai/dsh-tavern-domain-engine security & core domain', () => {
     }
   })
 
+  it('drops a nested request field whose element is malformed', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-tavern-http-nested-'))
+    tempDirs.push(dir)
+    const ctx = new Context()
+    await ctx.plugin(WebServer, { host: '127.0.0.1', port: 0 })
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(TavernAssetLibrary, { dataDir: dir })
+    await ctx.plugin(TavernDomainEngine)
+
+    const port = ctx.webServer.port!
+    const callHttp = (method: string, path: string, body?: string) =>
+      new Promise<{ status: number; json: Record<string, unknown> }>((resolve, reject) => {
+        const headers: Record<string, string> = { host: `127.0.0.1:${port}` }
+        if (body !== undefined) {
+          headers['content-type'] = 'application/json'
+          headers['content-length'] = String(Buffer.byteLength(body))
+        }
+        const req = httpRequest({ hostname: '127.0.0.1', port, path, method, headers }, (res) => {
+          const chunks: Buffer[] = []
+          res.on('data', (c: Buffer) => chunks.push(c))
+          res.on('end', () => {
+            try { resolve({ status: res.statusCode ?? 0, json: JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as Record<string, unknown> }) }
+            catch { resolve({ status: res.statusCode ?? 0, json: {} }) }
+          })
+        })
+        req.on('error', reject)
+        if (body !== undefined) req.write(body)
+        req.end()
+      })
+
+    try {
+      // A prompt entry with a role outside the union must not be stored as
+      // whatever the body happened to contain.
+      const badPrompts = await callHttp(
+        'POST',
+        '/api/tavern/presets',
+        JSON.stringify({
+          name: 'Bad prompts',
+          prompts: [{ identifier: 'x', name: 'X', role: 'wizard', content: 'c', enabled: true }],
+        }),
+      )
+      expect(badPrompts.status).toBeLessThan(500)
+      const listed = await callHttp('GET', '/api/tavern/presets')
+      const stored = (listed.json['presets'] as { name: string; prompts?: unknown[] }[] | undefined)
+        ?.find(p => p.name === 'Bad prompts')
+      expect(stored?.prompts).toBeUndefined()
+
+      // A theme variable record holding a non-string value is dropped the same way.
+      const badTheme = await callHttp(
+        'POST',
+        '/api/tavern/themes',
+        JSON.stringify({ name: 'Bad theme', variables: { count: 5 } }),
+      )
+      expect(badTheme.status).toBeLessThan(500)
+      const themes = await callHttp('GET', '/api/tavern/themes')
+      const storedTheme = (themes.json['themes'] as { name: string; variables?: unknown }[] | undefined)
+        ?.find(t => t.name === 'Bad theme')
+      expect(storedTheme?.variables).toBeUndefined()
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
   it('evaluates scoped {{if}} blocks with SillyTavern truthiness and variable shorthands', () => {
     const ctx = { vars: { show: true, hide: false, hp: 0, name: 'Alice' }, description: 'A desc', scenario: '' }
     expect(expandDynamicMacros('{{if .show}}YES{{/if}}', ctx)).toBe('YES')
@@ -758,5 +821,32 @@ describe('@deepseek-ai/dsh-tavern-domain-engine security & core domain', () => {
     expect(() => ConfigSchema({ diceLimit: 0 })).toThrow()
     expect(() => ConfigSchema({ continueTailChars: -100 })).toThrow()
     expect(ConfigSchema({}).memoryTopN).toBe(DEFAULT_TAVERN_CONFIG.memoryTopN)
+  })
+
+  it('expands a macro that follows an unbalanced opener', () => {
+    // One malformed `{{` must not stop every well-formed macro after it.
+    expect(expandDynamicMacros('{{roll::{{x}} then {{char}}', { charName: 'Aria' }))
+      .toBe('{{roll::{{x}} then Aria')
+    expect(expandDynamicMacros('before {{char}} and {{broken', { charName: 'Aria' }))
+      .toBe('before Aria and {{broken')
+    expect(expandDynamicMacros('a {{unclosed', { charName: 'Aria' })).toBe('a {{unclosed')
+  })
+
+  it('implements SillyTavern variable macros as MVU commands', () => {
+    const vars = { n: 5, s: 'x', obj: { hp: 10 } }
+    const run = (tpl: string): { text: string; varOps: readonly unknown[] } =>
+      expandDynamicMacrosWithOps(tpl, { vars })
+    // Assignments produce commands rather than editing the snapshot.
+    expect(run('{{setvar::x::1}}')).toEqual({ text: '', varOps: [{ op: 'set', path: 'x', value: 1 }] })
+    expect(run('{{addvar::n::3}}')).toEqual({ text: '', varOps: [{ op: 'set', path: 'n', value: 8 }] })
+    expect(run('{{addvar::s::yz}}')).toEqual({ text: '', varOps: [{ op: 'set', path: 's', value: 'xyz' }] })
+    expect(run('{{incvar::n}}')).toEqual({ text: '6', varOps: [{ op: 'set', path: 'n', value: 6 }] })
+    expect(run('{{decvar::n}}')).toEqual({ text: '4', varOps: [{ op: 'set', path: 'n', value: 4 }] })
+    expect(run('{{deletevar::n}}')).toEqual({ text: '', varOps: [{ op: 'remove', path: 'n' }] })
+    expect(run('{{setvarkey::obj::mp::3}}')).toEqual({ text: '', varOps: [{ op: 'set', path: 'obj.mp', value: 3 }] })
+    // Reads answer from the tree.
+    expect(run('{{hasvar::n}}').text).toBe('true')
+    expect(run('{{hasvar::nope}}').text).toBe('false')
+    expect(run('{{getvarkey::obj::hp}}').text).toBe('10')
   })
 })

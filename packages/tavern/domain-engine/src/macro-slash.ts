@@ -446,7 +446,9 @@ const SHORTHAND_PREFIX = /^[.$]/u
  * Locate the next macro call at or after `from`.
  *
  * Unknown names are still returned so the caller can decide whether to keep them
- * literal; an unbalanced `{{` with no closing braces ends the scan.
+ * literal. An opener that never closes is skipped rather than ending the scan:
+ * one malformed `{{` in a card must not stop every well-formed macro after it
+ * from expanding.
  * @param text - Template text.
  * @param from - Index to start scanning from.
  * @returns The call, or `null` when no further macro opener follows.
@@ -466,13 +468,17 @@ function findMacroCall(text: string, from: number): MacroCall | null {
     if (nameMatch !== null || isShorthand) {
       const afterName = nameMatch !== null ? start + 2 + nameMatch[0].length : start + 2
       const close = findTagClose(text, afterName)
-      if (close < 0) return null
-      return {
-        start,
-        end: close + 2,
-        name: nameMatch !== null ? nameMatch[0] : '',
-        rawArgs: text.slice(afterName, close).trim(),
+      if (close >= 0) {
+        return {
+          start,
+          end: close + 2,
+          name: nameMatch !== null ? nameMatch[0] : '',
+          rawArgs: text.slice(afterName, close).trim(),
+        }
       }
+      // Unbalanced from here; look for a later opener instead of giving up.
+      start = text.indexOf('{{', start + 1)
+      continue
     }
     start = text.indexOf('{{', start + 1)
   }

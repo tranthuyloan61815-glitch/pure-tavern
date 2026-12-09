@@ -404,6 +404,97 @@ registerFieldMacro('noop', () => '')
 registerVariableMacro('getvar', 'local')
 registerVariableMacro('getglobalvar', 'global')
 
+/**
+ * Register one macro that mutates a local variable through an MVU command.
+ *
+ * SillyTavern's `setvar` family writes `ctx.variables.local` in place; here the
+ * change becomes an MVU command so the caller commits it as a session event.
+ * @param name - Macro name.
+ * @param build - Produces the command, or `null` to leave the variable alone.
+ * @param returns - Whether the macro emits the resulting value.
+ */
+function registerMutatingVariableMacro(
+  name: string,
+  build: (path: string, current: unknown, runtime: MacroRuntime, args: readonly string[]) =>
+    | { readonly op?: 'set'; readonly value: unknown }
+    | { readonly op: 'add' | 'remove'; readonly value?: unknown }
+    | null,
+  returns: boolean,
+): void {
+  registerMacro({
+    name,
+    minArgs: 1,
+    execute: (args, runtime) => {
+      const path = (args[0] ?? '').trim()
+      if (path === '') return ''
+      const current = getByPath(runtime.vars, path)
+      const command = build(path, current, runtime, args)
+      if (command === null) return ''
+      const op = 'op' in command ? command.op : 'set'
+      runtime.varOps.push({
+        op,
+        path,
+        ...(command.value !== undefined ? { value: command.value } : {}),
+      })
+      if (!returns) return ''
+      return op === 'remove' ? '' : stringifyMacroValue(command.value)
+    },
+  })
+}
+
+registerMutatingVariableMacro('setvar', (_path, _current, _runtime, args) => ({
+  value: coerceOperand(args[1] ?? ''),
+}), false)
+
+registerMutatingVariableMacro('addvar', (_path, current, _runtime, args) => {
+  const operand = coerceOperand(args[1] ?? '')
+  const numeric = typeof operand === 'number' && typeof current === 'number'
+  return { value: numeric ? current + operand : stringifyMacroValue(current) + String(operand) }
+}, false)
+
+registerMutatingVariableMacro('incvar', (_path, current) => ({ value: toNumber(current) + 1 }), true)
+registerMutatingVariableMacro('decvar', (_path, current) => ({ value: toNumber(current) - 1 }), true)
+registerMutatingVariableMacro('deletevar', () => ({ op: 'remove' }), false)
+
+registerMacro({
+  name: 'hasvar',
+  minArgs: 1,
+  execute: (args, runtime) =>
+    getByPath(runtime.vars, (args[0] ?? '').trim()) === undefined ? 'false' : 'true',
+})
+
+registerMacro({
+  name: 'hasglobalvar',
+  minArgs: 1,
+  execute: (args, runtime) =>
+    getByPath(runtime.globalVars, (args[0] ?? '').trim()) === undefined ? 'false' : 'true',
+})
+
+registerMacro({
+  name: 'getvarkey',
+  minArgs: 2,
+  execute: (args, runtime) =>
+    stringifyMacroValue(getByPath(runtime.vars, `${(args[0] ?? '').trim()}.${(args[1] ?? '').trim()}`)),
+})
+
+registerMacro({
+  name: 'getglobalvarkey',
+  minArgs: 2,
+  execute: (args, runtime) =>
+    stringifyMacroValue(getByPath(runtime.globalVars, `${(args[0] ?? '').trim()}.${(args[1] ?? '').trim()}`)),
+})
+
+registerMacro({
+  name: 'setvarkey',
+  minArgs: 3,
+  execute: (args, runtime) => {
+    const path = `${(args[0] ?? '').trim()}.${(args[1] ?? '').trim()}`
+    if (path.startsWith('.')) return ''
+    runtime.varOps.push({ op: 'set', path, value: coerceOperand(args[2] ?? '') })
+    return ''
+  },
+})
+
 registerMacro({
   name: 'space',
   minArgs: 0,

@@ -21,11 +21,11 @@ import type {} from '@deepseek-ai/dsh-host-webserver'
 import { createSystemMessage, createUserMessage, type GenerateOptions } from '@deepseek-ai/dsh-llm'
 import { foldSurface, SessionId, SessionSeq, tavernMessageProjections } from '@deepseek-ai/dsh-session'
 import type { TavernAssetStore } from '@deepseek-ai/dsh-tavern-asset-library'
+import { normalizeWorldInfoEntry } from '@deepseek-ai/dsh-tavern-asset-library/src/card-parser.ts'
 import type {
   TavernPreset,
   TavernQuickReply,
   TavernRegexRule,
-  TavernWorldInfoBook,
 } from '@deepseek-ai/dsh-tavern-asset-library/types'
 import { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import { executeSlashCommand } from './macro-slash.ts'
@@ -145,6 +145,43 @@ function asOptionalNumberArray(v: unknown): readonly number[] | undefined {
   return Array.isArray(v) && v.every((item): item is number => typeof item === 'number' && Number.isFinite(item)) ? v : undefined
 }
 
+/** Read an optional record of string values, rejecting anything else. */
+function asOptionalStringRecord(v: unknown): Record<string, string> | undefined {
+  if (v === null || typeof v !== 'object' || Array.isArray(v)) return undefined
+  const entries = Object.entries(v as Record<string, unknown>)
+  return entries.every(([, item]) => typeof item === 'string') ? (v as Record<string, string>) : undefined
+}
+
+/** Read an optional array of preset prompt items, rejecting anything else. */
+function asOptionalPresetPrompts(v: unknown): TavernPreset['prompts'] | undefined {
+  if (!Array.isArray(v)) return undefined
+  const items: TavernPreset['prompts'][number][] = []
+  for (const raw of v) {
+    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+    const item = raw as Record<string, unknown>
+    const role = item['role']
+    if (typeof item['identifier'] !== 'string' || typeof item['name'] !== 'string') return undefined
+    if (typeof item['content'] !== 'string' || typeof item['enabled'] !== 'boolean') return undefined
+    if (role !== 'system' && role !== 'user' && role !== 'assistant') return undefined
+    items.push({
+      identifier: item['identifier'],
+      name: item['name'],
+      role,
+      content: item['content'],
+      enabled: item['enabled'],
+      ...(typeof item['marker'] === 'boolean' ? { marker: item['marker'] } : {}),
+      ...(asOptionalNumber(item['injectionPosition']) !== undefined
+        ? { injectionPosition: asOptionalNumber(item['injectionPosition']) } : {}),
+      ...(asOptionalNumber(item['injectionDepth']) !== undefined
+        ? { injectionDepth: asOptionalNumber(item['injectionDepth']) } : {}),
+      ...(asOptionalNumber(item['injectionOrder']) !== undefined
+        ? { injectionOrder: asOptionalNumber(item['injectionOrder']) } : {}),
+      ...(typeof item['forbidOverrides'] === 'boolean' ? { forbidOverrides: item['forbidOverrides'] } : {}),
+    })
+  }
+  return items
+}
+
 /**
  * Build the validated subset of a preset upsert body.
  *
@@ -173,6 +210,7 @@ function readPresetInput(body: Record<string, unknown>, name: string): Partial<T
   const topP = samplingRecord !== undefined ? asOptionalNumber(samplingRecord['topP']) : undefined
   const maxTokens = samplingRecord !== undefined ? asOptionalNumber(samplingRecord['maxTokens']) : undefined
   const stop = samplingRecord !== undefined ? asOptionalStringArray(samplingRecord['stop']) : undefined
+  const prompts = asOptionalPresetPrompts(body['prompts'])
   return {
     name,
     ...(typeof body['id'] === 'string' ? { id: body['id'] } : {}),
@@ -186,7 +224,7 @@ function readPresetInput(body: Record<string, unknown>, name: string): Partial<T
       },
     } : {}),
     ...(promptOrder !== undefined ? { promptOrder } : {}),
-    ...(Array.isArray(body['prompts']) ? { prompts: body['prompts'] as TavernPreset['prompts'] } : {}),
+    ...(prompts !== undefined ? { prompts } : {}),
     ...(wiScanDepth !== undefined ? { wiScanDepth } : {}),
     ...(wiRecursive !== undefined ? { wiRecursive } : {}),
   }
@@ -616,7 +654,9 @@ export function registerTavernHttpRoutes(
               ...(typeof body['id'] === 'string' ? { id: body['id'] } : {}),
               ...(typeof body['description'] === 'string' ? { description: body['description'] } : {}),
               ...(enabled !== undefined ? { enabled } : {}),
-              ...(Array.isArray(body['entries']) ? { entries: body['entries'] as TavernWorldInfoBook['entries'] } : {}),
+              ...(Array.isArray(body['entries'])
+                ? { entries: body['entries'].map((entry, index) => normalizeWorldInfoEntry(entry, index)) }
+                : {}),
             })
             sendJson(res, 200, { book })
             return
@@ -663,14 +703,13 @@ export function registerTavernHttpRoutes(
             if (body === null) return
             const name = asString(body['name'], 'Custom Theme')
             const active = asOptionalBoolean(body['active'])
+            const themeVariables = asOptionalStringRecord(body['variables'])
             const theme = await assetStore.upsertTheme({
               name,
               ...(typeof body['id'] === 'string' ? { id: body['id'] } : {}),
               ...(typeof body['customCss'] === 'string' ? { customCss: body['customCss'] } : {}),
               ...(active !== undefined ? { active } : {}),
-              ...(body['variables'] !== null && typeof body['variables'] === 'object' && !Array.isArray(body['variables'])
-                ? { variables: body['variables'] as Record<string, string> }
-                : {}),
+              ...(themeVariables !== undefined ? { variables: themeVariables } : {}),
             })
             sendJson(res, 200, { theme })
             return
