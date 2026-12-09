@@ -179,6 +179,8 @@
       "@deepseek-ai/dsh-tavern-domain-engine/sanitizer": ["./packages/tavern/domain-engine/src/sanitizer.ts"],
       "@deepseek-ai/dsh-tavern-domain-engine/regex-engine": ["./packages/tavern/domain-engine/src/regex-engine.ts"],
       "@deepseek-ai/dsh-tavern-domain-engine/mvu-engine": ["./packages/tavern/domain-engine/src/mvu-engine.ts"],
+      "@deepseek-ai/dsh-tavern-domain-engine/creator-tools": ["./packages/tavern/domain-engine/src/creator-tools.ts"],
+      "@deepseek-ai/dsh-tavern-domain-engine/history-recall-tools": ["./packages/tavern/domain-engine/src/history-recall-tools.ts"],
       "@deepseek-ai/dsh-tavern-client-ui": ["./packages/tavern/client-ui/src"],
       "@deepseek-ai/dsh-tavern-client-ui/client": ["./packages/tavern/client-ui/src/client/index.ts"],
       "@deepseek-ai/dsh-session-projection/types": ["./packages/session/session-projection/src/types.ts"],

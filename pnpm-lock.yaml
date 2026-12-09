@@ -3271,6 +3271,9 @@ importers:
       '@deepseek-ai/dsh-subprocess':
         specifier: workspace:*
         version: link:../../subprocess/subprocess
+      '@deepseek-ai/dsh-tavern-asset-library':
+        specifier: workspace:*
+        version: link:../../tavern/asset-library
       '@deepseek-ai/dsh-tavern-client-ui':
         specifier: workspace:*
         version: link:../../tavern/client-ui
