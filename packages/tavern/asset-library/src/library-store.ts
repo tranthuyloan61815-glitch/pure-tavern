@@ -958,6 +958,9 @@ export class TavernAssetStore {
     sessionId: string,
     entry: Omit<TavernMemoryEntry, 'id' | 'sessionId' | 'createdAt' | 'updatedAt'> & { id?: string },
   ): Promise<TavernMemoryEntry> {
+    // The lock is a directory beside the file, so the parent directory must exist
+    // before the cycle can claim it.
+    await this.ensureReady()
     const filePath = join(this.dirs.memories, `${safeId(sessionId)}.json`)
     return withFileLock(filePath, async () => {
       const all = await this.listMemories(sessionId)
@@ -982,6 +985,7 @@ export class TavernAssetStore {
 
   /** Delete one memory entry by id from a session. */
   async deleteMemory(sessionId: string, memoryId: string): Promise<boolean> {
+    await this.ensureReady()
     const filePath = join(this.dirs.memories, `${safeId(sessionId)}.json`)
     return withFileLock(filePath, async () => {
       const all = await this.listMemories(sessionId)
@@ -1004,6 +1008,7 @@ export class TavernAssetStore {
     sessionId: string,
     member: Omit<TavernCastMember, 'id' | 'sessionId' | 'updatedAt'> & { id?: string },
   ): Promise<TavernCastMember> {
+    await this.ensureReady()
     const filePath = join(this.dirs.cast, `${safeId(sessionId)}.json`)
     return withFileLock(filePath, async () => {
       const all = await this.listCast(sessionId)

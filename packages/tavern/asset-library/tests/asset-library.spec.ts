@@ -234,16 +234,19 @@ describe('@deepseek-ai/dsh-tavern-asset-library', () => {
     expect(byId.get('reason')?.placement).toEqual([6])
     // SillyTavern migrates the two retired placements on load, and Pure Tavern
     // does the same so an imported card behaves as it does there. MD_DISPLAY has
-    // no prompt-side target, so it widens to every live one and the rule becomes
-    // markdownOnly + promptOnly; sendAs becomes SLASH_COMMAND.
+    // no prompt-side target, so it widens to every live one; sendAs becomes
+    // SLASH_COMMAND.
     expect(byId.get('md')?.placement).toEqual([1, 2, 3, 5, 6])
-    expect(byId.get('md')?.markdownOnly).toBe(true)
-    expect(byId.get('md')?.promptOnly).toBe(true)
+    // SillyTavern marks a display rule markdownOnly + promptOnly because it has a
+    // display channel that runs it. Pure Tavern has only the prompt channel, whose
+    // executor skips a markdownOnly rule, so carrying the flags over would make
+    // every display rule a no-op.
+    expect(byId.get('md')?.markdownOnly).toBe(false)
+    expect(byId.get('md')?.promptOnly).toBe(false)
     expect(byId.get('legacy')?.placement).toEqual([TAVERN_REGEX_PLACEMENT.SLASH_COMMAND])
     expect(byId.get('legacy')?.droppedPlacements).toBeUndefined()
     // A rule that names a live target alongside a retired one keeps only the live.
     expect(byId.get('mixed')?.placement).toEqual([2])
-    expect(byId.get('mixed')?.markdownOnly).toBe(true)
   })
 
   it('never lets a SillyTavern placement claim the Pure Tavern prompt stage', () => {

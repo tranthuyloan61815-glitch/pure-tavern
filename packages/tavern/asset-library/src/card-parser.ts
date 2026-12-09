@@ -444,9 +444,14 @@ function normalizeRegexRule(raw: unknown, index: number): TavernRegexRule | null
   // SillyTavern migrates two retired placements on load; its own migration in
   // extensions/regex/index.js is reproduced here so an imported card behaves the
   // same way it does there.
-  //   MD_DISPLAY (0) — no prompt-side target exists for it, so the rule becomes
-  //     markdownOnly + promptOnly and the placement is dropped.
+  //   MD_DISPLAY (0) — no prompt-side target exists for it, so the placement is
+  //     dropped and the rule widens to the live targets.
   //   4 (sendAs)     — retired in favour of SLASH_COMMAND.
+  // SillyTavern also sets markdownOnly + promptOnly on a display rule, because it
+  // has a display channel that runs it. Pure Tavern has only the prompt channel,
+  // and its executor skips a markdownOnly rule whenever the caller is assembling
+  // a prompt — which is every caller — so carrying that flag over turned every
+  // display rule into a no-op. The flags are left as the card wrote them.
   const hadMdDisplay = numeric.includes(TAVERN_REGEX_PLACEMENT.MD_DISPLAY)
   const hadSendAs = numeric.includes(4)
   const migrated = numeric
@@ -475,8 +480,8 @@ function normalizeRegexRule(raw: unknown, index: number): TavernRegexRule | null
     placement,
     ...(droppedPlacements.length > 0 ? { droppedPlacements } : {}),
     disabled: Boolean(obj['disabled']),
-    markdownOnly: Boolean(obj['markdownOnly']) || hadMdDisplay,
-    promptOnly: Boolean(obj['promptOnly']) || hadMdDisplay,
+    markdownOnly: Boolean(obj['markdownOnly']),
+    promptOnly: Boolean(obj['promptOnly']),
     runOnEdit: obj['runOnEdit'] !== false,
     substituteRegex: obj['substituteRegex'] === 1 || obj['substituteRegex'] === 2 ? obj['substituteRegex'] : 0,
     minDepth: typeof obj['minDepth'] === 'number' ? obj['minDepth'] : null,

@@ -85,7 +85,10 @@ interface TagHit {
  * Find the next occurrence of an anchored tag pattern at or after `from`.
  *
  * `RegExp.exec` with `^` only matches the start of the string it is given, so
- * each candidate `{{` position is tested individually.
+ * each candidate `{{` position is tested individually. An escaped opener
+ * (`\{{`) is literal text and never starts a block, the same rule the flat macro
+ * scanner follows; without it a prompt could not show a conditional example
+ * without the example resolving.
  * @param text - Text to search.
  * @param pattern - Anchored tag pattern.
  * @param from - Index to start searching from.
@@ -94,6 +97,10 @@ interface TagHit {
 function findTag(text: string, pattern: RegExp, from: number): TagHit | null {
   let at = text.indexOf('{{', from)
   while (at >= 0) {
+    if (at > 0 && text[at - 1] === '\\') {
+      at = text.indexOf('{{', at + 1)
+      continue
+    }
     const match = pattern.exec(text.slice(at))
     if (match !== null) return { at, end: at + match[0].length }
     at = text.indexOf('{{', at + 1)
@@ -631,24 +638,6 @@ export function expandDynamicMacros(text: string, ctx: MacroExpansionContext = {
     out = next
   }
   return unescapeBraces(expandFlat(evaluateMiniEjs(out, vars)))
-}
-
-/**
- * Expand macros and report the variable mutations the run produced.
- *
- * Assignments such as `{{.counter++}}` cannot edit the derived snapshot, so they
- * accumulate as MVU commands for the caller to commit as a session event.
- * @param text - Source prompt or command string.
- * @param ctx - Character metadata, MVU variables, global variables, and pipe state.
- * @returns The expanded text plus every mutation the expansion produced.
- */
-export function expandDynamicMacrosWithOps(
-  text: string,
-  ctx: MacroExpansionContext = {},
-): { readonly text: string; readonly varOps: readonly MvuCommand[] } {
-  const varOps: MvuCommand[] = []
-  const expanded = expandDynamicMacros(text, { ...ctx, varOps })
-  return { text: expanded, varOps }
 }
 
 /** Result of executing one STscript pipe slash command chain. */

@@ -1022,7 +1022,10 @@ export function registerTavernHttpRoutes(
               const raw = msg.content.map(c => c.type === 'text' ? c.text : '').join('')
               const withoutReminder = raw
                 .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/gi, '')
-                .replace(/^Time sampled while preparing turn[\s\S]*$/im, '')
+                // Line-bounded on purpose: `[\s\S]*$` under the multiline flag let
+                // `$` match any line end, so the greedy run swallowed the whole
+                // message and a user turn carrying this preamble exported empty.
+                .replace(/^Time sampled while preparing turn.*$/gim, '')
               const clean = (msg.role === 'assistant' ? stripMvuProtocolBlocks(withoutReminder) : withoutReminder).trim()
               if (!clean) continue
               paragraphs.push(`**${msg.role === 'user' ? userName : charName}:**\n\n${clean}`)

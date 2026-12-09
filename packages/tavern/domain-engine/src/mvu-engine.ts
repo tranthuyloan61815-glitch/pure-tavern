@@ -172,17 +172,78 @@ function parseJsLiteral(raw: string): unknown {
     if (cleaned === 'false') return false
     if (cleaned === 'null') return null
     if (/^-?\d+(?:\.\d+)?$/u.test(cleaned)) return Number(cleaned)
-    // A bare-key object literal: quote each identifier key and retry.
+    // A bare-key object literal: quote each identifier key and retry. The scan
+    // skips string contents, because a value such as "hello, world: ok" holds
+    // the same shape as a key and quoting inside it broke the parse.
     if (cleaned.startsWith('{') && cleaned.endsWith('}')) {
-      const quoted = cleaned.replace(/([{,]\s*)([A-Za-z_$][\w$]*)\s*:/gu, '$1"$2":')
       try {
-        return JSON.parse(quoted)
+        return JSON.parse(quoteBareObjectKeys(cleaned))
       } catch {
         return cleaned
       }
     }
     return cleaned
   }
+}
+
+/**
+ * Quote the bare identifier keys of a JavaScript object literal.
+ *
+ * A model writes `{sword: 1}` rather than `{"sword": 1}`, which `JSON.parse`
+ * rejects. Only text outside string literals is rewritten: a value such as
+ * `"hello, world: ok"` holds the same `word:` shape as a key, and quoting inside
+ * it would break an otherwise valid literal.
+ * @param source - Object literal text, braces included.
+ * @returns The literal with every bare key quoted.
+ */
+function quoteBareObjectKeys(source: string): string {
+  let out = ''
+  let i = 0
+  let expectKey = false
+  while (i < source.length) {
+    const ch = source[i] ?? ''
+    if (ch === '"' || ch === "'") {
+      // Copy the string verbatim, honoring backslash escapes.
+      const quote = ch
+      out += ch
+      i++
+      while (i < source.length) {
+        const inner = source[i] ?? ''
+        out += inner
+        i++
+        if (inner === '\\') {
+          out += source[i] ?? ''
+          i++
+          continue
+        }
+        if (inner === quote) break
+      }
+      expectKey = false
+      continue
+    }
+    if (ch === '{' || ch === ',') {
+      out += ch
+      expectKey = true
+      i++
+      continue
+    }
+    if (expectKey && /[A-Za-z_$]/u.test(ch)) {
+      let end = i
+      while (end < source.length && /[\w$]/u.test(source[end] ?? '')) end++
+      let after = end
+      while (after < source.length && /\s/u.test(source[after] ?? '')) after++
+      if (source[after] === ':') {
+        out += `"${source.slice(i, end)}"`
+        i = end
+        expectKey = false
+        continue
+      }
+    }
+    out += ch
+    i++
+    if (ch !== ' ' && ch !== '\t' && ch !== '\n' && ch !== '\r') expectKey = false
+  }
+  return out
 }
 
 function splitTopLevelArgs(argStr: string): string[] {

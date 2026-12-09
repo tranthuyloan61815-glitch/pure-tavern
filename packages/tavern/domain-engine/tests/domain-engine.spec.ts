@@ -18,6 +18,7 @@ import SessionStore, { SessionId, SessionSeq, type SessionEvent } from '@deepsee
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import TavernAssetLibrary from '@deepseek-ai/dsh-tavern-asset-library'
+import { parseCharacterCardBuffer } from '@deepseek-ai/dsh-tavern-asset-library/src/card-parser.ts'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -26,12 +27,12 @@ import { TavernBackgroundRunner } from '../src/background-runner.ts'
 import { MAX_TAVERN_BODY_BYTES } from '../src/http-routes.ts'
 import { applyMvuCommands, extractInitVar, extractMvuUpdateRules, parseInlineMvuCommands } from '../src/mvu-engine.ts'
 import { ConfigSchema, DEFAULT_TAVERN_CONFIG } from '../src/config.ts'
-import { expandDynamicMacros, expandDynamicMacrosWithOps, isTavernFalsy } from '../src/macro-slash.ts'
+import { expandDynamicMacros, isTavernFalsy } from '../src/macro-slash.ts'
 import { evaluateNarrativeDamper, mergeWorldInfoEntries } from '../src/preset-engine.ts'
 import { computeMacroVarOpsCommit } from '../src/prompt-assembler.ts'
 import { applyTavernRegex, hasCatastrophicBacktracking } from '../src/regex-engine.ts'
 import { sanitizeTavernCss, sanitizeTavernHtml, sanitizeTavernRichContent } from '../src/sanitizer.ts'
-import { TAVERN_REGEX_PLACEMENT, type TavernRegexRule, type TavernWorldInfoEntry } from '../src/types.ts'
+import { TAVERN_REGEX_PLACEMENT, type MvuCommand, type TavernRegexRule, type TavernWorldInfoEntry } from '../src/types.ts'
 import { evaluateWorldInfo } from '../src/world-info.ts'
 
 class RecordingAdapter extends LlmAdapter {
@@ -253,6 +254,33 @@ describe('@deepseek-ai/dsh-tavern-domain-engine security & core domain', () => {
       placement: TAVERN_REGEX_PLACEMENT.AI_OUTPUT,
       rules: [rule('/\\(OOC:[^)]*\\)/g')],
     })).toBe('Hello X')
+  })
+
+  it('runs a display rule the card parser migrated out of MD_DISPLAY', () => {
+    // The executor skips a markdownOnly rule whenever the caller assembles a
+    // prompt, which is every caller. A migration that carried SillyTavern's
+    // markdownOnly + promptOnly over therefore made every display rule a no-op,
+    // so the migrated rule must reach the prompt with neither flag set.
+    const { card } = parseCharacterCardBuffer(Buffer.from(JSON.stringify({
+      spec: 'chara_card_v2',
+      spec_version: '2.0',
+      data: {
+        name: 'Display',
+        first_mes: 'Hi.',
+        extensions: {
+          regex_scripts: [{ id: 'md', findRegex: '/HELLO/g', replaceString: 'X', placement: [0] }],
+        },
+      },
+    })), 'display.json')
+    const migrated = card.embeddedRegex[0]
+    expect(migrated?.markdownOnly).toBe(false)
+    expect(migrated?.promptOnly).toBe(false)
+    expect(applyTavernRegex({
+      text: 'say HELLO now',
+      placement: TAVERN_REGEX_PLACEMENT.AI_OUTPUT,
+      rules: migrated === undefined ? [] : [migrated],
+      promptOnly: true,
+    })).toBe('say X now')
   })
 
   it('evaluates recursive World Info, Regex placements, Macros/EJS, and MVU rules across global + card WI', () => {
@@ -753,10 +781,15 @@ describe('@deepseek-ai/dsh-tavern-domain-engine security & core domain', () => {
     // There is no cross-session store to commit a global write into, so an
     // assignment through `$` would land in the local tree and change what the
     // next read of `$name` returns. Reads still work.
-    expect(expandDynamicMacrosWithOps('{{$g = 7}}', { globalVars: {} }).varOps).toEqual([])
-    expect(expandDynamicMacrosWithOps('{{$g++}}', { globalVars: {} }).varOps).toEqual([])
+    const ops = (tpl: string): readonly unknown[] => {
+      const varOps: MvuCommand[] = []
+      expandDynamicMacros(tpl, { globalVars: {}, varOps })
+      return varOps
+    }
+    expect(ops('{{$g = 7}}')).toEqual([])
+    expect(ops('{{$g++}}')).toEqual([])
     expect(expandDynamicMacros('{{$g}}', { globalVars: { g: 'G' } })).toBe('G')
-    expect(expandDynamicMacrosWithOps('{{.x = 1}}', {}).varOps).toEqual([{ op: 'set', path: 'x', value: 1 }])
+    expect(ops('{{.x = 1}}')).toEqual([{ op: 'set', path: 'x', value: 1 }])
   })
 
   it('keeps a shorthand carrying an operator SillyTavern does not define literal', () => {
@@ -767,6 +800,19 @@ describe('@deepseek-ai/dsh-tavern-domain-engine security & core domain', () => {
     // The fifteen that are defined still evaluate.
     expect(expandDynamicMacros('{{.a == 1}}', { vars: { a: 1 } })).toBe('true')
     expect(expandDynamicMacros('{{.a++}}', { vars: { a: 1 } })).toBe('2')
+  })
+
+  it('keeps an escaped conditional block literal', () => {
+    // A prompt that teaches the syntax must be able to show a conditional without
+    // the example resolving; the block scanner matched an escaped opener and ate
+    // the body, leaving only the backslash.
+    const B = String.fromCharCode(92)
+    expect(expandDynamicMacros(`${B}{{#if .x}}LITERAL${B}{{/if}}`, { vars: { x: false } }))
+      .toBe('{{#if .x}}LITERAL{{/if}}')
+    expect(expandDynamicMacros(`prose ${B}{{if .x}}lit${B}{{/if}} tail`, { vars: { x: false } }))
+      .toBe('prose {{if .x}}lit{{/if}} tail')
+    // An unescaped block still resolves.
+    expect(expandDynamicMacros('{{if .x}}real{{/if}}', { vars: { x: false } })).toBe('')
   })
 
   it('bounds a space or newline run so one macro cannot fill a prompt', () => {
@@ -835,8 +881,10 @@ describe('@deepseek-ai/dsh-tavern-domain-engine security & core domain', () => {
 
   it('implements SillyTavern variable macros as MVU commands', () => {
     const vars = { n: 5, s: 'x', obj: { hp: 10 } }
-    const run = (tpl: string): { text: string; varOps: readonly unknown[] } =>
-      expandDynamicMacrosWithOps(tpl, { vars })
+    const run = (tpl: string): { text: string; varOps: readonly unknown[] } => {
+      const varOps: MvuCommand[] = []
+      return { text: expandDynamicMacros(tpl, { vars, varOps }), varOps }
+    }
     // Assignments produce commands rather than editing the snapshot.
     expect(run('{{setvar::x::1}}')).toEqual({ text: '', varOps: [{ op: 'set', path: 'x', value: 1 }] })
     expect(run('{{addvar::n::3}}')).toEqual({ text: '', varOps: [{ op: 'set', path: 'n', value: 8 }] })

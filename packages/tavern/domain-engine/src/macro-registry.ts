@@ -214,7 +214,9 @@ const MAX_REPEAT_COUNT = 4096
 function positiveCount(raw: string | undefined, fallback: number): number {
   const parsed = Number((raw ?? '').trim())
   if (!Number.isFinite(parsed) || parsed <= 0) return fallback
-  return Math.min(MAX_REPEAT_COUNT, Math.floor(parsed))
+  // Floor first, then clamp from below: `0.5` floors to 0, which the contract
+  // excludes, so a fractional argument still yields one unit.
+  return Math.max(1, Math.min(MAX_REPEAT_COUNT, Math.floor(parsed)))
 }
 
 /** One parsed variable-shorthand expression. */
