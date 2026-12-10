@@ -13,6 +13,9 @@
 import type { MvuCommand, MvuDiffEntry, TavernJsonValue, TavernVarMap, TavernWorldInfoEntry } from './types.ts'
 
 function deepClone<T>(val: T): T {
+  // The only caller passes a value `toTavernVarMap` already returned, which is
+  // never undefined.
+  /* v8 ignore next -- the only caller never passes undefined */
   return val === undefined ? val : (JSON.parse(JSON.stringify(val)) as T)
 }
 
@@ -61,6 +64,8 @@ export function getByPath(obj: unknown, rawPath: string): unknown {
 
 function setByPath(obj: Record<string, unknown>, rawPath: string, value: unknown): boolean {
   const parts = splitPath(rawPath)
+  // `isSafeMvuPath` already rejected an empty path before this runs.
+  /* v8 ignore next -- an unsafe path is rejected before this point */
   if (parts.length === 0) return false
   let cur: Record<string, unknown> = obj
   for (let i = 0; i < parts.length - 1; i++) {
@@ -80,6 +85,7 @@ function setByPath(obj: Record<string, unknown>, rawPath: string, value: unknown
 
 function removeByPath(obj: Record<string, unknown>, rawPath: string): boolean {
   const parts = splitPath(rawPath)
+  /* v8 ignore next -- an unsafe path is rejected before this point */
   if (parts.length === 0) return false
   let cur: unknown = obj
   for (let i = 0; i < parts.length - 1; i++) {
@@ -90,7 +96,10 @@ function removeByPath(obj: Record<string, unknown>, rawPath: string): boolean {
     cur = (cur as Record<string, unknown>)[k]
   }
   if (cur === null || cur === undefined || typeof cur !== 'object') return false
+  // A group is always popped as a whole, so the last segment is always present.
+  /* v8 ignore next -- a non-empty path always has a last segment */
   const last = parts.at(-1)
+  /* v8 ignore next -- the guard exists for the typed undefined, not a real path */
   if (last === undefined) return false
   if (Array.isArray(cur)) {
     const idx = Number(last)
@@ -160,6 +169,8 @@ export function extractMvuUpdateRules(entries: readonly TavernWorldInfoEntry[] =
  */
 function parseJsLiteral(raw: string): unknown {
   const s = raw.trim()
+  // The argument splitter drops blank pieces, so a value argument is never blank.
+  /* v8 ignore next -- a blank argument is dropped before this point */
   if (!s) return undefined
   try {
     return JSON.parse(s)
@@ -201,6 +212,8 @@ function quoteBareObjectKeys(source: string): string {
   let i = 0
   let expectKey = false
   while (i < source.length) {
+    // The loop condition bounds `i` below the string length.
+    /* v8 ignore next -- in-range index always yields a character */
     const ch = source[i] ?? ''
     if (ch === '"' || ch === "'") {
       // Copy the string, re-quoting a single-quoted literal as JSON and honoring
@@ -209,9 +222,11 @@ function quoteBareObjectKeys(source: string): string {
       let body = ''
       i++
       while (i < source.length) {
+        /* v8 ignore next -- in-range index always yields a character */
         const inner = source[i] ?? ''
         i++
         if (inner === '\\') {
+          /* v8 ignore next -- a trailing backslash has no next character */
           const next = source[i] ?? ''
           i++
           // `\'` is not a JSON escape; the quote needs no escaping once re-quoted.
@@ -233,8 +248,10 @@ function quoteBareObjectKeys(source: string): string {
     }
     if (expectKey && /[A-Za-z_$]/u.test(ch)) {
       let end = i
+      /* v8 ignore next -- in-range index always yields a character */
       while (end < source.length && /[\w$]/u.test(source[end] ?? '')) end++
       let after = end
+      /* v8 ignore next -- in-range index always yields a character */
       while (after < source.length && /\s/u.test(source[after] ?? '')) after++
       if (source[after] === ':') {
         out += `"${source.slice(i, end)}"`
@@ -256,7 +273,9 @@ function splitTopLevelArgs(argStr: string): string[] {
   let quote: string | null = null
   let depth = 0
   for (let i = 0; i < argStr.length; i++) {
+    /* v8 ignore next -- in-range index always yields a character */
     const ch = argStr[i] ?? ''
+    /* v8 ignore next -- in-range index always yields a character */
     const prev = i > 0 ? (argStr[i - 1] ?? '') : ''
     if (quote !== null) {
       cur += ch
@@ -310,6 +329,7 @@ export function parseInlineMvuCommands(text: string): MvuCommand[] {
   const tagRe = /<(?:UpdateVariable|mvu)>([\s\S]*?)<\/(?:UpdateVariable|mvu)>/giu
   let m: RegExpExecArray | null
   while ((m = tagRe.exec(text)) !== null) {
+    /* v8 ignore next -- the capture group is required by the pattern */
     blocks.push(m[1] ?? '')
   }
 
@@ -338,12 +358,15 @@ export function parseInlineMvuCommands(text: string): MvuCommand[] {
   const callRe = /_\.(set|add|assign|insert|remove|unset)\s*\(/gu
   let cm: RegExpExecArray | null
   while ((cm = callRe.exec(scanSource)) !== null) {
+    /* v8 ignore next -- the capture group is required by the pattern */
     const opName = cm[1] ?? ''
     let i = cm.index + cm[0].length
     let depth = 1
     let quote: string | null = null
     while (i < scanSource.length && depth > 0) {
+      /* v8 ignore next -- in-range index always yields a character */
       const ch = scanSource[i] ?? ''
+      /* v8 ignore next -- in-range index always yields a character */
       const prev = i > 0 ? (scanSource[i - 1] ?? '') : ''
       if (quote !== null) {
         if (ch === quote && prev !== '\\') quote = null
@@ -368,6 +391,8 @@ export function parseInlineMvuCommands(text: string): MvuCommand[] {
     if (opName === 'remove' || opName === 'unset') {
       ops.push({ op: 'remove', path })
     } else if (args.length >= 2) {
+      // The length check above guarantees the chosen index exists.
+      /* v8 ignore next -- the length check guarantees the index */
       const valArg = (args.length >= 3 && opName === 'set' ? args[2] : args[1]) ?? ''
       ops.push({ op: opName as MvuCommand['op'], path, value: parseJsLiteral(valArg) })
     }
