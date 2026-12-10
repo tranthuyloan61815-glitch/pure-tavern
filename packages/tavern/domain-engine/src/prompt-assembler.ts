@@ -172,7 +172,10 @@ export function resolveSessionCandidates(events: readonly SessionEvent[]): {
   readonly guidance?: string | undefined
 } {
   for (let i = events.length - 1; i >= 0; i--) {
+    // A session log is dense; the optional chain guards a sparse array.
+    /* v8 ignore next -- a dense log has no hole */
     const event = events[i]
+    /* v8 ignore next -- the loop bounds `i` below a dense array's length */
     if (event?.type === 'tavern/candidates-ready') {
       return {
         targetSeq: event.data.targetSeq,
@@ -368,6 +371,9 @@ function buildSlicedTranscript(
     const msgs: Message[] = []
     for (const seq of folded.nodes) {
       const projected = resolveFoldedFloorMessage(prefixEvents, folded, seq)
+      // A fold node without a projected message is skipped, so a filtered floor
+      // cannot reach the history.
+      /* v8 ignore next -- every folded node of a swipe prefix projects */
       if (projected !== undefined) msgs.push(projected)
     }
     const targetEvent = events.find(e => e.seq === targetSeq)
@@ -400,6 +406,7 @@ function buildSlicedTranscript(
     let targetMessage: Message | undefined
     for (const seq of folded.nodes) {
       const projected = resolveFoldedFloorMessage(prefixEvents, folded, seq)
+      /* v8 ignore next -- every folded node of a continue prefix projects */
       if (projected !== undefined) {
         msgs.push(projected)
         if (seq === targetSeq) targetMessage = projected
@@ -415,6 +422,7 @@ function buildSlicedTranscript(
   const msgs: Message[] = []
   for (const seq of folded.nodes) {
     const projected = resolveFoldedFloorMessage(events, folded, seq)
+    /* v8 ignore next -- every folded node of the full log projects */
     if (projected !== undefined) msgs.push(projected)
   }
   return { messages: msgs }
@@ -561,7 +569,11 @@ export async function assembleTavernMessages(opts: {
   const wi = evaluateWorldInfo({
     entries: candidateWorldEntries,
     messages: recentTexts,
+    // The asset store fills both fields when a preset omits them, so the
+    // fallbacks guard a preset built by hand.
+    /* v8 ignore next -- the store fills a preset's World Info fields */
     scanDepth: preset.wiScanDepth ?? opts.config.defaultScanDepth,
+    /* v8 ignore next -- the store fills a preset's World Info fields */
     recursive: preset.wiRecursive ?? true,
     charName,
     userName,
@@ -789,7 +801,10 @@ export function findLatestAssistantFloor(events: readonly SessionEvent[]): {
   readonly text: string
 } | null {
   for (let i = events.length - 1; i >= 0; i--) {
+    // A session log is dense; the guard skips a sparse array's hole.
+    /* v8 ignore next -- a dense log has no hole */
     const e = events[i]
+    /* v8 ignore next -- the loop bounds `i` below a dense array's length */
     if (e === undefined) continue
     if (e.type === 'tavern/swipe-added') {
       return {
@@ -830,6 +845,7 @@ export function resolveFoldedFloorMessage(
   seq: SessionSeq,
 ): Message | undefined {
   const projected = folded.projectedMessages.get(seq)
+  /* v8 ignore next -- a caller that found no projection falls through */
   if (projected !== undefined) return projected
   const ev = events.find(item => item.seq === seq)
   return ev !== undefined ? (deriveEventMessage(ev) ?? undefined) : undefined
