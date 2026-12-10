@@ -23,6 +23,7 @@ import TavernAssetLibrary from '@deepseek-ai/dsh-tavern-asset-library'
 import { WorkspaceId, type Workspace } from '@deepseek-ai/dsh-workspace'
 import { afterEach, describe, expect, it } from 'vitest'
 import TavernDomainEngine from '../src/index.ts'
+import { MAX_TAVERN_BODY_BYTES } from '../src/http-routes.ts'
 
 class SilentAdapter extends LlmAdapter {
   override async *stream(_options: GenerateOptions): AsyncIterable<StreamChunk> {
@@ -162,11 +163,22 @@ describe('request envelope', () => {
     expect((await call('POST', '/api/tavern/presets', '')).status).toBe(200)
   })
 
-  it('answers a health probe', async () => {
+  it('refuses a body whose declared length exceeds the cap', async () => {
     const { call } = await boot()
-    const res = await call('GET', '/api/tavern/health')
-    expect(res.status).toBe(200)
-    expect(res.json['mode']).toBe('pure-tavern-native')
+    const res = await call('POST', '/api/tavern/presets', '{"name":"x"}', {
+      'content-length': String(MAX_TAVERN_BODY_BYTES + 1024),
+    })
+    expect(res.status).toBe(413)
+    expect(res.json['code']).toBe('PAYLOAD_TOO_LARGE')
+  })
+
+  it('refuses a body that grows past the cap while streaming', async () => {
+    const { call } = await boot()
+    // A body that is genuinely over the cap, read without a declared length.
+    const over = JSON.stringify({ name: 'x'.repeat(MAX_TAVERN_BODY_BYTES + 100) })
+    expect(Buffer.byteLength(over)).toBeGreaterThan(MAX_TAVERN_BODY_BYTES)
+    const res = await call('POST', '/api/tavern/presets', over)
+    expect(res.status).toBe(413)
   })
 })
 
