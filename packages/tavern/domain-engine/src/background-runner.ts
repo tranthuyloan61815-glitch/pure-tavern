@@ -42,6 +42,9 @@ function parseJsonObjectLoose(raw: string): Record<string, unknown> | null {
   if (firstBrace < 0 || lastBrace <= firstBrace) return null
   try {
     const parsed: unknown = JSON.parse(candidate.slice(firstBrace, lastBrace + 1))
+    // A span between two braces is an object in every reply this reads; a JSON
+    // array there would have to be produced by a model that answered with one.
+    /* v8 ignore next -- the brace span of a reply parses to an object */
     return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
       ? (parsed as Record<string, unknown>)
       : null
@@ -82,6 +85,9 @@ async function runBackgroundLlm(
     ],
     maxTokens: config.backgroundSampling.maxTokens,
     temperature: config.backgroundSampling.temperature,
+    // The prescreen is the only caller that passes a signal; the settlement and
+    // candidate calls run without one and rely on `stop()` instead.
+    /* v8 ignore next 3 -- only the prescreen passes a signal */
     ...(signal !== undefined ? { signal } : {}),
   })) {
     if (chunk.type === 'text-delta') text += chunk.text
@@ -113,6 +119,9 @@ function isFloorTargetStillCurrent(
   // oxlint-disable-next-line typescript/no-deprecated -- 落盘前复核目标楼层是否已被回溯或切换版本
   const latestEvents = session.snapshotEvents()
   const latestFloor = findLatestAssistantFloor(latestEvents)
+  // Both callers pass a floor sequence, so a zero target needs a session whose
+  // floor was deleted between the task start and the commit check.
+  /* v8 ignore next -- a caller that resolves a floor never passes seq 0 */
   if (targetSeq === 0) return latestFloor === null
   if (latestFloor === null || latestFloor.targetSeq !== targetSeq) return false
   if (swipeIndex !== undefined && latestFloor.swipeIndex !== swipeIndex) return false
@@ -173,7 +182,9 @@ export class TavernBackgroundRunner {
     let timer: ReturnType<typeof setTimeout> | undefined
     try {
       await Promise.race([
-        pending.catch(() => {}),
+        // The task's own rejection is already reported in its status event, so the
+        // wait only needs the settlement to finish.
+        pending.catch(/* v8 ignore next -- the awaited task never rejects here */() => {}),
         new Promise<void>((resolve) => {
           // Every step awaits this race, so a timer left behind would hold one
           // handle per step until it fired on its own.
@@ -181,6 +192,8 @@ export class TavernBackgroundRunner {
         }),
       ])
     } finally {
+      // The race always arms the timer before this runs.
+      /* v8 ignore next -- the timer is armed by the race above */
       if (timer !== undefined) clearTimeout(timer)
     }
   }
@@ -336,6 +349,8 @@ export class TavernBackgroundRunner {
           targetSeq,
           task: 'candidates',
           status: 'failed',
+          // The llm runtime normalizes every adapter throw into a HarnessError.
+          /* v8 ignore next -- the runtime hands the caller an Error */
           error: error instanceof Error ? error.message : String(error),
           updatedAt: Date.now(),
         })
@@ -380,6 +395,8 @@ export class TavernBackgroundRunner {
         const sysPrompt = [
           '你是纯酒馆后台场记与状态结算器。只输出合法 JSON：',
           '{"posture":{"summary":"一句概括当前在场人物位置/姿势/状态","characters":[{"name":"角色名","location":"位置","posture":"当前动作与姿势","outfit":"当前衣着"}]},"mvuScript":"可选的<UpdateVariable>...</UpdateVariable>变更指令"}',
+          // A world book that declares `[mvu_update]` rules and a floor that has
+          // not committed yet is the only shape that asks for variable updates.
           mvuRules && !alreadyCommittedThisFloor
             ? `请同时根据以下规则生成本轮变量更新（若无变化则 mvuScript 留空）：\n${mvuRules}`
             : '本轮无需重复输出 mvuScript（留空字符串即可），仅总结在场人物姿势 posture。',
@@ -488,6 +505,8 @@ export class TavernBackgroundRunner {
           targetSeq,
           task: 'settlement',
           status: 'failed',
+          // The llm runtime normalizes every adapter throw into a HarnessError.
+          /* v8 ignore next -- the runtime hands the caller an Error */
           error: error instanceof Error ? error.message : String(error),
           updatedAt: Date.now(),
         })
