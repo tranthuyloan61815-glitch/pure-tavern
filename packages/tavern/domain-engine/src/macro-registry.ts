@@ -257,6 +257,8 @@ export function parseVariableExpression(inner: string): VariableExpression | nul
   const head = VARIABLE_HEAD.exec(inner)
   if (head === null) return null
   const scope = head[1] === '$' ? 'global' : 'local'
+  // Both capture groups are required by the head pattern.
+  /* v8 ignore next -- the required name group always captures */
   const name = head[2] ?? ''
   const rest = inner.slice(head[0].length)
   if (rest === '') return { scope, name, operand: '' }
@@ -264,6 +266,8 @@ export function parseVariableExpression(inner: string): VariableExpression | nul
   if (operatorMatch === null || operatorMatch.index !== 0) return null
   // A shorthand carrying an operator SillyTavern does not define stays literal.
   if (!SUPPORTED_VARIABLE_OPERATOR.test(operatorMatch[0])) return null
+  // The operand pattern's group spans the whole remainder, so it always captures.
+  /* v8 ignore next -- the `[\s\S]*` group always captures */
   const operand = VARIABLE_OPERAND.exec(rest.slice(operatorMatch[0].length))?.[1] ?? ''
   return { scope, name, operator: operatorMatch[0], operand: operand.trim() }
 }
@@ -431,6 +435,9 @@ function registerMutatingVariableMacro(
       if (path === '') return ''
       const current = getByPath(runtime.vars, path)
       const command = build(path, current, runtime, args)
+      // Every registered builder returns a command; the null arm exists for a
+      // future builder that declines.
+      /* v8 ignore next -- no registered builder declines */
       if (command === null) return ''
       const op = 'op' in command ? command.op : 'set'
       runtime.varOps.push({
@@ -439,6 +446,9 @@ function registerMutatingVariableMacro(
         ...(command.value !== undefined ? { value: command.value } : {}),
       })
       if (!returns) return ''
+      // Only a returning builder can emit, and the sole returning remove-shaped
+      // command carries none.
+      /* v8 ignore next -- a returning builder never produces a remove command */
       return op === 'remove' ? '' : stringifyMacroValue(command.value)
     },
   })
@@ -518,6 +528,9 @@ registerMacro({
     } catch {
       // SillyTavern emits the formula unchanged when it cannot parse it, so a
       // prompt sees what the card wrote rather than an error.
+      // The throw only happens for an argument that is present, so the fallback
+      // always has it.
+      /* v8 ignore next -- an unparsable formula is always present */
       return args[0] ?? ''
     }
   },
@@ -527,7 +540,10 @@ registerMacro({
   name: 'random',
   minArgs: 1,
   execute: (args) => {
+    /* v8 ignore next -- a macro's arguments are always an array */
     const items = splitListArgument(args[0] ?? '')
+    // A non-empty list always indexes inside itself.
+    /* v8 ignore next -- the index is bounded by a non-empty list */
     return items.length > 0 ? (items[Math.floor(Math.random() * items.length)] ?? '') : ''
   },
 })
@@ -536,7 +552,9 @@ registerMacro({
   name: 'pick',
   minArgs: 1,
   execute: (args) => {
+    /* v8 ignore next -- a macro's arguments are always an array */
     const items = splitListArgument(args[0] ?? '')
+    /* v8 ignore next -- the index is bounded by a non-empty list */
     return items.length > 0 ? (items[Math.floor(Math.random() * items.length)] ?? '') : ''
   },
 })
