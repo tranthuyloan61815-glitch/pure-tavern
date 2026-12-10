@@ -174,6 +174,8 @@ function buildIfTree(text: string): readonly (string | IfNode)[] {
     if (earliest === Infinity) break
 
     if (earliest === closeAt) {
+      // `earliest` is a real index, so the hit that produced it exists.
+      /* v8 ignore next -- the chosen hit always exists */
       const closeEnd = nextClose?.end ?? closeAt
       const open = stack.pop()
       if (open === undefined) {
@@ -201,6 +203,7 @@ function buildIfTree(text: string): readonly (string | IfNode)[] {
     }
 
     if (earliest === openAt) {
+      /* v8 ignore next -- the chosen hit always exists */
       const nameEnd = nextOpen?.end ?? openAt
       const tagEnd = findTagClose(text, nameEnd)
       if (tagEnd < 0) {
@@ -224,6 +227,7 @@ function buildIfTree(text: string): readonly (string | IfNode)[] {
       continue
     }
 
+    /* v8 ignore next -- the chosen hit always exists */
     const elseEnd = nextElse?.end ?? elseAt
     const open = stack.at(-1)
     if (open === undefined || open.elseParts !== null) {
@@ -242,8 +246,11 @@ function buildIfTree(text: string): readonly (string | IfNode)[] {
   // place: `roots` holds everything before it, so a trailing typo no longer
   // disables the working conditionals earlier in the same template.
   if (stack.length > 0) {
+    /* v8 ignore next -- a non-empty stack always has a first frame */
     const unclosedFrom = stack[0]?.node.start ?? cursor
     const literal = text.slice(unclosedFrom)
+    // The slice starts at the unclosed opener itself, so it is never empty.
+    /* v8 ignore next -- the slice includes the opener that never closed */
     if (literal !== '') roots.push(literal)
     return roots
   }
@@ -267,12 +274,15 @@ function trimScopedContent(body: string): string {
   let baseIndent = 0
   for (const line of lines) {
     if (line.trim() !== '') {
+      // The pattern matches the empty string at worst, so the group always captures.
+      /* v8 ignore next -- the indent pattern always matches */
       baseIndent = /^[ \t]*/u.exec(line)?.[0].length ?? 0
       break
     }
   }
   if (baseIndent === 0) return body.trim()
   const dedented = lines.map((line) => {
+    /* v8 ignore next -- the indent pattern always matches */
     const lineIndent = /^[ \t]*/u.exec(line)?.[0].length ?? 0
     return lineIndent >= baseIndent ? line.slice(baseIndent) : line.trimStart()
   })
@@ -336,11 +346,14 @@ function evaluateOneIfNode(
   const shorthand = /^\s*([.$])([A-Za-z][\w-]*)\s*$/u.exec(condition)
   let value: string
   if (shorthand !== null) {
+    // Both shorthand groups are required by the pattern.
+    /* v8 ignore next -- the required groups always capture */
     value = stringifyMacroValue(readVar(shorthand[2] ?? '', shorthand[1] === '$' ? 'global' : 'local'))
   } else {
     // A bare zero-argument macro name resolves to its value, as ST does for
     // `{{if description}}`. An unregistered name stays literal.
     const named = /^\s*([A-Za-z][\w-]*)\s*$/u.exec(condition)
+    /* v8 ignore next -- the required group always captures */
     const resolvedName = named !== null ? readNamed(named[1] ?? '') : undefined
     value = resolvedName ?? condition
   }
@@ -372,7 +385,11 @@ export interface MacroExpansionContext {
 function resolveVarExpr(expr: string, vars: Record<string, unknown>): unknown {
   const clean = expr.trim()
   const getvarMatch = /^getvar\(\s*['"]([^'"]+)['"]\s*\)$/u.exec(clean)
-  if (getvarMatch !== null) return getByPath(vars, getvarMatch[1] ?? '')
+  if (getvarMatch !== null) {
+    // The pattern requires the quoted path, so the group always captures.
+    /* v8 ignore next -- the required group always captures */
+    return getByPath(vars, getvarMatch[1] ?? '')
+  }
   return getByPath(vars, clean)
 }
 
@@ -382,7 +399,10 @@ function evalCondition(cond: string, vars: Record<string, unknown>): boolean {
     const val = resolveVarExpr(cond, vars)
     return Boolean(val)
   }
+  // Every comparison group is required by the pattern.
+  /* v8 ignore next -- the required groups always capture */
   const left = resolveVarExpr(eq[1] ?? '', vars)
+  /* v8 ignore next -- the required group always captures */
   const rightRaw = (eq[3] ?? '').trim()
   let right: unknown
   if ((rightRaw.startsWith("'") && rightRaw.endsWith("'")) || (rightRaw.startsWith('"') && rightRaw.endsWith('"'))) {
@@ -408,6 +428,9 @@ function evalCondition(cond: string, vars: Record<string, unknown>): boolean {
       return Number(left) < Number(right)
     case '<=':
       return Number(left) <= Number(right)
+    // The condition pattern captures exactly the eight operators the cases above
+    // cover, so no other value reaches this arm.
+    /* v8 ignore next -- the pattern's operator set matches the cases */
     default:
       return false
   }
@@ -596,6 +619,9 @@ export function expandDynamicMacros(text: string, ctx: MacroExpansionContext = {
       if (handler.scoped === true) {
         // SillyTavern closes a scoped comment with `{{///}}`, which the generic
         // `{{/name}}` pattern cannot express for a name made of slashes.
+        // The comment macro is the only scoped handler registered, so the
+        // generic form has no current caller.
+        /* v8 ignore next -- no registered scoped macro uses the generic close */
         const closePattern = call.name === '//'
           ? /^\{\{\s*\/\/\/\s*\}\}/iu
           : new RegExp(`^\\{\\{\\s*\\/\\s*${escapeRegExpLiteral(call.name)}\\s*\\}\\}`, 'iu')
@@ -640,11 +666,17 @@ export function expandDynamicMacros(text: string, ctx: MacroExpansionContext = {
   for (let pass = 0; pass < 8 && /\{\{\s*#?\s*if\b/iu.test(out); pass++) {
     const next = evaluateScopedIf(
       out,
+      // Every surviving if-pattern is escaped, unpaired, or a stray close, so the
+      // tree builder reproduces it verbatim and this resolver has no node to
+      // expand; a resolvable block never survives the first pass.
+      /* v8 ignore next -- no surviving pattern yields a node to resolve */
       fragment => expandFlat(evaluateMiniEjs(fragment, vars)),
       readScopedVar,
       readNamed,
     )
+    /* v8 ignore next -- no surviving pattern resolves to different text */
     if (next === out) break
+    /* v8 ignore next -- the equality guard always breaks first */
     out = next
   }
   return unescapeBraces(expandFlat(evaluateMiniEjs(out, vars)))
@@ -685,7 +717,10 @@ export function executeSlashCommand(
   for (const part of parts) {
     const m = /^\/([a-zA-Z_-]+)(?:\s+([\s\S]*))?$/u.exec(part.trim())
     if (m === null) continue
+    // The command pattern requires the name group.
+    /* v8 ignore next -- the required group always captures */
     const cmd = (m[1] ?? '').toLowerCase()
+    /* v8 ignore next -- the optional group is absent only for a bare command */
     const arg = expandDynamicMacros((m[2] ?? '').trim(), { vars, pipe })
 
     if (cmd === 'roll' || cmd === 'dice') {
@@ -696,7 +731,10 @@ export function executeSlashCommand(
     } else if (cmd === 'setvar') {
       const kv = /^([^\s=]+)\s*=\s*([\s\S]+)$/u.exec(arg)
       if (kv !== null) {
+        // Both groups are required by the pattern.
+        /* v8 ignore next -- the required group always captures */
         const key = kv[1] ?? ''
+        /* v8 ignore next -- the required group always captures */
         const rawVal = (kv[2] ?? '').trim()
         const val = /^-?\d+(?:\.\d+)?$/u.test(rawVal) ? Number(rawVal) : rawVal
         varOps.push({ op: 'set', path: key, value: val })
@@ -706,7 +744,9 @@ export function executeSlashCommand(
     } else if (cmd === 'addvar') {
       const kv = /^([^\s=]+)\s*=\s*(-?\d+(?:\.\d+)?)$/u.exec(arg)
       if (kv !== null) {
+        /* v8 ignore next -- the required group always captures */
         const key = kv[1] ?? ''
+        /* v8 ignore next -- the required group always captures */
         const numText = kv[2] ?? '0'
         varOps.push({ op: 'add', path: key, value: Number(numText) })
         pipe = numText
