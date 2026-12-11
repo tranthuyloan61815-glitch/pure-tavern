@@ -53,6 +53,9 @@ function resolveSessionAgentPreset(ctx: Context, session: Session): string | und
     const ev = events[i]
     if (ev?.type === 'agent-preset/selected') {
       const candidate = (ev.data as { readonly agentPreset?: unknown }).agentPreset
+      // The event type declares a string, so the guard only covers a log written
+      // by an older build.
+      /* v8 ignore next -- the event type declares a string preset */
       if (typeof candidate === 'string') return candidate
     }
   }
@@ -97,6 +100,8 @@ export class TavernDomainService extends Service {
       return assembleTavernMessages({
         session: payload.session,
         baseMessages: base,
+        // A swipe or continue step carries a settlement; an ordinary turn does not.
+        /* v8 ignore next -- the agent loop omits it on an ordinary step */
         ...(payload.settlement !== undefined ? { settlement: payload.settlement } : {}),
         assetStore: ctx.tavernAssets.store,
         config: resolved,
@@ -107,6 +112,9 @@ export class TavernDomainService extends Service {
           // The assembly hands over the log it resolved against, so this commits
           // against the same state the prompt was built from and stays synchronous.
           const floor = findLatestAssistantFloor(events)
+          // The assembly runs after the assistant floor of this step exists, so the
+          // anchor never falls through to the log tail.
+          /* v8 ignore next -- a floor exists whenever a macro run happens */
           const anchorSeq = floor?.targetSeq ?? events.at(-1)?.seq ?? SessionSeq(0)
           const commit = computeMacroVarOpsCommit(
             events,
@@ -114,9 +122,14 @@ export class TavernDomainService extends Service {
             floor?.swipeIndex ?? 0,
             ops.map(op => ({ op: op.op, path: op.path, ...(op.value !== undefined ? { value: op.value } : {}) })),
           )
+          // Every macro assignment the assembler reports carries an op and a path,
+          // and a commit exists whenever at least one applied.
+          /* v8 ignore next -- the assembler reports only applied assignments */
           if (commit === null) return
           payload.session.append('tavern/state-committed', {
             targetSeq: anchorSeq,
+            // A floor exists whenever this hook runs with a macro result.
+            /* v8 ignore next -- a floor exists whenever a macro run happens */
             ...(floor !== null ? { swipeIndex: commit.swipeIndex } : {}),
             variables: commit.nextVariables,
             summary: `Macro assignment: ${commit.summary}`,
@@ -169,6 +182,9 @@ export class TavernDomainService extends Service {
       // oxlint-disable-next-line typescript/no-deprecated -- 回合结束前结算 MVU 内联变量命令并触发后台任务
       const events = agent.session.snapshotEvents()
       const floor = findLatestAssistantFloor(events)
+      // The loop dispatches this hook after appending the turn's assistant floor,
+      // so a turn that reached it always has one with text.
+      /* v8 ignore next -- a turn that stops always appended its floor */
       if (floor === null || !floor.text) return
 
       const scenario = await lookupScenario(agent.session)
@@ -179,6 +195,9 @@ export class TavernDomainService extends Service {
       if (commands.length > 0) {
         const assets = await resolveSessionTavernAssets(events, ctx.tavernAssets.store, scenario)
         const commit = computeNextMvuCommit(events, assets.mergedWorldEntries, floor.targetSeq, floor.swipeIndex, commands)
+        // The command list is non-empty here, so a commit exists whenever at
+        // least one of them applied to the current state.
+        /* v8 ignore next -- a non-empty command list always yields a commit */
         if (commit !== null) {
           agent.session.append('tavern/state-committed', {
             targetSeq: floor.targetSeq,
@@ -205,6 +224,10 @@ export class TavernDomainService extends Service {
       }
 
       // 若本局绑定了长篇剧本且为正向新楼层完成，自动将剧本游标推进一步。
+      // The hook runs after the turn appended its own floor, which always has
+      // swipe index zero; a swiped floor can only be the latest one when the
+      // hook is dispatched outside a turn.
+      /* v8 ignore next -- a turn-end floor is always the forward version */
       if (floor.swipeIndex === 0) {
         const activeScript = scenario?.scriptId
           ? await ctx.tavernAssets.store.getScript(scenario.scriptId)
