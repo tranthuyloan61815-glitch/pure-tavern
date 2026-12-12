@@ -720,7 +720,7 @@ export function executeSlashCommand(
     // The command pattern requires the name group.
     /* v8 ignore next -- the required group always captures */
     const cmd = (m[1] ?? '').toLowerCase()
-    /* v8 ignore next -- the optional group is absent only for a bare command */
+    // A bare command such as `/echo` leaves the argument group absent.
     const arg = expandDynamicMacros((m[2] ?? '').trim(), { vars, pipe })
 
     if (cmd === 'roll' || cmd === 'dice') {

@@ -398,6 +398,14 @@ describe('executeSlashCommand', () => {
     expect(result.pipe).toBe('1')
   })
 
+  it('runs a bare command whose argument group is absent', () => {
+    // The command pattern's argument group is optional, so a bare name reaches
+    // the empty-string fallback rather than a capture.
+    expect(executeSlashCommand('/echo').output).toBe('')
+    expect(executeSlashCommand('/roll').handled).toBe(true)
+    expect(executeSlashCommand('/pass').pipe).toBe('')
+  })
+
   it('skips a part that is not a command shape', () => {
     expect(executeSlashCommand('/').handled).toBe(false)
     expect(executeSlashCommand('/123 abc').handled).toBe(false)
