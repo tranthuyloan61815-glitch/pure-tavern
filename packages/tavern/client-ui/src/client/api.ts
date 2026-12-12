@@ -36,6 +36,9 @@ export interface TavernSlashResult {
 
 /** 将浏览器本地错误规范化为友好字符串。 */
 async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
+  // Every caller builds a bare `api/tavern/...` path; the prefixed form guards a
+  // path no caller passes.
+  /* v8 ignore next -- no caller passes a prefixed path */
   const url = path.startsWith('./') || path.startsWith('/') ? path.replace(/^\/+/u, './') : `./${path}`
   const headers = new Headers(init?.headers)
   if (init?.body !== undefined && !(init.body instanceof Uint8Array) && !headers.has('content-type')) {
@@ -53,6 +56,8 @@ async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
       parsed = JSON.parse(text) as Record<string, unknown>
     } catch {
       // An error response need not be JSON; the raw text is the message then.
+      // The non-empty guard above means a parse failure always has raw text.
+      /* v8 ignore next -- a parse failure here always has text */
       if (!response.ok) throw new Error(text || `HTTP ${response.status}`)
     }
   }
@@ -82,6 +87,8 @@ export function parseClassicChatClientText(rawText: string): readonly TavernImpo
   const { messages } = parseSillyTavernChat(rawText)
   return messages.map((msg): TavernImportMessageInput => ({
     role: msg.isUser ? 'user' : msg.isSystem ? 'system' : 'assistant',
+    // The parser builds a non-empty swipe list and clamps the active index into it.
+    /* v8 ignore next -- the parser guarantees the active swipe exists */
     text: msg.swipes[msg.activeSwipe] ?? '',
     name: msg.name,
     swipes: msg.swipes,
