@@ -1,4 +1,3 @@
-docs: regenerate the module graph after the tavern coverage specs
+chore: drop the stray commit message file
 
-The new spec files change the workspace dependency graph, so the generated
-module-graph documents went stale and `verify-module-graph` reported it.
+The previous commit's `git add -A` staged the message file it had just written.
