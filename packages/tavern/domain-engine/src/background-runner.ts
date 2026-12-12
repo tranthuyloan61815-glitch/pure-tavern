@@ -119,9 +119,7 @@ function isFloorTargetStillCurrent(
   // oxlint-disable-next-line typescript/no-deprecated -- 落盘前复核目标楼层是否已被回溯或切换版本
   const latestEvents = session.snapshotEvents()
   const latestFloor = findLatestAssistantFloor(latestEvents)
-  // Both callers pass a floor sequence, so a zero target needs a session whose
-  // floor was deleted between the task start and the commit check.
-  /* v8 ignore next -- a caller that resolves a floor never passes seq 0 */
+  // A greeting at seq 0 is a real floor, so a zero target is reachable.
   if (targetSeq === 0) return latestFloor === null
   if (latestFloor === null || latestFloor.targetSeq !== targetSeq) return false
   if (swipeIndex !== undefined && latestFloor.swipeIndex !== swipeIndex) return false

@@ -571,9 +571,8 @@ export async function assembleTavernMessages(opts: {
     messages: recentTexts,
     // The asset store fills both fields when a preset omits them, so the
     // fallbacks guard a preset built by hand.
-    /* v8 ignore next -- the store fills a preset's World Info fields */
+    // A preset written by hand can omit both fields, so the fallbacks apply.
     scanDepth: preset.wiScanDepth ?? opts.config.defaultScanDepth,
-    /* v8 ignore next -- the store fills a preset's World Info fields */
     recursive: preset.wiRecursive ?? true,
     charName,
     userName,

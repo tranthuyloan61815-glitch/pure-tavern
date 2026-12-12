@@ -11,6 +11,7 @@ import { AttachmentId } from '@deepseek-ai/dsh-attachment'
 import LlmRuntime, {
   LlmAdapter,
   createAssistantMessage,
+  createTavernGreetingMessage,
   createUserMessage,
   type GenerateOptions,
   type StreamChunk,
@@ -822,6 +823,47 @@ describe('queue and lifecycle', () => {
     const running = rig.runner.runSettlement(rig.session)
     await rig.runner.waitForSettlement(rig.session.id)
     await running
+    expect(rig.statuses().at(-1)?.status).toBe('done')
+  })
+
+  it('drops a settlement whose explicit target is seq 0 while a floor exists', async () => {
+    const rig = await boot({ withDefaultModel: true })
+    seedTurn(rig)
+    rig.adapter.reply = JSON.stringify({ posture: { summary: 'Aria 站着' } })
+
+    // A floor exists, so a zero target is not current and nothing is committed.
+    await rig.runner.runSettlement(rig.session, SessionSeq(0))
+    expect(rig.session.snapshotEvents().some(e => e.type === 'tavern/posture-updated')).toBe(false)
+    expect(rig.statuses().at(-1)?.status).toBe('done')
+  })
+
+  it('settles a greeting that occupies seq 0', async () => {
+    const rig = await boot({ withDefaultModel: true })
+    // The greeting is the session's first event, so its floor targets seq 0.
+    rig.session.append('tavern/card-bound', {
+      cardId: 'c1', cardName: 'Aria', greetings: ['开场'], initialGreetingIndex: 0,
+    })
+    rig.session.append('tavern/greeting', {
+      cardId: 'c1', cardName: 'Aria', greetingIndex: 0, greetingTotal: 1,
+      message: createTavernGreetingMessage({
+        cardId: 'c1', cardName: 'Aria', greetingIndex: 0, greetingTotal: 1,
+        content: [{ type: 'text', text: 'Aria 站在门口。' }],
+      }),
+    }, { surfaceOp: 'append' })
+    // A later floor makes the greeting no longer the latest one.
+    rig.session.append('assistant/message', {
+      turn: 1,
+      step: 1,
+      message: createAssistantMessage({
+        content: [{ type: 'text', text: '新的楼层。' }],
+        source: { provider: 'mock', model: 'mock' },
+      }),
+      stream: [],
+    }, { surfaceOp: 'append' })
+    rig.adapter.reply = JSON.stringify({ posture: { summary: 'Aria 站着' } })
+
+    // The explicit zero target is stale against the newer floor.
+    await rig.runner.runSettlement(rig.session, SessionSeq(0))
     expect(rig.statuses().at(-1)?.status).toBe('done')
   })
 

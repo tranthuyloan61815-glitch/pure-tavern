@@ -607,9 +607,9 @@ export function buildTavernCreatorTools(ctx: Context): ToolDefinition[] {
         ? applyTavernRegex({
           text: args.testSample,
           rules: [saved],
-          // The placement list is never empty: the store fills it with the
-          // default when the caller sends none.
-          /* v8 ignore next -- a stored rule always carries a placement */
+          // `saved` is this call's own write, whose placement the ternary above
+          // guarantees is non-empty; a hand-edited file is never read here.
+          /* v8 ignore next -- the placement this call just wrote is never empty */
           placement: saved.placement[0] ?? TAVERN_REGEX_PLACEMENT.AI_OUTPUT,
           markdownOnly: true,
         })
