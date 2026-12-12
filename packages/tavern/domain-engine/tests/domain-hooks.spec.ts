@@ -538,6 +538,23 @@ describe('hook edge branches', () => {
     expect(macro?.data.swipeIndex).toBeUndefined()
   })
 
+  it('records no commit when every macro assignment is rejected', async () => {
+    const rig = await boot()
+    const card = await rig.ctx.tavernAssets.store.importCardBuffer(Buffer.from(JSON.stringify({
+      name: 'Aria', description: '设定', first_mes: '开场',
+    })))
+    const session = rig.ctx.sessions.get(SessionId(rig.sessionId))!
+    session.append('tavern/card-bound', {
+      cardId: card.cardId, cardName: card.name, cardRevisionId: card.cardRevisionId,
+      greetings: [...card.greetings], initialGreetingIndex: 0,
+    })
+
+    // An unsafe path and a removal of an absent path both apply nothing, so the
+    // commit the hook would record does not exist.
+    await rig.runTurn('继续{{setvar::__proto__.x::1}}{{deletevar::absent}}')
+    expect(rig.events('tavern/state-committed')).toEqual([])
+  })
+
   it('leaves the request untouched when the preset declares no override', async () => {
     const rig = await boot()
     const card = await rig.ctx.tavernAssets.store.importCardBuffer(Buffer.from(JSON.stringify({

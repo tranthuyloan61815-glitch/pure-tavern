@@ -122,9 +122,8 @@ export class TavernDomainService extends Service {
             floor?.swipeIndex ?? 0,
             ops.map(op => ({ op: op.op, path: op.path, ...(op.value !== undefined ? { value: op.value } : {}) })),
           )
-          // Every macro assignment the assembler reports carries an op and a path,
-          // and a commit exists whenever at least one applied.
-          /* v8 ignore next -- the assembler reports only applied assignments */
+          // A macro naming an unsafe path, or removing one that is absent, applies
+          // nothing, so no commit exists to record.
           if (commit === null) return
           payload.session.append('tavern/state-committed', {
             targetSeq: anchorSeq,
