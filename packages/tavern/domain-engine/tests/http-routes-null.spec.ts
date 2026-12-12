@@ -3,7 +3,7 @@
  * an unknown method or segment. Each loop drives one request shape across every
  * route that reads a body, so one table covers the shared branch.
  */
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import http from 'node:http'
@@ -355,6 +355,20 @@ describe('scenario route edges', () => {
     })
     const read = await rig.call('GET', '/api/tavern/scenarios/ws-1')
     expect((read.json['scenario'] as { title: string }).title).toBe('仅存储')
+  })
+
+  it('falls back to an empty directory for a row written without one', async () => {
+    const rig = await boot()
+    // A scenario file written by hand that omits the directory, and no registry
+    // entry to supply a live path.
+    writeFileSync(join(rig.dir, 'scenarios', 'ws-1.json'), JSON.stringify({
+      workspaceId: 'ws-1', title: '手写', synopsis: '简介',
+      worldInfoIds: [], regexIds: [], createdAt: 0, updatedAt: 0,
+    }))
+
+    const updated = await rig.call('PATCH', '/api/tavern/scenarios/ws-1', { synopsis: '改' })
+    expect(updated.status).toBe(200)
+    expect((updated.json['scenario'] as { directory: string }).directory).toBe('')
   })
 
   it('answers 404 for an unknown scenario with no registry mounted', async () => {

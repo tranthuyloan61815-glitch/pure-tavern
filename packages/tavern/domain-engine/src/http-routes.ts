@@ -669,9 +669,8 @@ export function registerTavernHttpRoutes(
               workspaceId,
               title: effectiveTitle,
               ...(typeof body['synopsis'] === 'string' ? { synopsis: body['synopsis'].trim() } : {}),
-              // A row created through the workspace registry always carries a
-              // directory, and a live workspace answers with its own path.
-              /* v8 ignore next -- a stored scenario always has a directory */
+              // A row written by hand can omit the directory, and a session no
+              // workspace owns has no live path to fall back to.
               directory: liveWs?.path ?? existing?.directory ?? '',
               defaultCardId,
               defaultPresetId,
