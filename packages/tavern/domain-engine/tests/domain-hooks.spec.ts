@@ -58,6 +58,8 @@ interface Rig {
   readonly workspaceList: { id: WorkspaceId; path: string; title: string; sessionIds: string[] }[]
   /** Run one turn and resolve when the agent returns to idle. */
   readonly runTurn: (text: string) => Promise<void>
+  /** Regenerate one floor as a swipe and resolve when the agent returns to idle. */
+  readonly regenerate: (targetSeq: SessionSeq, swipeIndex: number) => Promise<void>
   /** Every event of one type the session holds, with its payload as a record. */
   readonly events: (type: string) => readonly { readonly data: Record<string, unknown> }[]
 }
@@ -146,11 +148,24 @@ async function boot(options: {
     agent.followup(createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } }))
     await idle
   }
+  const regenerate = async (targetSeq: SessionSeq, swipeIndex: number): Promise<void> => {
+    const idle = new Promise<void>((resolve) => {
+      const stop = ctx.on('agent/status', ({ agent: target, status }) => {
+        if (target === agent && status === 'idle') { stop(); resolve() }
+      })
+    })
+    // The loop turns this trigger into a swipe settlement on the target floor.
+    agent.followup(createUserMessage({
+      content: [],
+      source: { kind: 'tavern-trigger', mode: 'regenerate', targetSeq, swipeIndex },
+    }))
+    await idle
+  }
   const events = (type: string): readonly { readonly data: Record<string, unknown> }[] =>
     agent.session.snapshotEvents()
       .filter(e => e.type === type)
       .map(e => ({ data: e.data as Record<string, unknown> }))
-  return { ctx, adapter, sessionId, workspaceList, runTurn, events }
+  return { ctx, adapter, sessionId, workspaceList, runTurn, regenerate, events }
 }
 
 /** Build a workspace the attach hook can read. */
@@ -553,6 +568,76 @@ describe('hook edge branches', () => {
     // commit the hook would record does not exist.
     await rig.runTurn('继续{{setvar::__proto__.x::1}}{{deletevar::absent}}')
     expect(rig.events('tavern/state-committed')).toEqual([])
+  })
+
+  it('records no commit when every inline MVU command is rejected', async () => {
+    const rig = await boot()
+    const card = await rig.ctx.tavernAssets.store.importCardBuffer(Buffer.from(JSON.stringify({
+      name: 'Aria', description: '设定', first_mes: '开场',
+    })))
+    const session = rig.ctx.sessions.get(SessionId(rig.sessionId))!
+    session.append('tavern/card-bound', {
+      cardId: card.cardId, cardName: card.name, cardRevisionId: card.cardRevisionId,
+      greetings: [...card.greetings], initialGreetingIndex: 0,
+    })
+    // An unsafe path and a removal of an absent path both parse into commands
+    // that apply nothing, so the turn-end commit does not exist.
+    rig.adapter.outputs = ['正文<UpdateVariable>_.set("__proto__.x", 1)\n_.remove("absent")</UpdateVariable>']
+    await rig.runTurn('继续。')
+    expect(rig.events('tavern/state-committed')).toEqual([])
+  })
+
+  it('commits a removal diff that carries no after value', async () => {
+    const rig = await boot()
+    // The card's own `[initvar]` seeds the variable, so one turn can remove it.
+    const card = await rig.ctx.tavernAssets.store.importCardBuffer(Buffer.from(JSON.stringify({
+      name: 'Aria', description: '设定', first_mes: '开场',
+      character_book: {
+        entries: [{ uid: 'init', comment: '[initvar]', content: '{"gold": 10}', enabled: false }],
+      },
+    })))
+    const session = rig.ctx.sessions.get(SessionId(rig.sessionId))!
+    session.append('tavern/card-bound', {
+      cardId: card.cardId, cardName: card.name, cardRevisionId: card.cardRevisionId,
+      greetings: [...card.greetings], initialGreetingIndex: 0,
+    })
+    rig.adapter.outputs = ['正文<UpdateVariable>_.remove("gold")</UpdateVariable>']
+    await rig.runTurn('继续。')
+
+    const removal = rig.events('tavern/state-committed')
+      .flatMap(e => e.data['changes'] as { kind: string; path: string; after?: unknown }[])
+      .find(c => c.kind === 'remove' && c.path === 'gold')
+    expect(removal).toBeDefined()
+    expect(removal).not.toHaveProperty('after')
+  })
+
+  it('does not advance a script cursor on a swiped floor', async () => {
+    const rig = await boot()
+    const card = await rig.ctx.tavernAssets.store.importCardBuffer(Buffer.from(JSON.stringify({
+      name: 'Aria', description: '设定', first_mes: '开场',
+    })))
+    const script = await rig.ctx.tavernAssets.store.importScript({
+      title: '长篇', rawText: `${'字'.repeat(600)}\n\n${'字'.repeat(600)}\n\n${'字'.repeat(600)}`,
+      boundCardId: card.cardId,
+    })
+    expect(script.chunkCount).toBeGreaterThan(1)
+
+    const session = rig.ctx.sessions.get(SessionId(rig.sessionId))!
+    session.append('tavern/card-bound', {
+      cardId: card.cardId, cardName: card.name, cardRevisionId: card.cardRevisionId,
+      greetings: [...card.greetings], initialGreetingIndex: 0,
+    })
+    // A floor the turn appended, then a swipe that makes the latest floor a
+    // re-rolled version rather than the forward one.
+    rig.adapter.outputs = ['第一段正文', '重掷的正文']
+    await rig.runTurn('继续。')
+    // Regenerating that floor makes the latest one a re-rolled version.
+    const floor = session.snapshotEvents().findLast(e => e.type === 'assistant/message')!
+    await rig.regenerate(floor.seq, 1)
+
+    const after = await rig.ctx.tavernAssets.store.getScript(script.id)
+    // The forward floor advanced it once; the swiped one did not advance again.
+    expect(after?.cursorIndex).toBe(1)
   })
 
   it('leaves the request untouched when the preset declares no override', async () => {

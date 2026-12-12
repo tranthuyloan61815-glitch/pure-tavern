@@ -194,9 +194,8 @@ export class TavernDomainService extends Service {
       if (commands.length > 0) {
         const assets = await resolveSessionTavernAssets(events, ctx.tavernAssets.store, scenario)
         const commit = computeNextMvuCommit(events, assets.mergedWorldEntries, floor.targetSeq, floor.swipeIndex, commands)
-        // The command list is non-empty here, so a commit exists whenever at
-        // least one of them applied to the current state.
-        /* v8 ignore next -- a non-empty command list always yields a commit */
+        // A command naming an unsafe path, or removing one that is absent, applies
+        // nothing, so no commit exists to record.
         if (commit !== null) {
           agent.session.append('tavern/state-committed', {
             targetSeq: floor.targetSeq,
@@ -223,10 +222,8 @@ export class TavernDomainService extends Service {
       }
 
       // 若本局绑定了长篇剧本且为正向新楼层完成，自动将剧本游标推进一步。
-      // The hook runs after the turn appended its own floor, which always has
-      // swipe index zero; a swiped floor can only be the latest one when the
-      // hook is dispatched outside a turn.
-      /* v8 ignore next -- a turn-end floor is always the forward version */
+      // A swipe turn leaves a floor whose swipe index is not zero, so only the
+      // forward version advances the cursor.
       if (floor.swipeIndex === 0) {
         const activeScript = scenario?.scriptId
           ? await ctx.tavernAssets.store.getScript(scenario.scriptId)
