@@ -1,0 +1,4 @@
+docs: regenerate the module graph after the tavern coverage specs
+
+The new spec files change the workspace dependency graph, so the generated
+module-graph documents went stale and `verify-module-graph` reported it.
