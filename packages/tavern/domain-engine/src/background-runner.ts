@@ -182,7 +182,7 @@ export class TavernBackgroundRunner {
       await Promise.race([
         // The task's own rejection is already reported in its status event, so the
         // wait only needs the settlement to finish.
-        pending.catch(/* v8 ignore next -- the awaited task never rejects here */() => {}),
+        pending.catch(() => {}),
         new Promise<void>((resolve) => {
           // Every step awaits this race, so a timer left behind would hold one
           // handle per step until it fired on its own.

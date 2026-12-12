@@ -826,6 +826,20 @@ describe('queue and lifecycle', () => {
     expect(rig.statuses().at(-1)?.status).toBe('done')
   })
 
+  it('returns from the wait when a pending settlement rejects', async () => {
+    // No default model, so the model call refuses and the task rejects.
+    const rig = await boot({ config: { settlementWaitMs: 60_000 } })
+    seedTurn(rig)
+
+    const running = rig.runner.runSettlement(rig.session)
+    const started = Date.now()
+    await rig.runner.waitForSettlement(rig.session.id)
+    // The wait resolved on the rejection rather than on the one-minute timer.
+    expect(Date.now() - started).toBeLessThan(5_000)
+    await expect(running).rejects.toThrow(/NO_DEFAULT_MODEL/)
+    expect(rig.statuses().at(-1)?.status).toBe('failed')
+  })
+
   it('drops a settlement whose explicit target is seq 0 while a floor exists', async () => {
     const rig = await boot({ withDefaultModel: true })
     seedTurn(rig)
