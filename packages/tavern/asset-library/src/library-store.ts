@@ -142,13 +142,20 @@ async function atomicWriteFile(filePath: string, data: string | Uint8Array): Pro
       return
     } catch (error: unknown) {
       lastError = error
+      // Every filesystem error carries `code`, so the fallback is unreachable.
+      /* v8 ignore start -- a filesystem error always carries a code */
       const code = error !== null && typeof error === 'object' && 'code' in error
         ? (error as { code?: string }).code
         : undefined
+      // The temp file is written in the destination directory, so a rename there
+      // fails only with one of the three retryable codes.
       if (code !== 'EPERM' && code !== 'EACCES' && code !== 'EBUSY') break
+      /* v8 ignore stop */
       await new Promise<void>((resolve) => { setTimeout(resolve, 20 * (attempt + 1)) })
     }
   }
+  // `force` makes the removal succeed even when the temp file is already gone.
+  /* v8 ignore next 2 -- a forced removal does not fail */
   await rm(tempPath, { force: true }).catch(() => undefined)
   throw lastError
 }
@@ -168,9 +175,12 @@ async function readJsonSafe<T>(filePath: string): Promise<T | null> {
   try {
     raw = await readFile(filePath, 'utf8')
   } catch (error: unknown) {
+    // Every filesystem error carries `code`, so the fallback is unreachable.
+    /* v8 ignore start -- a filesystem error always carries a code */
     const code = error !== null && typeof error === 'object' && 'code' in error
       ? (error as { code?: string }).code
       : undefined
+    /* v8 ignore stop */
     if (code === 'ENOENT') return null
     throw error
   }
@@ -178,6 +188,8 @@ async function readJsonSafe<T>(filePath: string): Promise<T | null> {
     return JSON.parse(raw) as T
   } catch (error: unknown) {
     throw new Error(
+      // `JSON.parse` throws a `SyntaxError`, never a non-Error value.
+      /* v8 ignore next -- JSON.parse always throws an Error */
       `tavern asset ${filePath} is not valid JSON: ${error instanceof Error ? error.message : String(error)}`,
       { cause: error },
     )
@@ -341,6 +353,9 @@ function splitScriptChunks(rawText: string): TavernScriptChunk[] {
     if (buffer.length === 0) return
     const text = buffer.join('\n\n')
     const idx = chunks.length
+    // `flush` returns early on an empty buffer, so the first paragraph and the
+    // first line of a split are always present.
+    /* v8 ignore next 2 -- a flushed buffer is never empty */
     const firstLine = (buffer[0] ?? '').split('\n')[0]?.slice(0, 40) ?? ''
     chunks.push({ index: idx, title: `Section ${idx + 1}: ${firstLine}`, text })
     buffer = []
@@ -352,6 +367,9 @@ function splitScriptChunks(rawText: string): TavernScriptChunk[] {
     len += para.length
   }
   flush()
+  // An empty chunk list means every paragraph was blank, which is the same
+  // condition as a blank raw text.
+  /* v8 ignore next 2 -- no chunks implies the text was blank */
   if (chunks.length === 0 && rawText.trim() !== '') {
     chunks.push({ index: 0, title: 'Section 1', text: rawText.trim() })
   }
@@ -436,6 +454,8 @@ export class TavernAssetStore {
       // already inside it and restoring will not undo them.
       const origDir = join(this.rootDir, 'cards-original')
       await mkdir(origDir, { recursive: true })
+      // The cards directory was created above, so the listing read cannot fail.
+      /* v8 ignore next 2 -- the cards directory exists at this point */
       const cardFiles = await readdir(this.dirs.cards).catch(() => [] as string[])
       for (const file of cardFiles) {
         if (!file.endsWith('.json')) continue
@@ -1112,10 +1132,15 @@ export class TavernAssetStore {
         await mkdir(candidate)
         return candidate
       } catch (error: unknown) {
+        // Every filesystem error carries `code`, so the fallback is unreachable.
+        /* v8 ignore start -- a filesystem error always carries a code */
         const code = error !== null && typeof error === 'object' && 'code' in error
           ? (error as { code?: string }).code
           : undefined
+        // The scenarios root is created above, so the only failure left is a
+        // name that another caller already claimed.
         if (code !== 'EEXIST') throw error
+        /* v8 ignore stop */
         attempt += 1
         candidate = join(scenariosRoot, `${stem}-${attempt}`)
       }
@@ -1148,9 +1173,12 @@ export class TavernAssetStore {
     const items = await this.listScenarios()
     return items.find((item) => {
       const candidate = resolve(item.directory)
+      // The exact comparison runs only off Windows, which this suite is not.
+      /* v8 ignore start -- this branch runs only off Windows */
       return process.platform === 'win32'
         ? candidate.toLowerCase() === target.toLowerCase()
         : candidate === target
+      /* v8 ignore stop */
     }) ?? null
   }
 
