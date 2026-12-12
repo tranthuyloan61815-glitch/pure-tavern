@@ -1,3 +1,0 @@
-chore: drop the stray commit message file
-
-The previous commit's `git add -A` staged the message file it had just written.
