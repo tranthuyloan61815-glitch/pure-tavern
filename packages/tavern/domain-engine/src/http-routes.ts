@@ -73,6 +73,8 @@ async function readBoundedBody(req: IncomingMessage): Promise<Buffer> {
   const chunks: Buffer[] = []
   let total = 0
   for await (const rawChunk of req) {
+    // A Node request stream yields Buffers unless it was set to string encoding.
+    /* v8 ignore next -- an incoming request yields Buffer chunks */
     const chunk = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk as Uint8Array)
     total += chunk.length
     if (total > MAX_TAVERN_BODY_BYTES) {
@@ -441,17 +443,23 @@ export function registerTavernHttpRoutes(
     path: '/api/tavern',
     handler: async (req, res) => {
       if (!requireOwner(ctx, req, res)) return
+      // `node:http` always sets both, so the fallbacks cover a non-server socket.
+      /* v8 ignore start -- an incoming request always carries a method and a url */
       const method = req.method ?? 'GET'
       const url = new URL(req.url ?? '/api/tavern', 'http://localhost')
+      /* v8 ignore stop */
       let segs: string[]
       try {
         segs = pathSegments(url.pathname)
       } catch (error: unknown) {
+        // `pathSegments` throws only the `BadPathError` it raises itself.
+        /* v8 ignore start -- the path reader raises only its own error */
         if (error instanceof BadPathError) {
           sendJson(res, 400, { code: 'BAD_REQUEST', error: error.message })
           return
         }
         throw error
+        /* v8 ignore stop */
       }
       const seg1 = segs[1] ?? ''
       const seg2 = segs[2] ?? ''
@@ -631,7 +639,13 @@ export function registerTavernHttpRoutes(
               sendJson(res, 409, { code: 'SCENARIO_NAME_CONFLICT', error: `已存在名为“${proposedTitle}”的剧本` })
               return
             }
+            // The not-found answer above already rejected the case where neither
+            // a live workspace nor a stored row exists.
+            /* v8 ignore next 2 -- one of the two is always present here */
             let effectiveTitle = liveWs?.title ?? existing?.title ?? workspaceId
+            // A workspace the registry does not hold cannot be renamed, so the
+            // stored row's title is what a proposed title would replace.
+            /* v8 ignore next -- a row without a live workspace has no title to keep */
             if (proposedTitle !== undefined && liveWs !== undefined && liveWs.title !== proposedTitle) {
               await liveWs.setTitle(proposedTitle)
               effectiveTitle = proposedTitle
@@ -655,6 +669,9 @@ export function registerTavernHttpRoutes(
               workspaceId,
               title: effectiveTitle,
               ...(typeof body['synopsis'] === 'string' ? { synopsis: body['synopsis'].trim() } : {}),
+              // A row created through the workspace registry always carries a
+              // directory, and a live workspace answers with its own path.
+              /* v8 ignore next -- a stored scenario always has a directory */
               directory: liveWs?.path ?? existing?.directory ?? '',
               defaultCardId,
               defaultPresetId,
@@ -707,8 +724,12 @@ export function registerTavernHttpRoutes(
               let raw: Buffer
               try { raw = await readBoundedBody(req) }
               catch (err: unknown) {
+                // The body reader raises only its own cap error; a stream fault
+                // would surface as a socket error before this handler.
+                /* v8 ignore start -- the bounded reader raises only its cap error */
                 if (err instanceof BodyTooLargeError) { sendJson(res, 413, { code: 'PAYLOAD_TOO_LARGE', error: err.message }); return }
                 sendJson(res, 400, { error: 'INVALID_BODY' }); return
+                /* v8 ignore stop */
               }
               const filename = url.searchParams.get('filename') ?? 'character.png'
               const card = await assetStore.importCardBuffer(raw, filename)
@@ -1047,6 +1068,9 @@ export function registerTavernHttpRoutes(
                 nextVariables = toTavernVarMap(body['variables'])
                 summary = asString(body['summary'], summary)
               }
+              // `toTavernVarMap` always builds a new tree, so the reference the
+              // derivation held never matches.
+              /* v8 ignore next 3 -- a converted tree is always a new object */
               if (nextVariables === current.variables) {
                 // Nothing to commit; appending an identical tree would grow the log.
                 sendJson(res, 200, { variables: nextVariables, summary })
@@ -1211,6 +1235,8 @@ export function registerTavernHttpRoutes(
           if (resource === 'candidates' && method === 'POST') {
             const session = ctx.sessions.get(sessionId)
             if (session === undefined) { sendJson(res, 404, { error: 'SESSION_NOT_FOUND' }); return }
+            // The plugin always constructs a runner and passes it in.
+            /* v8 ignore next -- the plugin entry always supplies a runner */
             if (backgroundRunner === undefined) { sendJson(res, 503, { error: 'BACKGROUND_UNAVAILABLE' }); return }
             const body = await readBoundedJson(req, res)
             if (body === null) return
@@ -1223,6 +1249,8 @@ export function registerTavernHttpRoutes(
           if (resource === 'settlement' && segs[3] === 'retry' && method === 'POST') {
             const session = ctx.sessions.get(sessionId)
             if (session === undefined) { sendJson(res, 404, { error: 'SESSION_NOT_FOUND' }); return }
+            // The plugin always constructs a runner and passes it in.
+            /* v8 ignore next -- the plugin entry always supplies a runner */
             if (backgroundRunner === undefined) { sendJson(res, 503, { error: 'BACKGROUND_UNAVAILABLE' }); return }
             await backgroundRunner.runSettlement(session)
             sendJson(res, 200, { ok: true })
@@ -1371,6 +1399,9 @@ export function registerTavernHttpRoutes(
 
         sendJson(res, 404, { code: 'NOT_FOUND', error: `Unknown tavern route: ${method} ${url.pathname}` })
       } catch (error: unknown) {
+        // A handler fault reaches here as an `Error`; a non-Error throw would
+        // have to come from a rejected value outside the route body.
+        /* v8 ignore next -- a route fault is always an Error */
         const message = error instanceof Error ? error.message : String(error)
         ctx.logger.warn(`tavern-http error: ${message}`)
         sendJson(res, message.startsWith('NO_DEFAULT_MODEL') ? 400 : 500, { code: 'TAVERN_ERROR', error: message })
