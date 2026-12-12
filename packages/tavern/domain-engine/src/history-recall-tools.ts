@@ -59,6 +59,8 @@ export function buildTavernHistoryRecallTools(ctx: Context) {
       const matches: Array<{ floor: number; role: string; snippet: string }> = []
       for (let i = floors.length - 1; i >= 0; i--) {
         const f = floors[i]
+        // The loop bounds `i` below a dense array's length, so no hole exists.
+        /* v8 ignore next -- a dense floor list has no hole */
         if (f === undefined) continue
         const idx = f.text.toLowerCase().indexOf(query)
         if (idx < 0) continue

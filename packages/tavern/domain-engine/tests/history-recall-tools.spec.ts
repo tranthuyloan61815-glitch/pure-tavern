@@ -3,6 +3,7 @@
  * floor-range reads. Both are read-only over the folded session surface, so the
  * tests drive a real session with several floors and assert what the model sees.
  */
+import { AttachmentId } from '@deepseek-ai/dsh-attachment'
 import { Context } from '@deepseek-ai/cordis'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
@@ -233,5 +234,112 @@ describe('history recall tools', () => {
     const { ctx } = await bootWithFloors([])
     expect(ctx.tools.get('tavern_search_history')).toBeDefined()
     expect(ctx.tools.get('tavern_read_history_floor')).toBeDefined()
+  })
+
+  it('renders each tool result as a single text block', async () => {
+    const { tools } = await bootWithFloors([])
+    for (const tool of tools.values()) {
+      expect(tool.output.render({}, '结果文本'), tool.name).toEqual([{ type: 'text', text: '结果文本' }])
+    }
+  })
+
+  it('answers with no floors when the agent names a session that is not loaded', async () => {
+    const { runCtx, tools } = await bootWithFloors([
+      { role: 'user', text: '有正文的一层' },
+    ])
+    // The agent id is what addresses the session, so an id the store does not
+    // hold must answer empty rather than throw.
+    const unknown: ToolRunContext = { ...runCtx, agent: { id: 'no-such-session' } as never }
+
+    const search = JSON.parse(await tools.get('tavern_search_history')!.execute(
+      { query: '正文' },
+      unknown,
+    ) as string) as { totalFloors: number; matches: unknown[] }
+    expect(search.totalFloors).toBe(0)
+    expect(search.matches).toEqual([])
+
+    const read = JSON.parse(await tools.get('tavern_read_history_floor')!.execute(
+      { fromFloor: 1 },
+      unknown,
+    ) as string) as { floors: unknown[] }
+    expect(read.floors).toEqual([])
+  })
+
+  it('skips a floor whose role is neither player nor story', async () => {
+    const { agent, runCtx, tools } = await bootWithFloors([
+      { role: 'user', text: '第一层正文' },
+    ])
+    // A system message folds to a surface node but is not a story floor.
+    agent.session.append('system/message', {
+      turn: 1,
+      step: 1,
+      message: {
+        id: 'msg_s' as never,
+        role: 'system',
+        content: [{ type: 'text', text: '系统提示' }],
+        source: { kind: 'system-prompt' },
+      },
+    }, { surfaceOp: 'append' })
+
+    const read = JSON.parse(await tools.get('tavern_read_history_floor')!.execute(
+      { fromFloor: 1, toFloor: 9 },
+      runCtx,
+    ) as string) as { totalFloors: number; floors: { floor: number; role: string }[] }
+    expect(read.totalFloors).toBe(1)
+    expect(read.floors.map(f => f.role)).toEqual(['user'])
+  })
+
+  it('reads only the text blocks of a floor that also carries an image', async () => {
+    const { agent, runCtx, tools } = await bootWithFloors([])
+    agent.session.append('user/message', createUserMessage({
+      content: [
+        { type: 'text', text: '图前的正文' },
+        { type: 'image', attachment: { attachmentId: AttachmentId('att-1'), name: 'a.png', bytes: 4, mediaType: 'image/png', width: 4, height: 4 } },
+        { type: 'text', text: '图后的正文' },
+      ],
+      source: { kind: 'user' },
+    }), { surfaceOp: 'append' })
+
+    const read = JSON.parse(await tools.get('tavern_read_history_floor')!.execute(
+      { fromFloor: 1 },
+      runCtx,
+    ) as string) as { floors: { text: string }[] }
+    expect(read.floors[0]!.text).toBe('图前的正文图后的正文')
+  })
+
+  it('omits the leading and trailing ellipsis at the edges of a floor', async () => {
+    const { runCtx, tools } = await bootWithFloors([
+      // The phrase starts the floor, so no leading ellipsis.
+      { role: 'user', text: '钥匙在钟楼里，后面还有别的正文。' },
+      // The phrase ends the floor, so no trailing ellipsis.
+      { role: 'assistant', text: '前面还有别的正文，最后提到钥匙' },
+      // The phrase sits in the middle, so both ellipses appear.
+      { role: 'user', text: `${'前'.repeat(200)}钥匙${'后'.repeat(200)}` },
+    ])
+
+    const out = JSON.parse(await tools.get('tavern_search_history')!.execute(
+      { query: '钥匙' },
+      runCtx,
+    ) as string) as { matches: { floor: number; snippet: string }[] }
+    const byFloor = new Map(out.matches.map(m => [m.floor, m.snippet]))
+
+    expect(byFloor.get(1)?.startsWith('…')).toBe(false)
+    expect(byFloor.get(2)?.endsWith('…')).toBe(false)
+    expect(byFloor.get(3)?.startsWith('…')).toBe(true)
+    expect(byFloor.get(3)?.endsWith('…')).toBe(true)
+  })
+
+  it('reads from the first floor when fromFloor is zero or absent', async () => {
+    const { runCtx, tools } = await bootWithFloors([
+      { role: 'user', text: '第一层正文' },
+      { role: 'assistant', text: '第二层正文' },
+    ])
+
+    // A zero start falls back to the first floor.
+    const zero = JSON.parse(await tools.get('tavern_read_history_floor')!.execute(
+      { fromFloor: 0, toFloor: 2 },
+      runCtx,
+    ) as string) as { floors: { floor: number }[] }
+    expect(zero.floors.map(f => f.floor)).toEqual([1, 2])
   })
 })
