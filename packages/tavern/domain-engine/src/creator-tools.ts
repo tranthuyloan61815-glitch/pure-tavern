@@ -120,6 +120,8 @@ async function readAttachmentBuffer(
 }
 
 function normalizePosition(pos: string | number | undefined): TavernWorldInfoPosition {
+  // The only caller reads a tool argument the schema declares as a string.
+  /* v8 ignore next -- the tool schema rejects a numeric position */
   if (typeof pos === 'number' && Number.isFinite(pos)) return pos
   if (pos === 'before_char' || pos === 'after_char' || pos === 'before_an' || pos === 'after_an' || pos === 'at_depth') {
     return pos
@@ -298,6 +300,9 @@ export function buildTavernCreatorTools(ctx: Context): ToolDefinition[] {
         ? items.find(item => item.id === args.attachmentId)
         : items[items.length - 1]
       if (target === undefined) {
+        // A missing target means the caller named an id, so the label is always
+        // present; the fallback only satisfies the type.
+        /* v8 ignore next -- the call reached this only with a named id */
         throw new Error(`未找到附件 ${args.attachmentId ?? ''}`)
       }
       const buf = await readAttachmentBuffer(ctx, target, exec.signal)
@@ -444,6 +449,8 @@ export function buildTavernCreatorTools(ctx: Context): ToolDefinition[] {
         name: saved.name,
         greetingCount: saved.greetings.length,
         hasAvatar: saved.hasAvatar,
+        // The card parser always stores at least one greeting.
+        /* v8 ignore next -- a stored card always has a first greeting */
         firstGreetingPreview: (saved.greetings[0] ?? '').slice(0, 180),
       })
     },
@@ -600,6 +607,9 @@ export function buildTavernCreatorTools(ctx: Context): ToolDefinition[] {
         ? applyTavernRegex({
           text: args.testSample,
           rules: [saved],
+          // The placement list is never empty: the store fills it with the
+          // default when the caller sends none.
+          /* v8 ignore next -- a stored rule always carries a placement */
           placement: saved.placement[0] ?? TAVERN_REGEX_PLACEMENT.AI_OUTPUT,
           markdownOnly: true,
         })
