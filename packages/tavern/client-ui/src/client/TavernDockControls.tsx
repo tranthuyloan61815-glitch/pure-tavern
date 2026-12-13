@@ -372,10 +372,17 @@ export function TavernComposerDock({
                       setCandFeedback(t('candidates.draftBlocked'))
                       return
                     }
+                    // A refused prompt keeps the panel open with the reason, as a
+                    // blocked composer does above; closing first would discard it.
                     void session.prompt([{ type: 'text', text: cand.text }], 'queue')
+                      .then(() => {
+                        setCandFeedback(null)
+                        setCandOpen(false)
+                      })
                       .catch((error: unknown) => {
                         setCandFeedback(error instanceof Error ? error.message : String(error))
                       })
+                    return
                   }
                   setCandFeedback(null)
                   setCandOpen(false)
