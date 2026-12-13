@@ -231,6 +231,9 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, t }: Tav
   // The script this session reads, not the first one the library lists: the
   // cursor buttons below write to whichever is shown, so a mismatch moved an
   // unrelated script's cursor.
+  // `scripts` is a `TavernScriptRecord[]` state whose only writer stores an array,
+  // so the non-array arm cannot be reached.
+  /* v8 ignore next -- the state is always an array */
   const activeScript = Array.isArray(scripts)
     ? scripts.find(s => s.id === projection?.scriptId)
     : undefined
