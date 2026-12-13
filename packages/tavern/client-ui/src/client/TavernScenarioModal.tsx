@@ -64,7 +64,7 @@ function toggleSelection(prev: string[], id: string): string[] {
  * 新建剧本与编辑剧本共用的表单弹窗：
  * 支持配置名称、剧情简介、默认角色卡（含现场导入）、默认预设、世界书、正则与剧本正文。
  */
-function TavernScenarioFormModal({
+export function TavernScenarioFormModal({
   mode,
   open,
   busy = false,
