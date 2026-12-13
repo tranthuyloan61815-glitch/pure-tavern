@@ -188,6 +188,10 @@ export function TavernStudioPanel({
               if (step === 0) return
               event.preventDefault()
               const next = tabs[(index + step + tabs.length) % tabs.length]
+              // `tabs` is a five-entry literal and `index` comes from its `map`, so
+              // the modulo always names an entry; the check satisfies the indexed
+              // access type.
+              /* v8 ignore next -- the modulo always names an existing tab */
               if (next === undefined) return
               setSubTab(next.key)
               document.getElementById(`tavern-studio-tab-${next.key}`)?.focus()
