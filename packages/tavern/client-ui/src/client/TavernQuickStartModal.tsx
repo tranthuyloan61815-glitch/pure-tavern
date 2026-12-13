@@ -93,6 +93,9 @@ export function TavernQuickStartModal({
 
   const handleStart = async () => {
     const api = sessions.tavern
+    // The button that calls this is disabled on the same condition, and React
+    // does not dispatch a click to a disabled button.
+    /* v8 ignore next -- the trigger button disables when this guard would return */
     if (api === undefined || fullCard === null) return
     setBusy(true)
     setErrorText(null)
@@ -141,7 +144,11 @@ export function TavernQuickStartModal({
       onClose={onClose}
       title={t('quickstart.title')}
       closeLabel={t('scenario.cancel')}
+      // A CSS module import is a proxy that answers a hashed name for every
+      // property, so neither class can be absent.
+      /* v8 ignore next -- a CSS module proxy answers every property */
       {...(css.quickStartModal !== undefined ? { className: css.quickStartModal } : {})}
+      /* v8 ignore next -- a CSS module proxy answers every property */
       {...(css.quickStartModalContent !== undefined ? { contentClassName: css.quickStartModalContent } : {})}
       footer={modalFooter}
     >
