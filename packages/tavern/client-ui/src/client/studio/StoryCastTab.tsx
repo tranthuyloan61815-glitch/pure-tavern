@@ -75,6 +75,9 @@ export function StoryCastTab({
   }
 
   const handleAiAssist = async (task: 'summarize' | 'cast', sourceText: string) => {
+    // Both callers sit behind a button disabled on the same expression, so a
+    // click can only arrive with non-blank text.
+    /* v8 ignore next -- both trigger buttons disable on a blank source */
     if (!sourceText.trim()) return
     setBusy(true)
     try {
