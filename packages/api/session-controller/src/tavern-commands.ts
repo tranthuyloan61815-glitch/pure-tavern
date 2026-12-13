@@ -115,6 +115,9 @@ export function resolveSwipeCandidateMessage(
         cardName: target.data.cardName,
         greetingIndex: swipeIndex,
         greetingTotal: bound.data.greetings.length,
+        // `swipeIndex` is a non-negative integer below this length, so the
+        // element exists; `noUncheckedIndexedAccess` is what asks for the `??`.
+        /* v8 ignore next -- the guard above keeps the index inside the array */
         content: textBlocks(bound.data.greetings[swipeIndex] ?? ''),
       })
     } else if (swipeIndex === target.data.greetingIndex) {
@@ -219,6 +222,9 @@ export async function executeBindCard(
       cardName: request.cardName,
       greetingIndex: initialGreetingIndex,
       greetingTotal: greetings.length,
+      // `initialGreetingIndex` is clamped to `greetings.length - 1` above and
+      // this branch has a non-empty list, so the element exists.
+      /* v8 ignore next -- the clamp above keeps the index inside the array */
       content: textBlocks(greetings[initialGreetingIndex] ?? ''),
     })
 
@@ -644,6 +650,9 @@ export async function executeImportClassicChat(
           ...(request.cardName === undefined ? {} : { cardName: request.cardName }),
           greetingIndex: activeIdx,
           greetingTotal: greetingSwipes.length,
+          // `activeIdx` is clamped to `greetingSwipes.length - 1` above and
+          // the list is non-empty here, so the element exists.
+          /* v8 ignore next -- the clamp above keeps the index inside the array */
           content: textBlocks(greetingSwipes[activeIdx] ?? entry.text),
         })
         batch.push([
@@ -690,6 +699,8 @@ export async function executeImportClassicChat(
       const swipes = entry.swipes && entry.swipes.length > 0 ? entry.swipes : [entry.text]
       const activeIndex = Math.min(Math.max(0, entry.swipeIndex ?? 0), swipes.length - 1)
       const primaryMsg = createAssistantMessage({
+        // The list is non-empty here, so index 0 exists.
+        /* v8 ignore next -- a non-empty array always holds index 0 */
         content: textBlocks(swipes[0] ?? entry.text),
         source: { provider: 'tavern-import', model: format },
       })
@@ -705,6 +716,8 @@ export async function executeImportClassicChat(
 
       for (let idx = 1; idx < swipes.length; idx++) {
         const swipeMsg = createAssistantMessage({
+          // The loop bound keeps `idx` inside the array.
+          /* v8 ignore next -- the loop bound keeps the index inside the array */
           content: textBlocks(swipes[idx] ?? ''),
           source: { provider: 'tavern-import', model: format },
         })
