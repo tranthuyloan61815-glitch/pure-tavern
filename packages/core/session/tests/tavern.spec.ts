@@ -336,6 +336,14 @@ describe('Pure Tavern core session events and projections', () => {
       data: { targetSeq: userEvent.seq, swipeIndex: 1.5, editor: 'user', message: user },
     }, context([userEvent.seq, assistantEvent.seq]))).toThrow(/swipeIndex must be a non-negative integer/)
 
+    // A negative integer reaches the range check past the integer check.
+    expect(() => tavernMessageEditedProjection.project({
+      seq: SessionSeq(99),
+      type: 'tavern/message-edited',
+      time: 0,
+      data: { targetSeq: userEvent.seq, swipeIndex: -1, editor: 'user', message: user },
+    }, context([userEvent.seq, assistantEvent.seq]))).toThrow(/swipeIndex must be a non-negative integer/)
+
     // A projected message needs a non-empty id, a role, a source kind, and array content.
     for (const broken of [
       { ...assistant, id: '' },
@@ -367,5 +375,173 @@ describe('Pure Tavern core session events and projections', () => {
         content: [{ type: 'text', text: 'Song begins.' }],
       }),
     }, { surfaceOp: 'append', sourceEventSeqs: [SessionSeq(0)] } as never)).toThrow(/embeds its content directly/)
+  })
+
+  it('projects a swipe whose target event is outside the window slice', () => {
+    const session = Session.create(SessionId('tavern-window-edge'))
+    const floor = session.append('assistant/message', {
+      turn: 1,
+      step: 1,
+      message: createAssistantMessage({
+        content: [{ type: 'text', text: 'A foaming mug.' }],
+        source: { provider: 'mock', model: 'mock-rp' },
+      }),
+      stream: [],
+    }, { surfaceOp: 'append' })
+
+    const message = createAssistantMessage({
+      content: [{ type: 'text', text: 'Another take.' }],
+      source: { provider: 'mock', model: 'mock-rp' },
+    })
+    // The surface names the target, but the window slice starts after it, so
+    // no event is readable for it and the role check has nothing to compare.
+    const context: SessionMessageProjectionContext = {
+      nodes: [floor.seq],
+      events: [],
+      baseSeq: SessionLogOffset(floor.seq + 1),
+      messages: new Map(),
+    }
+    const projected = tavernSwipeSelectedProjection.project({
+      seq: SessionSeq(99),
+      type: 'tavern/swipe-selected',
+      time: 0,
+      data: { targetSeq: floor.seq, swipeIndex: 0, message },
+    }, context)
+    expect(projected.get(floor.seq)).toEqual(message)
+  })
+
+  it('rejects a projected message that is not an object', () => {
+    const session = Session.create(SessionId('tavern-non-object'))
+    const floor = session.append('assistant/message', {
+      turn: 1,
+      step: 1,
+      message: createAssistantMessage({
+        content: [{ type: 'text', text: 'A foaming mug.' }],
+        source: { provider: 'mock', model: 'mock-rp' },
+      }),
+      stream: [],
+    }, { surfaceOp: 'append' })
+    const events = session.snapshotEvents()
+    const context: SessionMessageProjectionContext = {
+      nodes: [floor.seq],
+      events,
+      baseSeq: SessionLogOffset(events[0]!.seq),
+      messages: new Map(),
+    }
+
+    // A projection reads a durable event's payload, so a null or an array
+    // payload is what a malformed row would carry.
+    for (const broken of [null, ['not', 'an', 'object']]) {
+      expect(() => tavernSwipeSelectedProjection.project({
+        seq: SessionSeq(99),
+        type: 'tavern/swipe-selected',
+        time: 0,
+        data: { targetSeq: floor.seq, swipeIndex: 0, message: broken as never },
+      }, context)).toThrow(/projected message must be an object/)
+    }
+  })
+
+  it('rejects a swipe whose message is not an assistant role', () => {
+    const session = Session.create(SessionId('tavern-swipe-role'))
+    const floor = session.append('assistant/message', {
+      turn: 1,
+      step: 1,
+      message: createAssistantMessage({
+        content: [{ type: 'text', text: 'A foaming mug.' }],
+        source: { provider: 'mock', model: 'mock-rp' },
+      }),
+      stream: [],
+    }, { surfaceOp: 'append' })
+    const events = session.snapshotEvents()
+    const context: SessionMessageProjectionContext = {
+      nodes: [floor.seq],
+      events,
+      baseSeq: SessionLogOffset(events[0]!.seq),
+      messages: new Map(),
+    }
+    const user = createUserMessage({
+      content: [{ type: 'text', text: 'Two ales.' }],
+      source: { kind: 'tavern-edit', editor: 'user', baseKind: 'user' },
+    })
+
+    expect(() => tavernSwipeAddedProjection.project({
+      seq: SessionSeq(99),
+      type: 'tavern/swipe-added',
+      time: 0,
+      // The durable event type names an assistant message; the role guard is
+      // what rejects a row that carries another role.
+      data: { targetSeq: floor.seq, swipeIndex: 1, turn: 1, step: 1, activate: true, message: user as never },
+    }, context)).toThrow(/expected assistant role message, got "user"/)
+  })
+
+  it('rejects an edit whose target type carries no role', () => {
+    const session = Session.create(SessionId('tavern-uneditable'))
+    // A tool result joins the surface but names no projected message role, so
+    // it is not an editable floor.
+    const tool = session.append('tool/result', {
+      turn: 1,
+      step: 1,
+      message: {
+        id: 'tool-1',
+        role: 'tool',
+        content: [{ type: 'text', text: 'rolled 17' }],
+        source: { kind: 'tool', callId: 'call-1' },
+        toolCallId: 'call-1',
+      } as never,
+    }, { surfaceOp: 'append' })
+    const events = session.snapshotEvents()
+    const context: SessionMessageProjectionContext = {
+      nodes: [tool.seq],
+      events,
+      baseSeq: SessionLogOffset(events[0]!.seq),
+      messages: new Map(),
+    }
+    const message = createAssistantMessage({
+      content: [{ type: 'text', text: 'A foaming mug.' }],
+      source: { provider: 'mock', model: 'mock-rp' },
+    })
+
+    expect(() => tavernMessageEditedProjection.project({
+      seq: SessionSeq(99),
+      type: 'tavern/message-edited',
+      time: 0,
+      data: { targetSeq: tool.seq, editor: 'assistant', message },
+    }, context)).toThrow(/is not editable/)
+  })
+
+  it('projects an edit whose target event is outside the window slice', () => {
+    const session = Session.create(SessionId('tavern-edit-window-edge'))
+    const floor = session.append('assistant/message', {
+      turn: 1,
+      step: 1,
+      message: createAssistantMessage({
+        content: [{ type: 'text', text: 'A foaming mug.' }],
+        source: { provider: 'mock', model: 'mock-rp' },
+      }),
+      stream: [],
+    }, { surfaceOp: 'append' })
+
+    // The edited message keeps the floor's identity and takes a tavern-edit source.
+    const message = freezeMessage({
+      id: floor.data.message.id,
+      role: 'assistant',
+      content: [{ type: 'text', text: 'An edited reply.' }],
+      source: { kind: 'tavern-edit', editor: 'assistant', baseKind: 'assistant' },
+    })
+    // No window event names the target, so no role is expected and the edit
+    // projects the message it carries.
+    const context: SessionMessageProjectionContext = {
+      nodes: [floor.seq],
+      events: [],
+      baseSeq: SessionLogOffset(floor.seq + 1),
+      messages: new Map(),
+    }
+    const projected = tavernMessageEditedProjection.project({
+      seq: SessionSeq(99),
+      type: 'tavern/message-edited',
+      time: 0,
+      data: { targetSeq: floor.seq, editor: 'assistant', message },
+    }, context)
+    expect(projected.get(floor.seq)).toEqual(message)
   })
 })
