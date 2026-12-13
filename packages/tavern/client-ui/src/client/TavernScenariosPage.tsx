@@ -214,6 +214,9 @@ export function TavernScenariosPage({
   }, [deleting])
 
   const confirmDelete = useCallback(() => {
+    // The only caller is the confirm button, which `RiskConfirmation` disables
+    // on the same conditions: unacknowledged, or a delete already running.
+    /* v8 ignore next -- the confirm button disables on each condition of this guard */
     if (deleteTarget === null || !deleteAck || deleting) return
     setDeleting(true)
     setDeleteError(null)
