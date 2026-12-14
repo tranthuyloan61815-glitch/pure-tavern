@@ -387,6 +387,8 @@ declare module '@deepseek-ai/cordis' {
      * Receives `session.deriveMessages()` and lets Tavern prompt/world-info/regex
      * assemblers construct final outbound messages without polluting session logs.
      * @mode waterfall
+     * @param payload - the step being assembled: its derived messages and the
+     *   request facts surrounding them.
      */
     'agent/assemble-request'(
       this: Scoped<Agent>,

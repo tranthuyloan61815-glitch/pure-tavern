@@ -65,3 +65,28 @@ MVU 变量是一棵 JSON 树。世界书条目中的 `[initvar]` 块提供初始
 - [Pure Tavern 包映射](../../packages/tavern/README.zh.md)——三个包及其服务边。
 - [会话持久化子系统](persistence.zh.md)——这些事件追加到的事件日志。
 - [对话参考](conversation.zh.md)——聊天表面如何渲染这些事件产生的楼层。
+
+<!-- BEGIN GENERATED cordis-surface (gen-cordis-catalog.ts) — do not edit between markers -->
+
+<a id="cordis-surface"></a>
+
+## Cordis API
+
+Generated from source by `scripts/gen-cordis-catalog.ts` (verified fresh by `pnpm run verify-cordis-catalog` in doc-sync; regenerate with `pnpm run gen-cordis-catalog`) — the language sides differ only in locale-specific paired document paths. Signature blocks use a `ts cordis-catalog` fence and keep the original source JSDoc; dispatch modes are defined in the [primer](../cordis-primer.zh.md#dispatch-modes), and the framework-inherited `ctx` API lives in [cordis-api/inherited.md](../cordis-api/inherited.md).
+
+<a id="ctxtavern--taverndomainservice"></a>
+
+### `ctx.tavern` — `TavernDomainService`
+
+Cordis service integrating SillyTavern prompt orchestration, MVU settlement, and asset routes natively into DSH's event-sourced session & agent lifecycle.
+
+Source: [`packages/tavern/domain-engine/src/index.ts`](../../packages/tavern/domain-engine/src/index.ts)
+
+<a id="ctxtavernassets--tavernassetlibraryservice"></a>
+
+### `ctx.tavernAssets` — `TavernAssetLibraryService`
+
+Cordis Service exposing the local SillyTavern asset store (`cards`, `presets`, `worldbooks`, `regex`, `themes`, `quickReplies`, `scripts`, `memories`, `cast`, and `userProfile`).
+
+Source: [`packages/tavern/asset-library/src/index.ts`](../../packages/tavern/asset-library/src/index.ts)
+<!-- END GENERATED cordis-surface -->

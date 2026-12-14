@@ -859,6 +859,28 @@ Source: [`packages/core/agent/src/index.ts`](../../packages/core/agent/src/index
 
 ### `agent/*` events
 
+<a id="agentassemble-request--waterfall"></a>
+
+#### `agent/assemble-request` — waterfall
+
+Outbound LLM request message-list assembly waterfall. Receives `session.deriveMessages()` and lets Tavern prompt/world-info/regex assemblers construct final outbound messages without polluting session logs.
+
+```ts cordis-catalog
+/**
+ * Outbound LLM request message-list assembly waterfall.
+ * Receives `session.deriveMessages()` and lets Tavern prompt/world-info/regex
+ * assemblers construct final outbound messages without polluting session logs.
+ * @mode waterfall
+ * @param payload - the step being assembled: its derived messages and the
+ *   request facts surrounding them.
+ */
+'agent/assemble-request'( this: Scoped<Agent>, payload: { readonly agent: Agent readonly session: Session readonly turn: number readonly step: number readonly signal: AbortSignal readonly messages: readonly Message[] readonly header: EpochHeader readonly settlement?: TavernStepSettlementTarget }, next: () => Promise<readonly Message[]>, ): Promise<readonly Message[]>
+```
+
+Types: [EpochHeader](session.zh.md) · [Message](llm-streaming.zh.md) · [Scoped](scope.zh.md) · [Session](session.zh.md) · [TavernStepSettlementTarget](tavern.zh.md)
+
+Source: [`packages/core/agent/src/runtime-types.ts`](../../packages/core/agent/src/runtime-types.ts)
+
 <a id="agentassistant-stream--emit"></a>
 
 #### `agent/assistant-stream` — emit

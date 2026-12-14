@@ -3006,6 +3006,54 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'acknowledgement that cancellation was requested.',
       },
       {
+        signature: '@Remote(\'bindCard\') bindCard(request: SessionBindCardRequest): Promise<SessionBindCardValue>',
+        description: '绑定角色卡并发布或切换酒馆开场白楼层。',
+        parameters: [{ name: 'request', description: '角色卡标识、开场白列表及其预设、世界书与正则资产。' }],
+        returns: '绑定事件的序列号；请求不含开场白时不带开场白楼层序列号。',
+      },
+      {
+        signature: '@Remote(\'selectSwipe\') selectSwipe(request: SessionSelectSwipeRequest): Promise<SessionSelectSwipeValue>',
+        description: '在既有开场白或助手楼层切换激活候选分支（Swipe）。',
+        parameters: [{ name: 'request', description: '目标楼层序列号与要激活的候选分支索引。' }],
+        returns: '切换事件的序列号与生效的候选分支索引。',
+      },
+      {
+        signature: '@Remote(\'regenerateSwipe\') regenerateSwipe(request: SessionRegenerateSwipeRequest): Promise<SessionRegenerateSwipeValue>',
+        description: '无假消息触发重新生成，结算为目标楼层的新激活 Swipe。',
+        parameters: [{ name: 'request', description: '目标楼层序列号与可选的重生成指导文本。' }],
+        returns: '触发回执：目标楼层与本次生成将占用的候选分支索引。',
+      },
+      {
+        signature: '@Remote(\'continueMessage\') continueMessage(request: SessionContinueMessageRequest): Promise<SessionContinueMessageValue>',
+        description: '无假消息触发续写或从开场白继续生成下一轮回复。',
+        parameters: [{ name: 'request', description: '可选的目标楼层、候选分支索引，以及是否另起新一轮回复。' }],
+        returns: '触发回执。',
+      },
+      {
+        signature: '@Remote(\'editMessage\') editMessage(request: SessionEditMessageRequest): Promise<SessionEditMessageValue>',
+        description: '原地编辑指定楼层内容并保持序列位置不变。',
+        parameters: [{ name: 'request', description: '目标楼层序列号、替换文本、编辑视角与附件保留开关。' }],
+        returns: '编辑事件的序列号。',
+      },
+      {
+        signature: '@Remote(\'truncateToFloor\') truncateToFloor(request: SessionTruncateToFloorRequest): Promise<SessionTruncateToFloorValue>',
+        description: '执行 Epoch 保护的无墓碑物理截断（删除指定位置之后的楼层）。',
+        parameters: [{ name: 'request', description: '保留的事件数、期望的持久化代次与是否重新激活会话。' }],
+        returns: '截断后的持久化代次与实际保留的事件数。',
+      },
+      {
+        signature: '@Remote(\'forkAtSwipe\') forkAtSwipe(request: SessionForkAtSwipeRequest): Promise<SessionForkValue>',
+        description: '基于指定边界与激活候选分支（Swipe）克隆独立分支会话。',
+        parameters: [{ name: 'request', description: '可选的分支边界与候选分支选择。' }],
+        returns: '新建的子会话标识。',
+      },
+      {
+        signature: '@Remote(\'importClassicChat\') importClassicChat(request: SessionImportClassicChatRequest): Promise<SessionImportClassicChatValue>',
+        description: '无损导入 SillyTavern 经典 JSON/JSONL 记录。',
+        parameters: [{ name: 'request', description: '导入消息、角色卡信息与可选的目标会话标识。' }],
+        returns: '承载导入记录的会话标识与导入的楼层数。',
+      },
+      {
         signature: '@Remote events(request: SessionPageRequest, signal: AbortSignal): Promise<SessionEventsPage>',
         description: 'Read one cold-safe, message-aligned Session history page.',
         parameters: [{ name: 'request', description: 'durable address, optional fixed cut, backward cursor, and page budget.' }, { name: 'signal', description: 'cancellation for persistence reads.' }],
@@ -3179,6 +3227,11 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         description: 'Cold-read one session\'s projections from its complete log. Each unit is seeded from the identity-checked cached rows — the registry skips `apply` for the already-folded prefix (events at or below the row\'s `seq`) — and the refreshed checkpoint is written back (fail-soft, fire-and-forget), so the first cold read creates the cache row and later ones seed from it. The caller supplies the complete log in seq order: this service never consults the persistence layer.',
         parameters: [{ name: 'meta', description: 'the stored session header (identity witness).' }, { name: 'inheritedEventCount', description: 'exact inherited prefix length for projection initialization and identity.' }, { name: 'events', description: 'the session\'s complete log, in seq order.' }],
         returns: 'the projection cut at the log end.',
+      },
+      {
+        signature: 'async invalidate(id: SessionId): Promise<void>',
+        description: '清理指定会话的已持久化检查点缓存（在物理截断或回滚重建前调用），防止旧高位序列污染重放。',
+        parameters: [{ name: 'id', description: '要清理检查点缓存的会话标识。' }],
       },
     ],
   },
@@ -3450,6 +3503,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         description: 'Create an independent live session from an exact prefix of a live source. `boundary` is an inclusive source event seq; omitted means the source\'s current last event. An open tail receives synthetic tool results and step/turn closers with the forked cause. Closed steps and turns remain unchanged, including any failed tool calls already missing results. `inheritedEventCount` counts only copied source events, excluding these closers.',
         parameters: [{ name: 'source', description: 'Live source session object or id.' }, { name: 'boundary', description: 'Inclusive source event seq to fork through; omitted means the source\'s current last event, and omitted on an empty source forks an empty child.' }, { name: 'childSessionId', description: 'Optional child session id; omitted delegates to `SessionStore`\'s id policy.' }],
         returns: 'The created live child session.',
+      },
+      {
+        signature: 'forkAt( source: SessionForkSource, options?: { readonly boundary?: SessionSeq readonly childSessionId?: SessionId readonly swipeSelection?: TavernSwipeForkSelection }, ): Session',
+        description: '纯酒馆分支创建：围绕指定事件边界与激活候选分支（Swipe）克隆独立子会话， 保留父会话分支点之前的历史与变量状态而不回流修改父日志。',
+        parameters: [{ name: 'source', description: '提供分支起点历史的父会话或其标识。' }, { name: 'options', description: '可选的分支边界、子会话标识与候选分支选择。' }],
+        returns: '已写入继承历史并注册的子会话。',
       },
     ],
   },
@@ -4088,6 +4147,18 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'the post-waterfall assembly with ordered tool declarations and any complete prompt enforced.',
       },
     ],
+  },
+  {
+    key: 'tavern',
+    summary: 'Cordis service integrating SillyTavern prompt orchestration, MVU settlement, and asset routes natively into DSH\'s event-sourced session & agent lifecycle.',
+    description: 'Cordis service integrating SillyTavern prompt orchestration, MVU settlement, and asset routes natively into DSH\'s event-sourced session & agent lifecycle.',
+    methods: [],
+  },
+  {
+    key: 'tavernAssets',
+    summary: 'Cordis Service exposing the local SillyTavern asset store (`cards`, `presets`, `worldbooks`, `regex`, `themes`, `quickReplies`, `scripts`, `memories`, `cast`, and `userProfile`).',
+    description: 'Cordis Service exposing the local SillyTavern asset store (`cards`, `presets`, `worldbooks`, `regex`, `themes`, `quickReplies`, `scripts`, `memories`, `cast`, and `userProfile`).',
+    methods: [],
   },
   {
     key: 'terminalController',
@@ -4993,6 +5064,14 @@ export const EVENT_API: readonly EventApiEntry[] = [
     parameters: [{ name: 'sessionId', description: 'the session whose composition changed.' }, { name: 'agentPreset', description: 'the preset recorded by the committed selection.' }],
   },
   {
+    name: 'agent/assemble-request',
+    mode: 'waterfall',
+    signature: '\'agent/assemble-request\'( this: Scoped<Agent>, payload: { readonly agent: Agent readonly session: Session readonly turn: number readonly step: number readonly signal: AbortSignal readonly messages: readonly Message[] readonly header: EpochHeader readonly settlement?: TavernStepSettlementTarget }, next: () => Promise<readonly Message[]>, ): Promise<readonly Message[]>',
+    summary: 'Outbound LLM request message-list assembly waterfall.',
+    description: 'Outbound LLM request message-list assembly waterfall. Receives `session.deriveMessages()` and lets Tavern prompt/world-info/regex assemblers construct final outbound messages without polluting session logs.',
+    parameters: [{ name: 'payload', description: 'the step being assembled: its derived messages and the request facts surrounding them.' }],
+  },
+  {
     name: 'agent/assistant-stream',
     mode: 'emit',
     signature: '\'agent/assistant-stream\'(this: Scoped<Agent>, payload: { agent: Agent; frame: AssistantStreamFrame }): void',
@@ -5119,6 +5198,14 @@ export const EVENT_API: readonly EventApiEntry[] = [
     summary: 'One Agent changed running state.',
     description: 'One Agent changed running state.',
     parameters: [{ name: 'sessionId', description: 'Agent and Session identity.' }, { name: 'running', description: 'whether the Agent is running.' }],
+  },
+  {
+    name: 'api-session/workspace-attached',
+    mode: 'parallel',
+    signature: '\'api-session/workspace-attached\'(payload: { readonly session: Session readonly workspace: Workspace }): Promise<void> | void',
+    summary: '会话创建并绑定所属工作区（剧本）后的并发钩子，供酒馆领域引擎自动绑定剧本默认卡与设定。',
+    description: '会话创建并绑定所属工作区（剧本）后的并发钩子，供酒馆领域引擎自动绑定剧本默认卡与设定。',
+    parameters: [{ name: 'payload', description: '已绑定的会话及其所属工作区。' }],
   },
   {
     name: 'app-boot/config-reload',
@@ -5994,7 +6081,11 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'AssistantMessage',
-    declaration: 'export interface AssistantMessage extends MessageBase {\n    readonly role: \'assistant\';\n    readonly source: ModelMessageSource;\n}',
+    declaration: 'export interface AssistantMessage extends MessageBase {\n    readonly role: \'assistant\';\n    readonly source: AssistantMessageSource;\n}',
+  },
+  {
+    name: 'AssistantMessageSource',
+    declaration: 'export type AssistantMessageSource = ModelMessageSource | TavernGreetingMessageSource | TavernEditMessageSource | TavernImportMessageSource;',
   },
   {
     name: 'AssistantProviderMetadata',
@@ -7761,10 +7852,6 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface MessageRoleMap {\n    system: SystemMessage;\n    developer: DeveloperMessage;\n    user: UserMessage;\n    assistant: AssistantMessage;\n    tool: ToolResultMessage;\n}',
   },
   {
-    name: 'MessageSourceMap',
-    declaration: 'export interface MessageSourceMap {\n    user: {\n        kind: \'user\';\n    };\n    model: ModelMessageSource;\n    tool: ToolMessageSource;\n    \'system-prompt\': SystemPromptMessageSource;\n}',
-  },
-  {
     name: 'ModDefinition',
     declaration: 'export interface ModDefinition {\n    readonly name: string;\n    readonly version?: string;\n    readonly root?: string;\n    readonly options?: PluginOptions;\n    readonly register: ModRegister;\n}',
   },
@@ -8166,7 +8253,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'PreStepDecision',
-    declaration: 'export type PreStepDecision = {\n    kind: \'reject\';\n} | {\n    kind: \'enter\';\n    messages: UserMessage[];\n    startsRequestSeries?: true;\n};',
+    declaration: 'export type PreStepDecision = {\n    kind: \'reject\';\n} | {\n    kind: \'enter\';\n    messages: UserMessage[];\n    startsRequestSeries?: true;\n    allowEmptyPrompt?: true;\n    settlement?: TavernStepSettlementTarget;\n};',
   },
   {
     name: 'PreToolDecision',
@@ -8817,6 +8904,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export type SessionAvailability = \'live\' | \'persisted\';',
   },
   {
+    name: 'SessionBindCardRequest',
+    declaration: 'export interface SessionBindCardRequest {\n    readonly sessionId: SessionId;\n    readonly cardId: string;\n    readonly cardName: string;\n    readonly cardRevisionId?: string;\n    readonly greetings?: readonly string[];\n    readonly initialGreetingIndex?: number;\n    readonly presetId?: string;\n    readonly worldInfoIds?: readonly string[];\n    readonly regexIds?: readonly string[];\n    readonly characterBookName?: string;\n    readonly userName?: string;\n    readonly rebindGreeting?: boolean;\n}',
+  },
+  {
+    name: 'SessionBindCardValue',
+    declaration: 'export interface SessionBindCardValue {\n    readonly cardBoundSeq: number;\n    readonly greetingSeq?: number;\n}',
+  },
+  {
     name: 'SessionCancelRequest',
     declaration: 'export interface SessionCancelRequest {\n    readonly sessionId: SessionId;\n}',
   },
@@ -8833,6 +8928,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export type SessionChangeRequestsListener = (changeRequests: readonly SessionChangeRequest[]) => void;',
   },
   {
+    name: 'SessionContinueMessageRequest',
+    declaration: 'export interface SessionContinueMessageRequest {\n    readonly sessionId: SessionId;\n    readonly targetSeq?: number;\n    readonly swipeIndex?: number;\n    readonly replyAsNewTurn?: boolean;\n}',
+  },
+  {
+    name: 'SessionContinueMessageValue',
+    declaration: 'export interface SessionContinueMessageValue {\n    readonly accepted: true;\n}',
+  },
+  {
     name: 'SessionControlBaseline',
     declaration: 'export interface SessionControlBaseline {\n    readonly projections: Readonly<Record<SessionId, SessionProjectionBaseline>>;\n}',
   },
@@ -8847,6 +8950,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'SessionCreateValue',
     declaration: 'export interface SessionCreateValue {\n    readonly sessionId: SessionId;\n    readonly agentPreset?: string;\n}',
+  },
+  {
+    name: 'SessionEditMessageRequest',
+    declaration: 'export interface SessionEditMessageRequest {\n    readonly sessionId: SessionId;\n    readonly targetSeq: number;\n    readonly text: string;\n    readonly swipeIndex?: number;\n    readonly editor?: \'user\' | \'assistant\' | \'system\';\n    readonly preserveAttachments?: boolean;\n}',
+  },
+  {
+    name: 'SessionEditMessageValue',
+    declaration: 'export interface SessionEditMessageValue {\n    readonly seq: number;\n}',
   },
   {
     name: 'SessionEndInput',
@@ -8961,6 +9072,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface SessionFollowRequest extends Pick<SessionPageRequest, \'maxMessages\' | \'turnWindow\'> {\n    readonly address: SessionAddress;\n    readonly activate?: boolean;\n    readonly assistantStream?: true;\n}',
   },
   {
+    name: 'SessionForkAtSwipeRequest',
+    declaration: 'export interface SessionForkAtSwipeRequest {\n    readonly sessionId: SessionId;\n    readonly atSeq?: number;\n    readonly swipeSelection?: {\n        readonly targetSeq: number;\n        readonly swipeIndex: number;\n    };\n}',
+  },
+  {
     name: 'SessionForkRequest',
     declaration: 'export interface SessionForkRequest {\n    readonly sessionId: SessionId;\n    readonly atSeq?: number;\n    readonly allowMigration?: boolean;\n}',
   },
@@ -8974,7 +9089,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SessionHandle',
-    declaration: 'export interface SessionHandle extends AsyncDisposable {\n    readonly id: SessionId;\n    readonly header: SessionHeader;\n    readonly inheritedEventCount: SessionLogOffset;\n    readonly access: SessionAccess;\n    read(offset?: number, length?: number, options?: SessionHandleReadOptions): Promise<SessionHandleReadResult>;\n    append(events: readonly SessionEvent[], options?: SessionHandleAppendOptions): Promise<void>;\n    flush(options?: SessionHandleFlushOptions): Promise<void>;\n    close(): Promise<void>;\n}',
+    declaration: 'export interface SessionHandle extends AsyncDisposable {\n    readonly id: SessionId;\n    readonly header: SessionHeader;\n    readonly inheritedEventCount: SessionLogOffset;\n    readonly access: SessionAccess;\n    read(offset?: number, length?: number, options?: SessionHandleReadOptions): Promise<SessionHandleReadResult>;\n    append(events: readonly SessionEvent[], options?: SessionHandleAppendOptions): Promise<void>;\n    flush(options?: SessionHandleFlushOptions): Promise<void>;\n    readonly generation?: number;\n    truncateTo?(retainedCount: number, options?: SessionHandleTruncateOptions): Promise<SessionHandleTruncateResult>;\n    close(): Promise<void>;\n}',
   },
   {
     name: 'SessionHandleAppendOptions',
@@ -8993,6 +9108,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface SessionHandleReadResult {\n    readonly eventState: SessionSeedEventState;\n    readonly events: readonly SessionEvent[];\n}',
   },
   {
+    name: 'SessionHandleTruncateOptions',
+    declaration: 'export interface SessionHandleTruncateOptions {\n    readonly expectedGeneration?: number;\n    readonly signal?: AbortSignal;\n}',
+  },
+  {
+    name: 'SessionHandleTruncateResult',
+    declaration: 'export interface SessionHandleTruncateResult {\n    readonly generation: number;\n    readonly retainedCount: number;\n}',
+  },
+  {
     name: 'SessionHeader',
     declaration: 'export interface SessionHeader {\n    readonly version: typeof SESSION_FORMAT_VERSION;\n    readonly id: SessionId;\n    readonly createdAt: number;\n    readonly cwd?: string;\n    readonly parentSession?: SessionId;\n    readonly isSeeded: boolean;\n    readonly origin?: \'subagent\';\n    readonly delegationDepth?: number;\n    readonly agentPreset?: string;\n}',
   },
@@ -9003,6 +9126,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'SessionId',
     declaration: 'export type SessionId = Branded<\'SessionId\'>;',
+  },
+  {
+    name: 'SessionImportClassicChatRequest',
+    declaration: 'export interface SessionImportClassicChatRequest {\n    readonly sessionId?: SessionId;\n    readonly cwd?: string;\n    readonly format?: \'jsonl\' | \'json\';\n    readonly cardId?: string;\n    readonly cardName?: string;\n    readonly cardRevisionId?: string;\n    readonly greetings?: readonly string[];\n    readonly initialGreetingIndex?: number;\n    readonly presetId?: string;\n    readonly worldInfoIds?: readonly string[];\n    readonly regexIds?: readonly string[];\n    readonly messages: readonly TavernImportMessageInput[];\n}',
+  },
+  {
+    name: 'SessionImportClassicChatValue',
+    declaration: 'export interface SessionImportClassicChatValue {\n    readonly sessionId: SessionId;\n    readonly importedCount: number;\n}',
   },
   {
     name: 'SessionInspection',
@@ -9217,6 +9348,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface SessionReferenceMentionCandidate extends SessionReferenceCandidate {\n    mention: string;\n}',
   },
   {
+    name: 'SessionRegenerateSwipeRequest',
+    declaration: 'export interface SessionRegenerateSwipeRequest {\n    readonly sessionId: SessionId;\n    readonly targetSeq: number;\n    readonly guidance?: string;\n}',
+  },
+  {
+    name: 'SessionRegenerateSwipeValue',
+    declaration: 'export interface SessionRegenerateSwipeValue {\n    readonly accepted: true;\n    readonly targetSeq: number;\n    readonly swipeIndex: number;\n}',
+  },
+  {
     name: 'SessionRenameRequest',
     declaration: 'export interface SessionRenameRequest {\n    readonly sessionId: SessionId;\n    readonly title: string;\n}',
   },
@@ -9271,6 +9410,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'SessionSelectModelValue',
     declaration: 'export interface SessionSelectModelValue {\n    readonly selected: ModelSelection;\n}',
+  },
+  {
+    name: 'SessionSelectSwipeRequest',
+    declaration: 'export interface SessionSelectSwipeRequest {\n    readonly sessionId: SessionId;\n    readonly targetSeq: number;\n    readonly swipeIndex: number;\n}',
+  },
+  {
+    name: 'SessionSelectSwipeValue',
+    declaration: 'export interface SessionSelectSwipeValue {\n    readonly seq: number;\n    readonly swipeIndex: number;\n}',
   },
   {
     name: 'SessionSeq',
@@ -9371,6 +9518,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'SessionTitleUserMessage',
     declaration: 'export interface SessionTitleUserMessage {\n    readonly seq: SessionSeq;\n    readonly text: string;\n}',
+  },
+  {
+    name: 'SessionTruncateToFloorRequest',
+    declaration: 'export interface SessionTruncateToFloorRequest {\n    readonly sessionId: SessionId;\n    readonly retainedCount: number;\n    readonly expectedGeneration?: number;\n    readonly reactivate?: boolean;\n}',
+  },
+  {
+    name: 'SessionTruncateToFloorValue',
+    declaration: 'export interface SessionTruncateToFloorValue {\n    readonly generation: number;\n    readonly retainedCount: number;\n}',
   },
   {
     name: 'SessionUpdateQueueRequest',
@@ -9886,11 +10041,11 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SurfaceEventType',
-    declaration: 'export type SurfaceEventType = \'system/message\' | \'developer/message\' | \'user/message\' | \'assistant/message\' | \'tool/result\';',
+    declaration: 'export type SurfaceEventType = \'system/message\' | \'developer/message\' | \'user/message\' | \'assistant/message\' | \'tool/result\' | \'tavern/greeting\';',
   },
   {
     name: 'SurfaceIntent',
-    declaration: 'export type SurfaceIntent<T extends SurfaceEventType = SurfaceEventType> = {\n    surfaceOp: SurfaceOp;\n} & (T extends \'assistant/message\' ? {\n    sourceEventSeqs?: never;\n} : {\n    sourceEventSeqs?: SessionSeq[];\n});',
+    declaration: 'export type SurfaceIntent<T extends SurfaceEventType = SurfaceEventType> = {\n    surfaceOp: SurfaceOp;\n} & (T extends \'assistant/message\' | \'tavern/greeting\' ? {\n    sourceEventSeqs?: never;\n} : {\n    sourceEventSeqs?: SessionSeq[];\n});',
   },
   {
     name: 'SurfaceOp',
@@ -9902,7 +10057,11 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SystemMessage',
-    declaration: 'export interface SystemMessage extends MessageBase {\n    readonly role: \'system\';\n    readonly source: MessageSourceMap[\'system-prompt\'];\n}',
+    declaration: 'export interface SystemMessage extends MessageBase {\n    readonly role: \'system\';\n    readonly source: SystemMessageSource;\n}',
+  },
+  {
+    name: 'SystemMessageSource',
+    declaration: 'export type SystemMessageSource = SystemPromptMessageSource | TavernEditMessageSource | TavernImportMessageSource;',
   },
   {
     name: 'SystemPrompt',
@@ -9923,6 +10082,30 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'TableValueOf',
     declaration: 'export type TableValueOf<S extends DomainSpec, N extends keyof S[\'tables\']> = S[\'tables\'][N] extends DomainTableSpec<string, infer V> ? V : never;',
+  },
+  {
+    name: 'TavernEditMessageSource',
+    declaration: 'export interface TavernEditMessageSource {\n    readonly kind: \'tavern-edit\';\n    readonly editor: \'user\' | \'assistant\' | \'system\';\n    readonly baseKind?: string;\n}',
+  },
+  {
+    name: 'TavernGreetingMessageSource',
+    declaration: 'export interface TavernGreetingMessageSource {\n    readonly kind: \'tavern-greeting\';\n    readonly cardId: string;\n    readonly cardName?: string;\n    readonly greetingIndex: number;\n    readonly greetingTotal: number;\n}',
+  },
+  {
+    name: 'TavernImportMessageInput',
+    declaration: 'export interface TavernImportMessageInput {\n    readonly role: \'user\' | \'assistant\' | \'system\';\n    readonly text: string;\n    readonly name?: string;\n    readonly swipes?: readonly string[];\n    readonly swipeIndex?: number;\n}',
+  },
+  {
+    name: 'TavernImportMessageSource',
+    declaration: 'export interface TavernImportMessageSource {\n    readonly kind: \'tavern-import\';\n    readonly format: \'jsonl\' | \'json\';\n    readonly cardName?: string;\n}',
+  },
+  {
+    name: 'TavernStepSettlementTarget',
+    declaration: 'export type TavernStepSettlementTarget = {\n    readonly kind: \'append\';\n} | {\n    readonly kind: \'swipe\';\n    readonly targetSeq: SessionSeq;\n    readonly swipeIndex: number;\n    readonly guidance?: string;\n} | {\n    readonly kind: \'continue\';\n    readonly targetSeq: SessionSeq;\n    readonly swipeIndex?: number;\n};',
+  },
+  {
+    name: 'TavernSwipeForkSelection',
+    declaration: 'export interface TavernSwipeForkSelection {\n    readonly targetSeq: SessionSeqType;\n    readonly swipeIndex: number;\n    readonly message: AssistantMessage;\n}',
   },
   {
     name: 'TeamTaskAction',

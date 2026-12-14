@@ -65,3 +65,28 @@ World Info sets with more than twelve enabled non-constant entries are prescreen
 - [Pure Tavern package map](../../packages/tavern/README.md) — the three packages and their service edges.
 - [Session persistence subsystem](persistence.md) — the event log these events are appended to.
 - [Conversation reference](conversation.md) — how the chat surface renders the floors these events produce.
+
+<!-- BEGIN GENERATED cordis-surface (gen-cordis-catalog.ts) — do not edit between markers -->
+
+<a id="cordis-surface"></a>
+
+## Cordis API
+
+Generated from source by `scripts/gen-cordis-catalog.ts` (verified fresh by `pnpm run verify-cordis-catalog` in doc-sync; regenerate with `pnpm run gen-cordis-catalog`) — the language sides differ only in locale-specific paired document paths. Signature blocks use a `ts cordis-catalog` fence and keep the original source JSDoc; dispatch modes are defined in the [primer](../cordis-primer.md#dispatch-modes), and the framework-inherited `ctx` API lives in [cordis-api/inherited.md](../cordis-api/inherited.md).
+
+<a id="ctxtavern--taverndomainservice"></a>
+
+### `ctx.tavern` — `TavernDomainService`
+
+Cordis service integrating SillyTavern prompt orchestration, MVU settlement, and asset routes natively into DSH's event-sourced session & agent lifecycle.
+
+Source: [`packages/tavern/domain-engine/src/index.ts`](../../packages/tavern/domain-engine/src/index.ts)
+
+<a id="ctxtavernassets--tavernassetlibraryservice"></a>
+
+### `ctx.tavernAssets` — `TavernAssetLibraryService`
+
+Cordis Service exposing the local SillyTavern asset store (`cards`, `presets`, `worldbooks`, `regex`, `themes`, `quickReplies`, `scripts`, `memories`, `cast`, and `userProfile`).
+
+Source: [`packages/tavern/asset-library/src/index.ts`](../../packages/tavern/asset-library/src/index.ts)
+<!-- END GENERATED cordis-surface -->

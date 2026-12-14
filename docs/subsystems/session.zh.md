@@ -1009,6 +1009,62 @@ workspaceDesktop(): { name: string; available: boolean; fileManager: 'finder' | 
 @Remote('cancel') cancel(request: SessionCancelRequest): SessionCancelValue
 
 /**
+ * 绑定角色卡并发布或切换酒馆开场白楼层。
+ * @param request - 角色卡标识、开场白列表及其预设、世界书与正则资产。
+ * @returns 绑定事件的序列号；请求不含开场白时不带开场白楼层序列号。
+ */
+@Remote('bindCard') bindCard(request: SessionBindCardRequest): Promise<SessionBindCardValue>
+
+/**
+ * 在既有开场白或助手楼层切换激活候选分支（Swipe）。
+ * @param request - 目标楼层序列号与要激活的候选分支索引。
+ * @returns 切换事件的序列号与生效的候选分支索引。
+ */
+@Remote('selectSwipe') selectSwipe(request: SessionSelectSwipeRequest): Promise<SessionSelectSwipeValue>
+
+/**
+ * 无假消息触发重新生成，结算为目标楼层的新激活 Swipe。
+ * @param request - 目标楼层序列号与可选的重生成指导文本。
+ * @returns 触发回执：目标楼层与本次生成将占用的候选分支索引。
+ */
+@Remote('regenerateSwipe') regenerateSwipe(request: SessionRegenerateSwipeRequest): Promise<SessionRegenerateSwipeValue>
+
+/**
+ * 无假消息触发续写或从开场白继续生成下一轮回复。
+ * @param request - 可选的目标楼层、候选分支索引，以及是否另起新一轮回复。
+ * @returns 触发回执。
+ */
+@Remote('continueMessage') continueMessage(request: SessionContinueMessageRequest): Promise<SessionContinueMessageValue>
+
+/**
+ * 原地编辑指定楼层内容并保持序列位置不变。
+ * @param request - 目标楼层序列号、替换文本、编辑视角与附件保留开关。
+ * @returns 编辑事件的序列号。
+ */
+@Remote('editMessage') editMessage(request: SessionEditMessageRequest): Promise<SessionEditMessageValue>
+
+/**
+ * 执行 Epoch 保护的无墓碑物理截断（删除指定位置之后的楼层）。
+ * @param request - 保留的事件数、期望的持久化代次与是否重新激活会话。
+ * @returns 截断后的持久化代次与实际保留的事件数。
+ */
+@Remote('truncateToFloor') truncateToFloor(request: SessionTruncateToFloorRequest): Promise<SessionTruncateToFloorValue>
+
+/**
+ * 基于指定边界与激活候选分支（Swipe）克隆独立分支会话。
+ * @param request - 可选的分支边界与候选分支选择。
+ * @returns 新建的子会话标识。
+ */
+@Remote('forkAtSwipe') forkAtSwipe(request: SessionForkAtSwipeRequest): Promise<SessionForkValue>
+
+/**
+ * 无损导入 SillyTavern 经典 JSON/JSONL 记录。
+ * @param request - 导入消息、角色卡信息与可选的目标会话标识。
+ * @returns 承载导入记录的会话标识与导入的楼层数。
+ */
+@Remote('importClassicChat') importClassicChat(request: SessionImportClassicChatRequest): Promise<SessionImportClassicChatValue>
+
+/**
  * Read one cold-safe, message-aligned Session history page.
  * @param request - durable address, optional fixed cut, backward cursor, and page budget.
  * @param signal - cancellation for persistence reads.
@@ -1248,6 +1304,15 @@ list(): Session[]
  * @returns The created live child session.
  */
 fork(source: SessionForkSource, boundary?: SessionSeq, childSessionId?: SessionId): Session
+
+/**
+ * 纯酒馆分支创建：围绕指定事件边界与激活候选分支（Swipe）克隆独立子会话，
+ * 保留父会话分支点之前的历史与变量状态而不回流修改父日志。
+ * @param source - 提供分支起点历史的父会话或其标识。
+ * @param options - 可选的分支边界、子会话标识与候选分支选择。
+ * @returns 已写入继承历史并注册的子会话。
+ */
+forkAt( source: SessionForkSource, options?: { readonly boundary?: SessionSeq readonly childSessionId?: SessionId readonly swipeSelection?: TavernSwipeForkSelection }, ): Session
 ```
 
 Types: [CreateSessionOptions](persistence.zh.md) · [PrepareSessionOptions](persistence.zh.md) · [SessionId](core.zh.md)
@@ -1354,6 +1419,25 @@ One Agent changed running state.
 Types: [SessionId](core.zh.md)
 
 Source: [`packages/api/session-controller/src/types.ts`](../../packages/api/session-controller/src/types.ts)
+
+<a id="api-sessionworkspace-attached--parallel"></a>
+
+#### `api-session/workspace-attached` — parallel
+
+会话创建并绑定所属工作区（剧本）后的并发钩子，供酒馆领域引擎自动绑定剧本默认卡与设定。
+
+```ts cordis-catalog
+/**
+ * 会话创建并绑定所属工作区（剧本）后的并发钩子，供酒馆领域引擎自动绑定剧本默认卡与设定。
+ * @mode parallel
+ * @param payload - 已绑定的会话及其所属工作区。
+ */
+'api-session/workspace-attached'(payload: { readonly session: Session readonly workspace: Workspace }): Promise<void> | void
+```
+
+Types: [Workspace](workspace.zh.md)
+
+Source: [`packages/api/session-controller/src/index.ts`](../../packages/api/session-controller/src/index.ts)
 
 <a id="session-events"></a>
 

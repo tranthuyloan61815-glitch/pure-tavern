@@ -160,6 +160,8 @@ export const SERVICE_PAGE: Record<string, string> = {
   workspaceChanges: 'deliverables.md',
   terminalController: 'workspace.md',
   directoryPickerController: 'workspace.md',
+  tavern: 'tavern.md',
+  tavernAssets: 'tavern.md',
 }
 
 /**
@@ -302,6 +304,8 @@ export const EVENT_WALK_EXEMPTIONS: Record<string, string> = {
   'slash/input-insert-text': 'client-face slash-input protocol — packages/client/ui-input-trigger/README.md owns the API',
   'slots/changed': 'client-face slot invalidation signal — packages/client/ui-renderer/README.md owns the API',
   'theme/change': 'client-face theme switch signal — packages/client/ui-theme/README.md owns the API',
+  'tavern/open-mvu': 'client-face Pure Tavern MVU panel request — packages/tavern/client-ui/README.md owns the API',
+  'tavern/open-studio': 'client-face Pure Tavern studio panel request — packages/tavern/client-ui/README.md owns the API',
 }
 
 /**
@@ -406,6 +410,7 @@ export const LINK_MAP: Readonly<Record<string, string>> = {
   AgentOptions: 'core.md',
   TurnBoundaryProjection: 'core.md',
   AgentStatus: 'core.md',
+  TavernStepSettlementTarget: 'tavern.md',
   AssistantStreamFrame: 'core.md',
   ContentBlock: 'llm-streaming.md',
   CreateAgentOptions: 'core.md',
@@ -1157,6 +1162,22 @@ export const TYPE_LINK_EXEMPTIONS: Readonly<Record<string, string>> = {
   AgentTerminalRequest: 'Agent terminal allocation fields are owned by packages/api/terminal-controller/README.md',
   TerminalScreenRequest: 'Browser terminal screen reads are owned by packages/api/terminal-controller/README.md',
   TerminalScreenPage: 'Browser terminal screen reads are owned by packages/api/terminal-controller/README.md',
+  SessionBindCardRequest: 'Pure Tavern bind-card request fields are owned by packages/api/session-controller/src/types.ts',
+  SessionBindCardValue: 'Pure Tavern bind-card results are owned by packages/api/session-controller/src/types.ts',
+  SessionSelectSwipeRequest: 'Pure Tavern swipe-selection request fields are owned by packages/api/session-controller/src/types.ts',
+  SessionSelectSwipeValue: 'Pure Tavern swipe-selection results are owned by packages/api/session-controller/src/types.ts',
+  SessionRegenerateSwipeRequest: 'Pure Tavern regenerate request fields are owned by packages/api/session-controller/src/types.ts',
+  SessionRegenerateSwipeValue: 'Pure Tavern regenerate receipts are owned by packages/api/session-controller/src/types.ts',
+  SessionContinueMessageRequest: 'Pure Tavern continue request fields are owned by packages/api/session-controller/src/types.ts',
+  SessionContinueMessageValue: 'Pure Tavern continue receipts are owned by packages/api/session-controller/src/types.ts',
+  SessionEditMessageRequest: 'Pure Tavern edit request fields are owned by packages/api/session-controller/src/types.ts',
+  SessionEditMessageValue: 'Pure Tavern edit results are owned by packages/api/session-controller/src/types.ts',
+  SessionTruncateToFloorRequest: 'Pure Tavern truncate request fields are owned by packages/api/session-controller/src/types.ts',
+  SessionTruncateToFloorValue: 'Pure Tavern truncate results are owned by packages/api/session-controller/src/types.ts',
+  SessionForkAtSwipeRequest: 'Pure Tavern fork request fields are owned by packages/api/session-controller/src/types.ts',
+  SessionImportClassicChatRequest: 'Pure Tavern classic-chat import request fields are owned by packages/api/session-controller/src/types.ts',
+  SessionImportClassicChatValue: 'Pure Tavern classic-chat import results are owned by packages/api/session-controller/src/types.ts',
+  TavernSwipeForkSelection: 'Pure Tavern fork swipe selection is owned by packages/core/session/src/fork.ts',
 }
 
 /** Repository data policy consumed by the Cordis catalog projector. */

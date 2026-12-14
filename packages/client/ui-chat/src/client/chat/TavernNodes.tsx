@@ -12,9 +12,17 @@ import css from './TavernNodes.module.css'
 
 declare module '@deepseek-ai/cordis' {
   interface Events {
-    /** 请求打开右侧 MVU 状态检查与手动编辑面板。 */
+    /**
+     * 请求打开右侧 MVU 状态检查与手动编辑面板。
+     * @mode emit
+     * @param sessionId - 要打开面板的会话标识。
+     */
     'tavern/open-mvu'(sessionId: SessionId): void
-    /** 请求打开右侧酒馆资产与世界工作室面板。 */
+    /**
+     * 请求打开右侧酒馆资产与世界工作室面板。
+     * @mode emit
+     * @param sessionId - 要打开面板的会话标识。
+     */
     'tavern/open-studio'(sessionId: SessionId): void
   }
 }

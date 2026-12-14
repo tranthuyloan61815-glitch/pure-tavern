@@ -1523,6 +1523,9 @@ export class SessionStore extends Service {
   /**
    * 纯酒馆分支创建：围绕指定事件边界与激活候选分支（Swipe）克隆独立子会话，
    * 保留父会话分支点之前的历史与变量状态而不回流修改父日志。
+   * @param source - 提供分支起点历史的父会话或其标识。
+   * @param options - 可选的分支边界、子会话标识与候选分支选择。
+   * @returns 已写入继承历史并注册的子会话。
    */
   forkAt(
     source: SessionForkSource,

@@ -397,6 +397,7 @@ export class SessionProjectionCache extends Service {
 
   /**
    * 清理指定会话的已持久化检查点缓存（在物理截断或回滚重建前调用），防止旧高位序列污染重放。
+   * @param id - 要清理检查点缓存的会话标识。
    */
   async invalidate(id: SessionId): Promise<void> {
     const table = this.table
