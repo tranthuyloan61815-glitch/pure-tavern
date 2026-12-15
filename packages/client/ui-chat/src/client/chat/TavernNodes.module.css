@@ -163,27 +163,66 @@
   font-size: 11px;
 }
 
-.mvuPill {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 22px;
-  padding: 0 8px;
+/* In-flow MVU state panel at an assistant floor's tail: read as part of the reply, not as toolbar chrome. */
+.mvuStatus {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
   border: 0.5px solid var(--dsw-alias-border-l2);
-  border-radius: 999px;
-  corner-shape: round;
-
-  background: transparent;
-  color: var(--dsw-alias-label-secondary);
-  font-size: 11px;
-  cursor: pointer;
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-layer-1, transparent);
 }
 
-@media (hover: hover) {
-  .mvuPill:hover {
-    background: var(--dsw-alias-interactive-bg-hover);
-    color: var(--dsw-alias-label-primary);
-  }
+.mvuStatusHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.mvuStatusSummary {
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--dsw-alias-label-primary);
+}
+
+.mvuStatusTable {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.mvuStatusTable th,
+.mvuStatusTable td {
+  text-align: left;
+  padding: 3px 6px;
+}
+
+.mvuStatusTable th {
+  font-weight: 500;
+  color: var(--dsw-alias-label-tertiary);
+  border-bottom: 0.5px solid var(--dsw-alias-border-l2);
+}
+
+.mvuStatusTable tbody tr + tr td {
+  border-top: 0.5px solid var(--dsw-alias-border-l2);
+}
+
+.mvuStatusKey {
+  font-family: var(--dsw-font-mono, ui-monospace, monospace);
+  color: var(--dsw-alias-label-secondary);
+}
+
+.mvuStatusVal {
+  font-family: var(--dsw-font-mono, ui-monospace, monospace);
+  color: var(--dsw-alias-label-primary);
+  text-align: right;
 }
 
 .editorBox {

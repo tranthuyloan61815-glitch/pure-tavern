@@ -9,6 +9,7 @@ import type { ChatNodeViewProps } from '../src/client/contract/slots.ts'
 import type { ChatNodeStore } from '../src/client/contract/snapshot.ts'
 import { AssistantMarkdown } from '../src/client/chat/AssistantMarkdown.tsx'
 import { TavernCardBannerView, TavernGreetingNodeView, type TavernFloorHost } from '../src/client/chat/TavernNodes.tsx'
+import { flattenMvuVariables, TavernMvuStatus } from '../src/client/chat/TavernMvuStatus.tsx'
 import { TavernFloorProjector } from '../src/client/conversation-nodes/tavern.ts'
 import { zh } from '../src/client/locale.ts'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
@@ -175,7 +176,7 @@ describe('Pure Tavern ui-chat components & projector', () => {
     expect(nextGreeting.data.tavernFloor.mvuSummary).toBe('体力 90')
   })
 
-  it('renders greeting toolbar actions: swipe switch, edit, MVU badge, and two-step rollback', async () => {
+  it('renders greeting toolbar actions: swipe switch, edit, in-flow MVU state panel, and two-step rollback', async () => {
     const t = makeTranslate(zh)
     const {
       host,
@@ -183,7 +184,6 @@ describe('Pure Tavern ui-chat components & projector', () => {
       continueMessageSpy,
       editMessageSpy,
       truncateToFloorSpy,
-      openMvu,
     } = makeHost()
     const node = makeGreetingNode()
 
@@ -224,9 +224,13 @@ describe('Pure Tavern ui-chat components & projector', () => {
       replyAsNewTurn: true,
     })
 
-    // 3. 点击 MVU 徽章展开右侧面板
-    fireEvent.click(view.getByText('MVU · 好感度 +1'))
-    expect(openMvu).toHaveBeenCalledWith('sess-1')
+    // 3. MVU 状态面板直接出现在正文流内（不再藏在工具条的 pill 按钮后面）
+    expect(view.getByText('状态 · 本轮结算')).toBeDefined()
+    expect(view.getByText('好感度 +1')).toBeDefined()
+    expect(view.getByText('变量路径')).toBeDefined()
+    expect(view.getByText('当前值')).toBeDefined()
+    expect(view.getByText('$.affection')).toBeDefined()
+    expect(view.getByText('1')).toBeDefined()
 
     // 4. 原地编辑并保存
     fireEvent.click(view.getByText('编辑'))
@@ -373,5 +377,30 @@ describe('Pure Tavern ui-chat components & projector', () => {
     expect(styleEl?.textContent).toContain('.txt')
     expect(styleEl?.textContent).toContain('dsh-tv-')
     expect(view.container.querySelector('#chat-ui-ruka8x2z .content-box .tk-r')?.textContent).toContain('⭐☆☆☆☆')
+  })
+
+  it('flattens a committed variable tree into scalar rows and renders the in-flow MVU panel', () => {
+    const t = makeTranslate(zh)
+    expect(flattenMvuVariables({ affection: 42, scene: { time: 'Thu', rain: true }, inventory: ['旧信'] })).toEqual([
+      { path: '$.affection', value: '42' },
+      { path: '$.scene.time', value: '"Thu"' },
+      { path: '$.scene.rain', value: 'true' },
+      { path: '$.inventory', value: '["旧信"]' },
+    ])
+
+    // Nothing committed on this branch means no chrome at all.
+    const blank = render(<TavernMvuStatus t={t} />)
+    expect(blank.container.querySelector('[data-tavern-mvu-status]')).toBeNull()
+
+    // A summary alone renders the line without a variable table.
+    const summaryOnly = render(<TavernMvuStatus summary="好感度 +1" t={t} />)
+    expect(summaryOnly.getByText('好感度 +1')).toBeDefined()
+    expect(summaryOnly.container.querySelector('table')).toBeNull()
+
+    // Variables without a summary fall back to the localized updated label.
+    const varsOnly = render(<TavernMvuStatus variables={{ affection: 42 }} t={t} />)
+    expect(varsOnly.getByText('变量已更新')).toBeDefined()
+    expect(varsOnly.getByText('$.affection')).toBeDefined()
+    expect(varsOnly.getByText('42')).toBeDefined()
   })
 })

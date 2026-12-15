@@ -8,6 +8,7 @@ import type { ChatNodeViewProps, ChatViewSlotProps, UsePresentation } from '../c
 import type { AssistantBlock } from '../contract/snapshot.ts'
 import type { ChatPresentationPolicy } from '../presentation-policy.ts'
 import { AssistantMarkdown } from './AssistantMarkdown.tsx'
+import { TavernMvuStatus } from './TavernMvuStatus.tsx'
 import css from './TavernNodes.module.css'
 
 declare module '@deepseek-ai/cordis' {
@@ -258,6 +259,9 @@ export const TavernFloorToolbar = memo(function TavernFloorToolbar({
 
   return (
     <div className={css.toolbar} data-tavern-floor={floor.targetSeq}>
+      {role !== 'user' && (
+        <TavernMvuStatus summary={floor.mvuSummary} variables={floor.mvuVariables} t={t} />
+      )}
       <div className={`${css.toolbarRow} ${align === 'end' ? css.toolbarAlignEnd : ''}`}>
         {showSwipeCluster && (
           <div className={css.swipeCluster}>
@@ -373,15 +377,6 @@ export const TavernFloorToolbar = memo(function TavernFloorToolbar({
           <span className={css.editedTag}>{t('tavern.edited')}</span>
         )}
 
-        {(floor.mvuSummary !== undefined || floor.mvuVariables !== undefined) && (
-          <button
-            type="button"
-            className={css.mvuPill}
-            onClick={() => { host.openMvu(host.sessionId) }}
-          >
-            {t('tavern.mvuPill', { label: floor.mvuSummary ?? t('tavern.mvuUpdated') })}
-          </button>
-        )}
       </div>
 
       {editing && (
