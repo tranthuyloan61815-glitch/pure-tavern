@@ -147,14 +147,39 @@ describe('world book entry save', () => {
 
     const body = JSON.parse((fetchMock.mock.calls[0]![1] as RequestInit).body as string) as {
       id?: string
+      enabled?: boolean
       entries: { comment: string; keys: string[]; constant: boolean }[]
     }
     expect(body.id).toBe('b1')
+    // Appending to an existing book keeps its enabled flag.
+    expect(body.enabled).toBe(true)
     // The existing entry is kept and the new one appended.
     expect(body.entries).toHaveLength(2)
     expect(body.entries[1]!.keys).toEqual([])
     expect(body.entries[1]!.constant).toBe(true)
     expect(body.entries[1]!.comment).toBe('词条')
+  })
+
+  it('appending to a disabled existing book keeps it disabled', async () => {
+    const fetchMock = stubFetch(() => Promise.resolve(new Response('{"book":{}}', { status: 200 })))
+    const { container } = renderTab({ worldBooks: [book({ id: 'b1', name: '停用书', enabled: false })] })
+
+    fireEvent.change(inputWith(container, '世界书名称'), { target: { value: '停用书' } })
+    fireEvent.change(inputWith(container, '触发关键词 (逗号分隔)'), { target: { value: '钥匙' } })
+    fireEvent.change(container.querySelector('textarea')!, { target: { value: '新词条' } })
+    await act(async () => {
+      fireEvent.click(buttonWith(container, '添加并保存词条'))
+      await Promise.resolve()
+    })
+
+    const body = JSON.parse((fetchMock.mock.calls[0]![1] as RequestInit).body as string) as {
+      id?: string
+      enabled?: boolean
+      entries: unknown[]
+    }
+    expect(body.id).toBe('b1')
+    expect(body.enabled).toBe(false)
+    expect(body.entries).toHaveLength(2)
   })
 
   it('falls back to the default book name when the field is blank', async () => {
@@ -211,6 +236,59 @@ describe('world book entry save', () => {
 })
 
 describe('world book list', () => {
+  it('shows the enabled state of each book and toggles it without resending entries', async () => {
+    const fetchMock = stubFetch(() => Promise.resolve(new Response('{"book":{"id":"b1"}}', { status: 200 })))
+    const { container, onReload } = renderTab({
+      worldBooks: [
+        book({ id: 'b1', name: '启用的书', enabled: true }),
+        book({ id: 'b2', name: '停用的书', enabled: false }),
+      ],
+    })
+    const boxes = [...container.querySelectorAll('input[aria-label="启用"]')] as HTMLInputElement[]
+    expect(boxes).toHaveLength(2)
+    expect(boxes[0]!.checked).toBe(true)
+    expect(boxes[1]!.checked).toBe(false)
+
+    await act(async () => {
+      fireEvent.click(boxes[1]!)
+      await Promise.resolve()
+    })
+    await waitFor(() => { expect(onReload).toHaveBeenCalled() })
+    expect((fetchMock.mock.calls[0]![1] as RequestInit).method).toBe('POST')
+    const body = JSON.parse((fetchMock.mock.calls[0]![1] as RequestInit).body as string) as Record<string, unknown>
+    expect(body).toEqual({ id: 'b2', name: '停用的书', enabled: true })
+
+    await act(async () => {
+      fireEvent.click(boxes[0]!)
+      await Promise.resolve()
+    })
+    const second = JSON.parse((fetchMock.mock.calls[1]![1] as RequestInit).body as string) as Record<string, unknown>
+    expect(second).toEqual({ id: 'b1', name: '启用的书', enabled: false })
+  })
+
+  it('reports a failed toggle through onError and does not reload', async () => {
+    stubFetch(() => Promise.resolve(new Response('{"error":"开关失败"}', { status: 500 })))
+    const { container, onError, onReload } = renderTab({ worldBooks: [book({ id: 'b1', name: '第一本', enabled: false })] })
+
+    await act(async () => {
+      fireEvent.click(container.querySelector('input[aria-label="启用"]')!)
+      await Promise.resolve()
+    })
+    await waitFor(() => { expect(onError).toHaveBeenCalledWith('开关失败') })
+    expect(onReload).not.toHaveBeenCalled()
+  })
+
+  it('reports a toggle rejection that is not an Error', async () => {
+    stubFetchReject('裸开关错误')
+    const { container, onError } = renderTab({ worldBooks: [book({ id: 'b1', name: '第一本', enabled: false })] })
+
+    await act(async () => {
+      fireEvent.click(container.querySelector('input[aria-label="启用"]')!)
+      await Promise.resolve()
+    })
+    await waitFor(() => { expect(onError).toHaveBeenCalledWith('裸开关错误') })
+  })
+
   it('lists each book with its entry count and removes one', async () => {
     stubFetch(() => Promise.resolve(new Response('{"deleted":true}', { status: 200 })))
     const { container, onReload } = renderTab({

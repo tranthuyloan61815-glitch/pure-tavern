@@ -73,7 +73,9 @@ export function WorldRegexTab({
       await tavernApi.upsertWorldBook({
         ...(existing !== undefined ? { id: existing.id } : {}),
         name: bookName.trim() || t('studio.worldBookDefaultName'),
-        enabled: true,
+        // Appending to an existing book must not switch it on: the global
+        // enabled flag decides whether its entries enter every prompt.
+        enabled: existing?.enabled ?? true,
         entries: nextEntries,
       })
       setKeysText('')
@@ -114,6 +116,19 @@ export function WorldRegexTab({
     }
   }
 
+  const toggleWorldBook = async (book: TavernWorldInfoBook) => {
+    setBusy(true)
+    try {
+      // Only the flag is sent; the store keeps the existing entries.
+      await tavernApi.upsertWorldBook({ id: book.id, name: book.name, enabled: !book.enabled })
+      await onReload()
+    } catch (error: unknown) {
+      onError(error instanceof Error ? error.message : String(error))
+    } finally {
+      setBusy(false)
+    }
+  }
+
   return (
     <>
       <div className={css.section}>
@@ -146,6 +161,13 @@ export function WorldRegexTab({
         </button>
         {worldBooks.map(book => (
           <div key={book.id} className={css.cardRow}>
+            <input
+              type="checkbox"
+              checked={book.enabled}
+              disabled={busy}
+              aria-label={t('world.enabled')}
+              onChange={() => { void toggleWorldBook(book) }}
+            />
             <div className={css.cardInfo}>
               <div className={css.cardName}>{book.name}</div>
               <div className={css.cardPreview}>{t('world.entriesCount', { count: book.entries.length })}</div>

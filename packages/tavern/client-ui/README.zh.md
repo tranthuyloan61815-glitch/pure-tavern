@@ -96,3 +96,4 @@ kind: "package-reference"
 - **品牌 slot 会输给官方 profile**——三个品牌注册使用 `priority: 50`，而 slot 遮蔽渲染最低优先级。随附的 web-app 组合包禁用了 `ui-brand-official`，因此酒馆标记目前可见，但启用官方 profile 会静默替换它们。
 - **候选项轮询间隔固定在源码中**——1.5 秒间隔、二十次上限与三次额外轮询都是常量，不是配置。
 - **自定义主题 CSS 未沙箱注入**——`applyTavernThemeToDocument` 把主题的 `customCss` 写入页面中的一个 `<style>` 元素。它应用的变量名记录在文档根元素上，因此切换主题会移除上一个主题的自定义属性，但 CSS 本身仍在页面自身的源中运行。
+- **`--tavern-surface` 在样式表中没有消费方**——酒馆样式表读取 `--tavern-accent` 与 `--tavern-card-border`，而主题的 `--tavern-surface` 只被写到文档根元素。主题记录没有配套的前景色，把种子里的深色表面色铺在外壳浅色模式的文字后面会让文字不可读；该令牌继续存储，但当前未使用。

@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-locale/client'
 import type { TavernPreset } from '@deepseek-ai/dsh-tavern-asset-library/types'
 import { tavernApi } from '../api.ts'
@@ -13,6 +13,70 @@ export interface PresetsTabProps {
   readonly onError: (msg: string) => void
 }
 
+/** The main prompt identifier a preset must keep for its editable content. */
+const MAIN_IDENTIFIER = 'main'
+
+/**
+ * Build the prompts to persist: start from the template's slots so the markers
+ * (character description, world info, chat history, ...) and the jailbreak stay,
+ * and replace only the main prompt's content and name.
+ * @param template - the preset whose slot layout is kept.
+ * @param mainName - localized name for the main prompt.
+ * @param mainContent - the text typed into the form.
+ * @returns the complete prompts array.
+ */
+export function buildPresetPrompts(
+  template: TavernPreset | undefined,
+  mainName: string,
+  mainContent: string,
+): TavernPreset['prompts'] {
+  const slots = template?.prompts.map(item => ({ ...item })) ?? []
+  const index = slots.findIndex(item => item.identifier === MAIN_IDENTIFIER)
+  const main: TavernPreset['prompts'][number] = {
+    identifier: MAIN_IDENTIFIER,
+    name: mainName,
+    role: 'system',
+    content: mainContent,
+    enabled: true,
+    // A marker cannot carry authored text, so editing main makes it a prompt.
+    marker: false,
+  }
+  if (index >= 0) {
+    slots[index] = { ...slots[index], ...main }
+    return slots
+  }
+  return [main, ...slots]
+}
+
+/**
+ * Build the prompt order that keeps the template's ordering and guarantees the
+ * main prompt is rendered somewhere in it.
+ * @param template - the preset whose order is kept.
+ * @returns the ordered identifiers.
+ */
+export function buildPresetOrder(template: TavernPreset | undefined): string[] {
+  const order = template?.promptOrder !== undefined && template.promptOrder.length > 0
+    ? [...template.promptOrder]
+    : []
+  if (!order.includes(MAIN_IDENTIFIER)) order.unshift(MAIN_IDENTIFIER)
+  return order
+}
+
+/**
+ * Pick the preset whose slot layout a save preserves: the default preset, else
+ * the first one, else none (an empty library saves the single main prompt).
+ * @param presets - the presets currently listed.
+ * @returns the template preset, or undefined when the library is empty.
+ */
+function pickTemplate(presets: readonly TavernPreset[]): TavernPreset | undefined {
+  return presets.find(item => item.isDefault === true) ?? presets[0]
+}
+
+/** Reads the main prompt content out of a preset for the edit form. */
+function mainContentOf(preset: TavernPreset): string {
+  return preset.prompts.find(item => item.identifier === MAIN_IDENTIFIER)?.content ?? ''
+}
+
 /** 采样参数与 System/Main 提示词预设管理页签。 */
 export function PresetsTab({ presets, t, onReload, onStatus, onError }: PresetsTabProps): ReactNode {
   const [name, setName] = useState('')
@@ -20,30 +84,44 @@ export function PresetsTab({ presets, t, onReload, onStatus, onError }: PresetsT
   const [topP, setTopP] = useState('0.95')
   const [maxTokens, setMaxTokens] = useState('2048')
   const [mainPrompt, setMainPrompt] = useState('')
+  const [editing, setEditing] = useState<TavernPreset | null>(null)
   const [busy, setBusy] = useState(false)
+
+  const template = useMemo(() => pickTemplate(presets), [presets])
+
+  const startEdit = (preset: TavernPreset) => {
+    setEditing(preset)
+    setName(preset.name)
+    setTemperature(String(preset.sampling.temperature ?? '0.8'))
+    setTopP(String(preset.sampling.topP ?? '0.95'))
+    setMaxTokens(String(preset.sampling.maxTokens ?? '2048'))
+    setMainPrompt(mainContentOf(preset))
+  }
+
+  const cancelEdit = () => {
+    setEditing(null)
+    setName('')
+    setMainPrompt('')
+  }
 
   const handleSave = async () => {
     if (!name.trim()) return
     setBusy(true)
     try {
+      // An edit keeps its own slot layout; a new preset inherits the template's.
+      const layout = editing ?? template
       await tavernApi.upsertPreset({
+        ...(editing !== null ? { id: editing.id } : {}),
         name: name.trim(),
         sampling: {
           temperature: Number(temperature) || 0.8,
           topP: Number(topP) || 0.95,
           maxTokens: Math.max(64, Math.floor(Number(maxTokens) || 2048)),
         },
-        promptOrder: ['main'],
-        prompts: [
-          {
-            identifier: 'main',
-            name: t('studio.presetMainPromptName'),
-            role: 'system',
-            content: mainPrompt,
-            enabled: true,
-          },
-        ],
+        promptOrder: buildPresetOrder(layout),
+        prompts: buildPresetPrompts(layout, t('studio.presetMainPromptName'), mainPrompt),
       })
+      setEditing(null)
       setName('')
       setMainPrompt('')
       onStatus(t('studio.presetSaved'))
@@ -87,9 +165,16 @@ export function PresetsTab({ presets, t, onReload, onStatus, onError }: PresetsT
           aria-label={t('presets.systemPrompt')}
           placeholder={t('presets.systemPrompt')}
         />
-        <button type="button" className={`${css.btn} ${css.btnPrimary}`} disabled={busy} onClick={() => { void handleSave() }}>
-          {t('presets.save')}
-        </button>
+        <div className={css.row}>
+          <button type="button" className={`${css.btn} ${css.btnPrimary}`} disabled={busy} onClick={() => { void handleSave() }}>
+            {t('presets.save')}
+          </button>
+          {editing !== null && (
+            <button type="button" className={css.btn} disabled={busy} onClick={cancelEdit}>
+              {t('presets.cancelEdit')}
+            </button>
+          )}
+        </div>
       </div>
 
       {presets.map(preset => (
@@ -104,6 +189,14 @@ export function PresetsTab({ presets, t, onReload, onStatus, onError }: PresetsT
               })}
             </div>
           </div>
+          <button
+            type="button"
+            className={css.btn}
+            disabled={busy}
+            onClick={() => { startEdit(preset) }}
+          >
+            {t('presets.edit')}
+          </button>
           {!preset.isDefault && (
             <button
               type="button"
