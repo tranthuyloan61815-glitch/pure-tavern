@@ -393,10 +393,12 @@ export class TavernBackgroundRunner {
         const sysPrompt = [
           '你是纯酒馆后台场记与状态结算器。只输出合法 JSON：',
           '{"posture":{"summary":"一句概括当前在场人物位置/姿势/状态","characters":[{"name":"角色名","location":"位置","posture":"当前动作与姿势","outfit":"当前衣着"}]},"mvuScript":"可选的<UpdateVariable>...</UpdateVariable>变更指令"}',
+          '你没有任何可调用的工具；不要调用 mvu_submit_update 或其他工具。所有变量更新必须写进 JSON 的 mvuScript 字段字符串，格式为 <UpdateVariable>_.set("路径", 值)</UpdateVariable>（也支持 _.add / _.assign / _.insert / _.remove / _.unset 或 JSON 数组形式的 {"op":"set","path":"路径","value":值}）。',
+          '变量路径相对于变量根（不要写 stat_data. 前缀）；规则或卡片里所述"用 mvu_submit_update 提交 / operations"一律改写为本字段里的 mvuScript 指令；无变化时 mvuScript 留空字符串。',
           // A world book that declares `[mvu_update]` rules and a floor that has
           // not committed yet is the only shape that asks for variable updates.
           mvuRules && !alreadyCommittedThisFloor
-            ? `请同时根据以下规则生成本轮变量更新（若无变化则 mvuScript 留空）：\n${mvuRules}`
+            ? `请同时根据以下规则生成本轮变量更新（规则中的提交工具名不适用本系统，按上面的 mvuScript 格式输出；若无变化则 mvuScript 留空）：\n${mvuRules}`
             : '本轮无需重复输出 mvuScript（留空字符串即可），仅总结在场人物姿势 posture。',
         ].join('\n')
 

@@ -30,9 +30,12 @@ class ScriptedAdapter extends LlmAdapter {
   /** Resolve the stream only after this promise settles. */
   gate: Promise<void> | undefined
   calls = 0
+  /** The messages of the most recent call, serialized for prompt assertions. */
+  lastMessages = ''
 
   override async *stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
     this.calls += 1
+    this.lastMessages = JSON.stringify(options.messages)
     if (options.signal?.aborted === true) throw new Error('aborted')
     if (this.gate !== undefined) {
       // Production stops the stream by aborting, so a gated adapter has to
@@ -587,6 +590,49 @@ describe('runSettlement', () => {
     await rig.runner.runSettlement(rig.session)
     const committed = rig.session.snapshotEvents().find(e => e.type === 'tavern/state-committed')
     expect(committed?.data.variables).toEqual({ hp: 7 })
+  })
+
+  it('tells the settlement model to emit mvuScript rather than call a missing submit tool', async () => {
+    const rig = await boot({ withDefaultModel: true })
+    seedTurn(rig)
+    await rig.ctx.tavernAssets.store.upsertWorldBook({
+      name: '规则书',
+      enabled: true,
+      entries: [{
+        id: 'e1', comment: '[mvu_update] 规则', keys: [], secondaryKeys: [],
+        content: '依据正文更新变量。用 mvu_submit_update 提交。路径相对于 stat_data；无变化提交空 operations。',
+        enabled: true, constant: true, selective: false, selectiveLogic: 0,
+        order: 100, depth: 4, position: 'before_char', role: 'system', probability: 100,
+      }],
+    })
+    rig.session.append('tavern/card-bound', {
+      cardId: 'c1', cardName: 'Aria', greetings: ['Hello'], initialGreetingIndex: 0,
+      worldInfoIds: ['规则书'],
+    })
+    rig.adapter.reply = JSON.stringify({
+      posture: { summary: 'Aria 站着' },
+      mvuScript: '<UpdateVariable>_.set("hp", 7)</UpdateVariable>',
+    })
+    await rig.runner.runSettlement(rig.session)
+
+    expect(rig.adapter.lastMessages).toContain('mvu_submit_update')
+    expect(rig.adapter.lastMessages).toContain('你没有任何可调用的工具')
+    expect(rig.adapter.lastMessages).toContain('<UpdateVariable>_.set')
+    expect(rig.adapter.lastMessages).toContain('规则中的提交工具名不适用本系统')
+    expect(rig.statuses().at(-1)?.status).toBe('done')
+  })
+
+  it('does not attach MVU rules or tool warnings when the floor is already committed', async () => {
+    const rig = await boot({ withDefaultModel: true })
+    seedTurn(rig)
+    rig.session.append('tavern/state-committed', {
+      targetSeq: SessionSeq(2), swipeIndex: 0, variables: { hp: 7 }, summary: 'hp=7', changes: [],
+    })
+    rig.adapter.reply = JSON.stringify({ posture: { summary: 'Aria 站着' }, mvuScript: '' })
+    await rig.runner.runSettlement(rig.session)
+
+    expect(rig.adapter.lastMessages).toContain('本轮无需重复输出 mvuScript')
+    expect(rig.adapter.lastMessages).not.toContain('规则中的提交工具名不适用本系统')
   })
 
   it('keeps a character whose posture is not a string out of the sheet', async () => {

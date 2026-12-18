@@ -9,6 +9,7 @@ import {
   sanitizeTavernCss,
   sanitizeTavernHtml,
   sanitizeTavernRichContent,
+  stripMvuStatusMarkers,
 } from '../src/sanitizer.ts'
 
 describe('sanitizeTavernHtml: tags', () => {
@@ -600,5 +601,23 @@ describe('sanitizeTavernRichContent', () => {
     const first = rich.segments[0]
     expect(first?.kind).toBe('html')
     if (first?.kind === 'html') expect(first.html).toContain('```')
+  })
+})
+
+describe('stripMvuStatusMarkers', () => {
+  it('removes standalone markers in every self-closing spelling and keeps surrounding prose', () => {
+    expect(stripMvuStatusMarkers('前文\n<mvu-status/>\n后文')).toBe('前文\n\n后文')
+    expect(stripMvuStatusMarkers('a <MVU-STATUS /> b')).toBe('a  b')
+    expect(stripMvuStatusMarkers('<mvu-status />x')).toBe('x')
+    expect(stripMvuStatusMarkers('no marker here')).toBe('no marker here')
+  })
+
+  it('keeps a marker written inside fenced or inline code verbatim', () => {
+    expect(stripMvuStatusMarkers('```html\n<mvu-status/>\n```')).toBe('```html\n<mvu-status/>\n```')
+    expect(stripMvuStatusMarkers('use `<mvu-status/>` in cards')).toBe('use `<mvu-status/>` in cards')
+  })
+
+  it('leaves paired or non-marker tags alone', () => {
+    expect(stripMvuStatusMarkers('<mvu-status>body</mvu-status>')).toBe('<mvu-status>body</mvu-status>')
   })
 })

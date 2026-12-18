@@ -223,6 +223,7 @@ None; Chat presentation does not assemble or mutate provider requests.
 
 - **The transcript reflects the loaded Session window** — older transcript nodes become available only after Session Controller loads the preceding event page. Turn navigation is wider than the window: the rail merges the loaded Turns with the host `turnOutline` projection, so every started Turn gets a fixed-pitch mark (10px apart; a ladder taller than the frame scrolls inside it with gradient fades), and activating an unloaded mark pages history through the Turn's `turn/start` seq before landing on its row. Without the projection (assemblies not mounting `dsh-session-turn-outline`) the rail falls back to loaded Turns only.
 - **Rail previews are card-sized** — one prompt line (50 characters) and up to three response lines (120), on loaded and unloaded Turns alike; an unloaded Turn's response arrives from the outline only once the Turn settled, so an open Turn previews its prompt (or just the Turn number) until then.
+- **Card MVU status panels are not rendered from regex** — the chat view removes standalone `<mvu-status/>` placeholder markers from displayed text (code spans and fenced blocks keep theirs), but it does not run card-embedded AI-output regexes, so a card's HTML status template is not substituted into the message. Committed variables appear in the native in-flow MVU panel instead; the prompt channel still applies prompt-only regexes.
 
 
 <a id="dev-note"></a>

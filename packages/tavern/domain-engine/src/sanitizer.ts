@@ -592,6 +592,22 @@ export function hasRichTavernHtml(text: string): boolean {
   return /<(?:div|details|summary|table|section|style|span|p|blockquote|ruby)\b[^>]*>/iu.test(text)
 }
 
+/**
+ * Remove standalone `<mvu-status/>` placeholder markers from display text.
+ *
+ * Cards author a rich HTML status panel for the prompt-side regex to swap in
+ * for this marker, but the chat view does not run that card regex; the marker
+ * would otherwise show as literal text. Fenced blocks and inline code keep
+ * their text verbatim so documentation about the marker still renders.
+ * @param text - assistant or greeting text about to be displayed.
+ * @returns the text without placeholder markers outside code.
+ */
+export function stripMvuStatusMarkers(text: string): string {
+  return text.replace(/(```[\s\S]*?```|`[^`\n]*`)|<\s*mvu-status\b[^>]*\/\s*>/giu, (_whole, code: string | undefined) => (
+    code !== undefined ? code : ''
+  ))
+}
+
 /** Ordered visual render unit produced by {@link sanitizeTavernRichContent}. */
 export type TavernRichSegment =
   | { readonly kind: 'markdown'; readonly text: string }

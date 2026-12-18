@@ -404,3 +404,34 @@ describe('Pure Tavern ui-chat components & projector', () => {
     expect(varsOnly.getByText('42')).toBeDefined()
   })
 })
+
+describe('MVU status marker in display', () => {
+  it('strips standalone <mvu-status/> markers from assistant prose without touching other text', () => {
+    const t = makeTranslate(zh)
+    const text = '第一段描写。\n<mvu-status/>\n第二段描写。'
+    const view = render(
+      <AssistantMarkdown
+        blocks={[{ kind: 'text', text }]}
+        streaming={false}
+        loadImage={dummyLoadImage}
+        useDisclosure={() => ({ expanded: false, setExpanded: () => {}, toggle: () => {} })}
+        useGroupAction={() => ({ current: null })}
+        usePresentation={s => s({
+          mode: 'standard',
+          foldCompletedTurns: false,
+          foldedReplies: 'all',
+          stepGrouping: 'collapsed',
+          liveProcessDetail: false,
+          settledReasoningPreview: false,
+          collapseTiming: 'completion',
+        })}
+        renderSlot={() => null}
+        t={t}
+      />,
+    )
+    const rendered = view.container.textContent ?? ''
+    expect(rendered).not.toContain('mvu-status')
+    expect(rendered).toContain('第一段描写。')
+    expect(rendered).toContain('第二段描写。')
+  })
+})

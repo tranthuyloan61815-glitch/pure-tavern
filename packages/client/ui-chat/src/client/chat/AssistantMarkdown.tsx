@@ -4,7 +4,7 @@ import type { PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ReactNode } from 'react'
 import { JsonBlock, MarkdownText } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { MarkdownFileMentions, MarkdownPathImages } from '@deepseek-ai/dsh-client-ui-primitives'
-import { hasRichTavernHtml, sanitizeTavernRichContent } from '@deepseek-ai/dsh-tavern-domain-engine/sanitizer'
+import { hasRichTavernHtml, sanitizeTavernRichContent, stripMvuStatusMarkers } from '@deepseek-ai/dsh-tavern-domain-engine/sanitizer'
 import type { ChatNodeOwnerProps, ChatViewSlotProps, UseDisclosure, UsePresentation, UseGroupAction } from '../contract/slots.ts'
 import type { AssistantBlock } from '../contract/snapshot.ts'
 import { markdownLabels } from '../markdown-labels.ts'
@@ -182,6 +182,7 @@ function TavernTextBlock({
     [rawScopeId],
   )
   const richDetected = !streaming && shouldRenderRichHtml(text)
+  const displayText = useMemo(() => stripMvuStatusMarkers(text), [text])
   const richContent = useMemo(
     () => (richDetected && !rawMode ? sanitizeTavernRichContent(text, `.${scopeClass}`) : null),
     [richDetected, rawMode, text, scopeClass],
@@ -189,7 +190,7 @@ function TavernTextBlock({
   if (!richDetected) {
     return (
       <MarkdownText
-        text={text}
+        text={displayText}
         streaming={streaming}
         labels={labels}
         fileMentions={fileMentions}
@@ -203,7 +204,7 @@ function TavernTextBlock({
       {rawMode
         ? (
           <MarkdownText
-            text={text}
+            text={displayText}
             streaming={streaming}
             labels={labels}
             fileMentions={fileMentions}
