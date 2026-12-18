@@ -434,10 +434,17 @@ describe('presets, world books, regex, themes, quick replies', () => {
   it('round-trips a theme and a quick reply, rejecting a bad field on each', async () => {
     const { call } = await boot()
     const theme = await call('POST', '/api/tavern/themes', {
-      name: '主题', active: true, customCss: '.a{}', variables: { a: 'b' },
+      name: '主题', active: true, customCss: '.a{}', variables: { a: 'b' }, mode: 'light',
     })
     expect(theme.status).toBe(200)
     const themeId = (theme.json['theme'] as { id: string }).id
+    expect((theme.json['theme'] as { mode: string }).mode).toBe('light')
+    const dark = await call('POST', '/api/tavern/themes', { id: themeId, name: '主题', mode: 'dark' })
+    expect((dark.json['theme'] as { mode: string }).mode).toBe('dark')
+    // An unknown mode is refused instead of silently kept.
+    const badMode = await call('POST', '/api/tavern/themes', { name: 'x', mode: 'neon' })
+    expect(badMode.status).toBe(400)
+    expect(String(badMode.json['error'])).toContain('mode')
     expect((await call('DELETE', `/api/tavern/themes/${themeId}`)).status).toBe(200)
     expect((await call('DELETE', `/api/tavern/themes/${themeId}`)).status).toBe(404)
     expect((await call('POST', '/api/tavern/themes', { name: 'x', variables: { a: 1 } })).status).toBe(400)

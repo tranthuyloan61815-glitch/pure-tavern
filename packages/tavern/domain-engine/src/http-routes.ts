@@ -934,9 +934,11 @@ export function registerTavernHttpRoutes(
             const name = asString(body['name'], 'Custom Theme')
             const active = asOptionalBoolean(body['active'])
             const themeVariables = asOptionalStringRecord(body['variables'])
+            const themeMode = body['mode'] === 'light' || body['mode'] === 'dark' ? body['mode'] : undefined
             const rejected = rejectedFields(body, [
               { name: 'active', read: asOptionalBoolean },
               { name: 'variables', read: asOptionalStringRecord },
+              { name: 'mode', read: v => (v === 'light' || v === 'dark' ? v : undefined) },
             ])
             if (rejected.length > 0) {
               sendJson(res, 400, { code: 'BAD_REQUEST', error: `Invalid field(s): ${rejected.join(', ')}` })
@@ -947,6 +949,7 @@ export function registerTavernHttpRoutes(
               ...(typeof body['id'] === 'string' ? { id: body['id'] } : {}),
               ...(typeof body['customCss'] === 'string' ? { customCss: body['customCss'] } : {}),
               ...(active !== undefined ? { active } : {}),
+              ...(themeMode !== undefined ? { mode: themeMode } : {}),
               ...(themeVariables !== undefined ? { variables: themeVariables } : {}),
             })
             sendJson(res, 200, { theme })
