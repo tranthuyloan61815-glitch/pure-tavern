@@ -22,7 +22,7 @@ interface CardForm {
   readonly name: string
   readonly creator: string
   readonly tags: string
-  readonly greetings: string
+  readonly greetings: readonly string[]
   readonly description: string
   readonly personality: string
   readonly scenario: string
@@ -38,7 +38,7 @@ function cardToForm(card: TavernCardRecord): CardForm {
     name: card.name,
     creator: card.creator,
     tags: card.tags.join(', '),
-    greetings: card.greetings.join('\n'),
+    greetings: [...card.greetings],
     description: card.data.description,
     personality: card.data.personality,
     scenario: card.data.scenario,
@@ -83,7 +83,7 @@ export function CardsTab({
   }
 
   const saveCard = async (editingCard: TavernCardRecord, cardForm: CardForm) => {
-    const greetings = cardForm.greetings.split('\n').map(line => line.trim()).filter(Boolean)
+    const greetings = cardForm.greetings.filter(g => g.trim() !== '')
     if (greetings.length === 0) {
       onError(t('cards.noGreetings'))
       return
@@ -199,7 +199,28 @@ export function CardsTab({
           <input type="text" className={css.input} value={cardForm.name} onChange={(e) => { setCardField('name', e.target.value) }} aria-label={t('cards.name')} placeholder={t('cards.name')} />
           <input type="text" className={css.input} value={cardForm.creator} onChange={(e) => { setCardField('creator', e.target.value) }} aria-label={t('cards.creator')} placeholder={t('cards.creator')} />
           <input type="text" className={css.input} value={cardForm.tags} onChange={(e) => { setCardField('tags', e.target.value) }} aria-label={t('cards.tags')} placeholder={t('cards.tags')} />
-          <textarea className={css.textarea} value={cardForm.greetings} onChange={(e) => { setCardField('greetings', e.target.value) }} aria-label={t('cards.greetings')} placeholder={t('cards.greetings')} />
+          {cardForm.greetings.map((greeting, index) => (
+            <div key={index} className={css.row}>
+              <textarea
+                className={css.textarea}
+                value={greeting}
+                onChange={(e) => {
+                  const value = e.target.value
+                  setCardForm({ ...cardForm, greetings: cardForm.greetings.map((g, i) => (i === index ? value : g)) })
+                }}
+                aria-label={`${t('cards.greetings')} ${index + 1}`}
+                placeholder={t('cards.greetings')}
+              />
+              {cardForm.greetings.length > 1 && (
+                <button type="button" className={css.btn} disabled={busy} onClick={() => { setCardForm({ ...cardForm, greetings: cardForm.greetings.filter((_, i) => i !== index) }) }}>
+                  {t('cards.removeGreeting')}
+                </button>
+              )}
+            </div>
+          ))}
+          <button type="button" className={css.btn} disabled={busy} onClick={() => { setCardForm({ ...cardForm, greetings: [...cardForm.greetings, ''] }) }}>
+            {t('cards.addGreeting')}
+          </button>
           <textarea className={css.textarea} value={cardForm.description} onChange={(e) => { setCardField('description', e.target.value) }} aria-label={t('cards.description')} placeholder={t('cards.description')} />
           <input type="text" className={css.input} value={cardForm.personality} onChange={(e) => { setCardField('personality', e.target.value) }} aria-label={t('cards.personality')} placeholder={t('cards.personality')} />
           <input type="text" className={css.input} value={cardForm.scenario} onChange={(e) => { setCardField('scenario', e.target.value) }} aria-label={t('cards.scenario')} placeholder={t('cards.scenario')} />

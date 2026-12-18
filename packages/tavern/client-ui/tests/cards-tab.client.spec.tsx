@@ -546,7 +546,8 @@ describe('card editing', () => {
     expect(field(container, '角色名称').value).toBe('Aria')
     expect(field(container, '作者').value).toBe('作者')
     expect(field(container, '标签 (逗号分隔)').value).toBe('奇幻')
-    expect(field(container, '开场白 (每行一条)').value).toBe('第一句开场\n第二句备选')
+    expect(field(container, '开场白 1').value).toBe('第一句开场')
+    expect(field(container, '开场白 2').value).toBe('第二句备选')
     expect(field(container, '角色描述').value).toBe('旧描述')
     expect(field(container, '性格').value).toBe('旧性格')
     expect(field(container, '场景').value).toBe('旧场景')
@@ -558,7 +559,8 @@ describe('card editing', () => {
     fireEvent.change(field(container, '角色名称'), { target: { value: '新 Aria' } })
     fireEvent.change(field(container, '作者'), { target: { value: '新作者' } })
     fireEvent.change(field(container, '标签 (逗号分隔)'), { target: { value: '奇幻, 冒险, ' } })
-    fireEvent.change(field(container, '开场白 (每行一条)'), { target: { value: ' 新开场一 \n\n新开场二\n' } })
+    fireEvent.change(field(container, '开场白 1'), { target: { value: ' 新开场一 ' } })
+    fireEvent.change(field(container, '开场白 2'), { target: { value: '新开场二' } })
     fireEvent.change(field(container, '角色描述'), { target: { value: '新描述' } })
     fireEvent.change(field(container, '性格'), { target: { value: '新性格' } })
     fireEvent.change(field(container, '场景'), { target: { value: '新场景' } })
@@ -574,7 +576,7 @@ describe('card editing', () => {
     const patch = fetchMock.mock.calls.find(c => (c[1] as RequestInit | undefined)?.method === 'PATCH')
     expect(patch).toBeDefined()
     expect(JSON.parse((patch![1] as RequestInit).body as string)).toEqual({
-      name: '新 Aria', creator: '新作者', tags: ['奇幻', '冒险'], greetings: ['新开场一', '新开场二'],
+      name: '新 Aria', creator: '新作者', tags: ['奇幻', '冒险'], greetings: [' 新开场一 ', '新开场二'],
       description: '新描述', personality: '新性格', scenario: '新场景',
       system_prompt: '新系统词', post_history_instructions: '新历史词',
       mes_example: '新示例', creator_notes: '新备注',
@@ -594,7 +596,8 @@ describe('card editing', () => {
     const { container, onError } = renderTab({ cards: [card({ cardId: 'c1', name: 'Aria' })] })
 
     await openEditor(container)
-    fireEvent.change(field(container, '开场白 (每行一条)'), { target: { value: '  \n \n' } })
+    fireEvent.change(field(container, '开场白 1'), { target: { value: '   ' } })
+    fireEvent.change(field(container, '开场白 2'), { target: { value: '  ' } })
     await act(async () => {
       clickButton(container, '保存角色卡')
       await Promise.resolve()
@@ -665,5 +668,45 @@ describe('card editing', () => {
     clickButton(container, '取消编辑')
     expect(container.querySelector('[aria-label="角色名称"]')).toBeNull()
     expect(fetchMock.mock.calls.some(c => (c[1] as RequestInit | undefined)?.method === 'PATCH')).toBe(false)
+  })
+  it('adds and removes greeting rows and keeps multi-line greeting content intact', async () => {
+    const fetchMock = stubCardFetch((url, init) => {
+      if (init?.method === 'PATCH') return Promise.resolve(new Response(JSON.stringify({ card: record() }), { status: 200 }))
+      if (url.endsWith('/cards/c1')) return Promise.resolve(new Response(JSON.stringify({ card: record() }), { status: 200 }))
+      return Promise.resolve(new Response('{}', { status: 200 }))
+    })
+    const { container } = renderTab({ cards: [card({ cardId: 'c1', name: 'Aria' })] })
+    await openEditor(container)
+
+    clickButton(container, '新增一条开场白')
+    expect(field(container, '开场白 3').value).toBe('')
+    fireEvent.change(field(container, '开场白 3'), { target: { value: '第三句\n含换行的第二行' } })
+    // Removing the middle greeting leaves the other two, and reordering the rows.
+    const removeButtons = Array.from(container.querySelectorAll('button')).filter(b => b.textContent?.trim() === '删除这条')
+    expect(removeButtons).toHaveLength(3)
+    fireEvent.click(removeButtons[1]!)
+    expect(field(container, '开场白 1').value).toBe('第一句开场')
+    expect(field(container, '开场白 2').value).toBe('第三句\n含换行的第二行')
+    expect(container.querySelector('[aria-label="开场白 3"]')).toBeNull()
+
+    await act(async () => {
+      clickButton(container, '保存角色卡')
+      await Promise.resolve()
+    })
+    const patch = fetchMock.mock.calls.find(c => (c[1] as RequestInit | undefined)?.method === 'PATCH')
+    const body = JSON.parse((patch![1] as RequestInit).body as string) as { greetings: string[] }
+    expect(body.greetings).toEqual(['第一句开场', '第三句\n含换行的第二行'])
+  })
+
+  it('keeps the last greeting row undeletable', async () => {
+    stubCardFetch((url, init) => {
+      if (init?.method === 'PATCH') return Promise.resolve(new Response('{}', { status: 200 }))
+      if (url.endsWith('/cards/c1')) return Promise.resolve(new Response(JSON.stringify({ card: record({ greetings: ['唯一'] }) }), { status: 200 }))
+      return Promise.resolve(new Response('{}', { status: 200 }))
+    })
+    const { container } = renderTab({ cards: [card({ cardId: 'c1', name: 'Aria' })] })
+    await openEditor(container)
+    expect(container.querySelector('[aria-label="开场白 1"]')).not.toBeNull()
+    expect(Array.from(container.querySelectorAll('button')).some(b => b.textContent?.trim() === '删除这条')).toBe(false)
   })
 })
