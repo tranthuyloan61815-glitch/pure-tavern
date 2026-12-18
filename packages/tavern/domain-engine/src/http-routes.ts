@@ -299,6 +299,7 @@ function asOptionalPresetPrompts(v: unknown): TavernPreset['prompts'] | undefine
 function readPresetInput(body: Record<string, unknown>, name: string): Partial<TavernPreset> & Pick<TavernPreset, 'name'> {
   const isDefault = asOptionalBoolean(body['isDefault'])
   const promptOrder = asOptionalStringArray(body['promptOrder'])
+  const wiDepth = asOptionalNumber(body['wiDepth'])
   const wiScanDepth = asOptionalNumber(body['wiScanDepth'])
   const wiRecursive = asOptionalBoolean(body['wiRecursive'])
   const sampling = body['sampling']
@@ -308,6 +309,8 @@ function readPresetInput(body: Record<string, unknown>, name: string): Partial<T
   const temperature = samplingRecord !== undefined ? asOptionalNumber(samplingRecord['temperature']) : undefined
   const topP = samplingRecord !== undefined ? asOptionalNumber(samplingRecord['topP']) : undefined
   const maxTokens = samplingRecord !== undefined ? asOptionalNumber(samplingRecord['maxTokens']) : undefined
+  const presencePenalty = samplingRecord !== undefined ? asOptionalNumber(samplingRecord['presencePenalty']) : undefined
+  const frequencyPenalty = samplingRecord !== undefined ? asOptionalNumber(samplingRecord['frequencyPenalty']) : undefined
   const stop = samplingRecord !== undefined ? asOptionalStringArray(samplingRecord['stop']) : undefined
   const prompts = asOptionalPresetPrompts(body['prompts'])
   return {
@@ -319,11 +322,14 @@ function readPresetInput(body: Record<string, unknown>, name: string): Partial<T
         ...(temperature !== undefined ? { temperature } : {}),
         ...(topP !== undefined ? { topP } : {}),
         ...(maxTokens !== undefined ? { maxTokens } : {}),
+        ...(presencePenalty !== undefined ? { presencePenalty } : {}),
+        ...(frequencyPenalty !== undefined ? { frequencyPenalty } : {}),
         ...(stop !== undefined ? { stop } : {}),
       },
     } : {}),
     ...(promptOrder !== undefined ? { promptOrder } : {}),
     ...(prompts !== undefined ? { prompts } : {}),
+    ...(wiDepth !== undefined ? { wiDepth } : {}),
     ...(wiScanDepth !== undefined ? { wiScanDepth } : {}),
     ...(wiRecursive !== undefined ? { wiRecursive } : {}),
   }
@@ -779,6 +785,7 @@ export function registerTavernHttpRoutes(
               { name: 'promptOrder', read: asOptionalStringArray },
               { name: 'prompts', read: asOptionalPresetPrompts },
               { name: 'wiScanDepth', read: asOptionalNumber },
+              { name: 'wiDepth', read: asOptionalNumber },
               { name: 'wiRecursive', read: asOptionalBoolean },
             ])
             if (rejected.length > 0) {
@@ -902,6 +909,11 @@ export function registerTavernHttpRoutes(
             sendJson(res, 200, { theme })
             return
           }
+          if (method === 'DELETE' && segs.length === 2) {
+            const deleted = await assetStore.deleteTheme(seg1)
+            sendJson(res, deleted ? 200 : 404, { deleted })
+            return
+          }
         }
 
         // ---- Quick Replies ----
@@ -973,6 +985,24 @@ export function registerTavernHttpRoutes(
             })
             if (script === null) { sendJson(res, 404, { error: 'SCRIPT_NOT_FOUND' }); return }
             sendJson(res, 200, { script })
+            return
+          }
+          if (method === 'PATCH' && segs.length === 2) {
+            const body = await readBoundedJson(req, res)
+            if (body === null) return
+            const title = asOptionalString(body['title'])
+            if (title === undefined || title.trim() === '') {
+              sendJson(res, 400, { code: 'BAD_REQUEST', error: 'title required' })
+              return
+            }
+            const script = await assetStore.updateScript(seg1, { title })
+            if (script === null) { sendJson(res, 404, { error: 'SCRIPT_NOT_FOUND' }); return }
+            sendJson(res, 200, { script })
+            return
+          }
+          if (method === 'DELETE' && segs.length === 2) {
+            const deleted = await assetStore.deleteScript(seg1)
+            sendJson(res, deleted ? 200 : 404, { deleted })
             return
           }
         }
@@ -1152,6 +1182,11 @@ export function registerTavernHttpRoutes(
                 relationships: asString(body['relationships']),
               })
               sendJson(res, 200, { member })
+              return
+            }
+            if (method === 'DELETE' && segs.length === 4) {
+              const deleted = await assetStore.deleteCastMember(sessionId, seg3)
+              sendJson(res, deleted ? 200 : 404, { deleted })
               return
             }
           }

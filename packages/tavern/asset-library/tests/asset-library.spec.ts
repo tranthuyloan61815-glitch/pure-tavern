@@ -723,3 +723,93 @@ describe('@deepseek-ai/dsh-tavern-asset-library', () => {
     }
   })
 })
+describe('editing and deleting stored assets', () => {
+  it('deletes a theme, reports whether it existed, and clears customCss when asked', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'tavern-theme-'))
+    try {
+      const store = new TavernAssetStore(dir)
+      await store.ensureReady()
+      const created = await store.upsertTheme({ name: '暗色', active: true, variables: { '--bg': 'black' }, customCss: 'body{}' })
+      expect(created.customCss).toBe('body{}')
+
+      const cleared = await store.upsertTheme({ id: created.id, name: '暗色', customCss: '' })
+      expect(cleared.customCss).toBe('')
+      expect(cleared.variables).toEqual({ '--bg': 'black' })
+
+      const kept = await store.upsertTheme({ id: created.id, name: '暗色', customCss: 'body{color:red}' })
+      expect(kept.customCss).toBe('body{color:red}')
+      const untouched = await store.upsertTheme({ id: created.id, name: '暗色' })
+      expect(untouched.customCss).toBe('body{color:red}')
+
+      expect(await store.deleteTheme(created.id)).toBe(true)
+      expect(await store.deleteTheme(created.id)).toBe(false)
+      expect((await store.listThemes()).some(t => t.id === created.id)).toBe(false)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('renames a script, deletes it, and reports an unknown id', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'tavern-script-'))
+    try {
+      const store = new TavernAssetStore(dir)
+      await store.ensureReady()
+      const script = await store.importScript({ title: '旧标题', rawText: 'one short chunk' })
+      const renamed = await store.updateScript(script.id, { title: '新标题' })
+      expect(renamed?.title).toBe('新标题')
+      // The cursor stays where it was when only the title changes.
+      expect(renamed?.cursorIndex).toBe(script.cursorIndex)
+      expect(await store.updateScript('no-such-script', { title: 'x' })).toBeNull()
+
+      expect(await store.deleteScript(script.id)).toBe(true)
+      expect(await store.deleteScript(script.id)).toBe(false)
+      expect(await store.getScript(script.id)).toBeNull()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('deletes one cast member and keeps the others', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'tavern-cast-'))
+    try {
+      const store = new TavernAssetStore(dir)
+      await store.ensureReady()
+      const base = {
+        aliases: [], roleSummary: '', motivation: '', personality: '',
+        appearance: '', outfit: '', speechStyle: '', relationships: '',
+      }
+      const a = await store.upsertCastMember('s1', { ...base, name: '甲' })
+      const b = await store.upsertCastMember('s1', { ...base, name: '乙' })
+
+      expect(await store.deleteCastMember('s1', a.id)).toBe(true)
+      expect(await store.deleteCastMember('s1', a.id)).toBe(false)
+      const left = await store.listCast('s1')
+      expect(left.map(m => m.id)).toEqual([b.id])
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('renaming a cast member by id does not overwrite a member with the same new name', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'tavern-cast-'))
+    try {
+      const store = new TavernAssetStore(dir)
+      await store.ensureReady()
+      const base = {
+        aliases: [], roleSummary: '', motivation: '', personality: '',
+        appearance: '', outfit: '', speechStyle: '', relationships: '',
+      }
+      const a = await store.upsertCastMember('s1', { ...base, name: '甲' })
+      const b = await store.upsertCastMember('s1', { ...base, name: '乙' })
+
+      const renamed = await store.upsertCastMember('s1', { ...base, id: a.id, name: '乙' })
+      expect(renamed.id).toBe(a.id)
+      const all = await store.listCast('s1')
+      expect(all).toHaveLength(2)
+      expect(all.find(m => m.id === a.id)?.name).toBe('乙')
+      expect(all.find(m => m.id === b.id)?.name).toBe('乙')
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+})

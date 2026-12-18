@@ -490,7 +490,10 @@ describe('cast save and AI extraction', () => {
       roleSummary: string
       speechStyle: string
     }
-    expect(body).toEqual({ name: '守钟人', roleSummary: '看守', speechStyle: '低沉' })
+    expect(body).toEqual({
+      name: '守钟人', aliases: [], roleSummary: '看守', motivation: '', personality: '',
+      appearance: '', outfit: '', speechStyle: '低沉', relationships: '',
+    })
     expect(onStatus).toHaveBeenCalledWith('NPC 档案已保存')
     expect(onReload).toHaveBeenCalled()
     expect(inputWith(container, '角色姓名').value).toBe('')
@@ -595,5 +598,272 @@ describe('cast save and AI extraction', () => {
     expect(container.textContent).toContain('看守')
     expect(container.textContent).toContain('只有风格')
     expect(container.textContent).toContain('沙哑')
+  })
+})
+
+describe('cast edit and delete', () => {
+  it('fills the form from a cast member and saves it back by id with all fields', async () => {
+    const fetchMock = stubFetch(() => Promise.resolve(new Response('{"member":{}}', { status: 200 })))
+    const stored = member({
+      id: 'c1', name: '守钟人', aliases: ['钟', '守夜人'], roleSummary: '看守', motivation: '守住钟楼',
+      personality: '沉默', appearance: '高瘦', outfit: '黑斗篷', speechStyle: '低沉', relationships: '与镇长有旧怨',
+    })
+    const { container, onStatus, onReload } = renderTab({ cast: [stored] })
+
+    fireEvent.click(buttonWith(container, '编辑'))
+    expect(inputWith(container, '角色姓名').value).toBe('守钟人')
+    expect(inputWith(container, '别名（逗号分隔）').value).toBe('钟, 守夜人')
+    expect(inputWith(container, '定位 / 身份').value).toBe('看守')
+    expect(inputWith(container, '动机 / 目标').value).toBe('守住钟楼')
+    expect(inputWith(container, '性格').value).toBe('沉默')
+    expect(inputWith(container, '外貌').value).toBe('高瘦')
+    expect(inputWith(container, '服饰').value).toBe('黑斗篷')
+    expect(inputWith(container, '语言风格').value).toBe('低沉')
+    expect(inputWith(container, '人际关系').value).toBe('与镇长有旧怨')
+
+    fireEvent.change(inputWith(container, '性格'), { target: { value: '阴郁' } })
+    fireEvent.change(inputWith(container, '别名（逗号分隔）'), { target: { value: '钟, 守夜人, 守墓' } })
+    fireEvent.change(inputWith(container, '动机 / 目标'), { target: { value: '守住钟楼与秘密' } })
+    fireEvent.change(inputWith(container, '外貌'), { target: { value: '更高瘦' } })
+    fireEvent.change(inputWith(container, '服饰'), { target: { value: '灰斗篷' } })
+    fireEvent.change(inputWith(container, '人际关系'), { target: { value: '与镇长有新怨' } })
+    await act(async () => {
+      fireEvent.click(buttonWith(container, '保存角色档案'))
+      await Promise.resolve()
+    })
+
+    const body = JSON.parse((fetchMock.mock.calls[0]![1] as RequestInit).body as string) as Record<string, unknown>
+    expect(body).toEqual({
+      id: 'c1', name: '守钟人', aliases: ['钟', '守夜人', '守墓'], roleSummary: '看守', motivation: '守住钟楼与秘密',
+      personality: '阴郁', appearance: '更高瘦', outfit: '灰斗篷', speechStyle: '低沉', relationships: '与镇长有新怨',
+    })
+    expect(onStatus).toHaveBeenCalledWith('NPC 档案已保存')
+    expect(onReload).toHaveBeenCalled()
+    // The form clears and leaves edit mode.
+    expect(inputWith(container, '角色姓名').value).toBe('')
+    expect(container.querySelectorAll('button').length).toBeGreaterThan(0)
+  })
+
+  it('cancel edit clears the cast form without calling the API', async () => {
+    const fetchMock = stubFetch(() => Promise.resolve(new Response('{}', { status: 200 })))
+    const { container } = renderTab({ cast: [member({ id: 'c1', name: '守钟人' })] })
+
+    fireEvent.click(buttonWith(container, '编辑'))
+    expect(inputWith(container, '角色姓名').value).toBe('守钟人')
+    // Two cancel buttons can show at once only if a memory edit is also open; here one.
+    fireEvent.click(buttonWith(container, '取消编辑'))
+    expect(inputWith(container, '角色姓名').value).toBe('')
+    expect(inputWith(container, '别名（逗号分隔）').value).toBe('')
+
+    await act(async () => {
+      fireEvent.click(buttonWith(container, '保存角色档案'))
+      await Promise.resolve()
+    })
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('deletes a cast member and reloads', async () => {
+    const fetchMock = stubFetch(() => Promise.resolve(new Response('{"deleted":true}', { status: 200 })))
+    const { container, onReload } = renderTab({ cast: [member({ id: 'c1', name: '守钟人' })] })
+
+    const removeBtn = [...container.querySelectorAll('button')].filter(b => b.getAttribute('aria-label') === '移除').pop()!
+    await act(async () => {
+      fireEvent.click(removeBtn)
+      await Promise.resolve()
+    })
+    await waitFor(() => { expect(onReload).toHaveBeenCalled() })
+    const url = (fetchMock.mock.calls[0]![0] as string)
+    expect(url).toContain('/cast/c1')
+    expect((fetchMock.mock.calls[0]![1] as RequestInit).method).toBe('DELETE')
+  })
+
+  it('reports a failed cast delete through onError', async () => {
+    stubFetch(() => Promise.resolve(new Response('{"error":"删除失败"}', { status: 500 })))
+    const { container, onError } = renderTab({ cast: [member({ id: 'c1', name: '守钟人' })] })
+
+    const removeBtn = [...container.querySelectorAll('button')].filter(b => b.getAttribute('aria-label') === '移除').pop()!
+    await act(async () => {
+      fireEvent.click(removeBtn)
+      await Promise.resolve()
+    })
+    await waitFor(() => { expect(onError).toHaveBeenCalledWith('删除失败') })
+  })
+
+  it('reports a cast delete rejection that is not an Error', async () => {
+    stubFetchReject('裸删除错误')
+    const { container, onError } = renderTab({ cast: [member({ id: 'c1', name: '守钟人' })] })
+
+    const removeBtn = [...container.querySelectorAll('button')].filter(b => b.getAttribute('aria-label') === '移除').pop()!
+    await act(async () => {
+      fireEvent.click(removeBtn)
+      await Promise.resolve()
+    })
+    await waitFor(() => { expect(onError).toHaveBeenCalledWith('裸删除错误') })
+  })
+})
+
+describe('memory edit', () => {
+  it('fills the form from a memory and saves it back by id with its kind and pin flag', async () => {
+    const fetchMock = stubFetch(() => Promise.resolve(new Response('{"memory":{}}', { status: 200 })))
+    const stored = memory({ id: 'm1', title: '约定', kind: 'pinned', content: '旧内容', pinned: true })
+    const { container, onStatus, onReload } = renderTab({ memories: [stored] })
+
+    fireEvent.click(buttonWith(container, '编辑'))
+    expect(inputWith(container, '记忆标题').value).toBe('约定')
+    expect(textareaWith(container, '记忆正文').value).toBe('旧内容')
+    expect((container.querySelector('select[aria-label="记忆类型"]') as HTMLSelectElement).value).toBe('pinned')
+    expect(inputWith(container, '置顶显示').checked).toBe(true)
+
+    fireEvent.change(container.querySelector('select[aria-label="记忆类型"]')!, { target: { value: 'summary' } })
+    fireEvent.click(inputWith(container, '置顶显示'))
+    fireEvent.change(textareaWith(container, '记忆正文'), { target: { value: '新内容' } })
+    await act(async () => {
+      fireEvent.click(buttonWith(container, '保存记忆'))
+      await Promise.resolve()
+    })
+
+    const body = JSON.parse((fetchMock.mock.calls[0]![1] as RequestInit).body as string) as Record<string, unknown>
+    expect(body).toEqual({ id: 'm1', kind: 'summary', title: '约定', content: '新内容', pinned: false })
+    expect(onStatus).toHaveBeenCalledWith('记忆已保存')
+    expect(onReload).toHaveBeenCalled()
+    // Edit mode ends and the form resets.
+    expect((container.querySelector('select[aria-label="记忆类型"]') as HTMLSelectElement).value).toBe('note')
+    expect(inputWith(container, '置顶显示').checked).toBe(true)
+    expect(inputWith(container, '记忆标题').value).toBe('')
+  })
+
+  it('cancel edit clears the memory form without calling the API', async () => {
+    const fetchMock = stubFetch(() => Promise.resolve(new Response('{}', { status: 200 })))
+    const { container } = renderTab({ memories: [memory({ id: 'm1', title: '约定', content: '旧内容' })] })
+
+    fireEvent.click(buttonWith(container, '编辑'))
+    fireEvent.click(buttonWith(container, '取消编辑'))
+    expect(inputWith(container, '记忆标题').value).toBe('')
+    expect(textareaWith(container, '记忆正文').value).toBe('')
+    await act(async () => {
+      fireEvent.click(buttonWith(container, '保存记忆'))
+      await Promise.resolve()
+    })
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('saves the chosen kind and pin flag on a new memory', async () => {
+    const fetchMock = stubFetch(() => Promise.resolve(new Response('{"memory":{}}', { status: 200 })))
+    const { container } = renderTab()
+
+    fireEvent.change(textareaWith(container, '记忆正文'), { target: { value: '摘要内容' } })
+    fireEvent.change(container.querySelector('select[aria-label="记忆类型"]')!, { target: { value: 'summary' } })
+    fireEvent.click(inputWith(container, '置顶显示'))
+    await act(async () => {
+      fireEvent.click(buttonWith(container, '保存记忆'))
+      await Promise.resolve()
+    })
+
+    const body = JSON.parse((fetchMock.mock.calls[0]![1] as RequestInit).body as string) as Record<string, unknown>
+    expect(body).toEqual({ kind: 'summary', title: '剧情笔记', content: '摘要内容', pinned: false })
+  })
+})
+
+describe('script rename and delete', () => {
+  it('renames a script from the row draft and reloads', async () => {
+    const fetchMock = stubFetch(() => Promise.resolve(new Response('{"script":{}}', { status: 200 })))
+    const { container, onReload, onStatus } = renderTab({ scripts: [script({ id: 's1', title: '旧标题' })] })
+
+    fireEvent.change(inputWith(container, '剧本标题'), { target: { value: '  新标题  ' } })
+    await act(async () => {
+      fireEvent.click(buttonWith(container, '保存标题'))
+      await Promise.resolve()
+    })
+
+    const body = JSON.parse((fetchMock.mock.calls[0]![1] as RequestInit).body as string) as { title: string }
+    expect(body).toEqual({ title: '新标题' })
+    expect((fetchMock.mock.calls[0]![1] as RequestInit).method).toBe('PATCH')
+    expect((fetchMock.mock.calls[0]![0] as string)).toContain('/scripts/s1')
+    expect(onStatus).toHaveBeenCalledWith('剧本标题已更新')
+    expect(onReload).toHaveBeenCalled()
+  })
+
+  it('renames a script from its current title when the draft was never changed', async () => {
+    const fetchMock = stubFetch(() => Promise.resolve(new Response('{"script":{}}', { status: 200 })))
+    const { container, onReload } = renderTab({ scripts: [script({ id: 's1', title: '旧标题' })] })
+
+    await act(async () => {
+      fireEvent.click(buttonWith(container, '保存标题'))
+      await Promise.resolve()
+    })
+    const body = JSON.parse((fetchMock.mock.calls[0]![1] as RequestInit).body as string) as { title: string }
+    expect(body).toEqual({ title: '旧标题' })
+    expect(onReload).toHaveBeenCalled()
+  })
+
+  it('refuses a blank script title without calling the API', async () => {
+    const fetchMock = stubFetch(() => Promise.resolve(new Response('{}', { status: 200 })))
+    const { container } = renderTab({ scripts: [script({ id: 's1', title: '旧标题' })] })
+
+    fireEvent.change(inputWith(container, '剧本标题'), { target: { value: '   ' } })
+    await act(async () => {
+      fireEvent.click(buttonWith(container, '保存标题'))
+      await Promise.resolve()
+    })
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('reports a failed rename through onError', async () => {
+    stubFetch(() => Promise.resolve(new Response('{"error":"改名失败"}', { status: 500 })))
+    const { container, onError } = renderTab({ scripts: [script({ id: 's1', title: '旧标题' })] })
+
+    fireEvent.change(inputWith(container, '剧本标题'), { target: { value: '新标题' } })
+    await act(async () => {
+      fireEvent.click(buttonWith(container, '保存标题'))
+      await Promise.resolve()
+    })
+    await waitFor(() => { expect(onError).toHaveBeenCalledWith('改名失败') })
+  })
+
+  it('reports a rename rejection that is not an Error', async () => {
+    stubFetchReject('裸改名错误')
+    const { container, onError } = renderTab({ scripts: [script({ id: 's1', title: '旧标题' })] })
+
+    fireEvent.change(inputWith(container, '剧本标题'), { target: { value: '新标题' } })
+    await act(async () => {
+      fireEvent.click(buttonWith(container, '保存标题'))
+      await Promise.resolve()
+    })
+    await waitFor(() => { expect(onError).toHaveBeenCalledWith('裸改名错误') })
+  })
+
+  it('deletes a script and reloads', async () => {
+    const fetchMock = stubFetch(() => Promise.resolve(new Response('{"deleted":true}', { status: 200 })))
+    const { container, onReload } = renderTab({ scripts: [script({ id: 's1', title: '长篇' })] })
+
+    await act(async () => {
+      fireEvent.click(buttonWith(container, '删除剧本'))
+      await Promise.resolve()
+    })
+    await waitFor(() => { expect(onReload).toHaveBeenCalled() })
+    expect((fetchMock.mock.calls[0]![0] as string)).toContain('/scripts/s1')
+    expect((fetchMock.mock.calls[0]![1] as RequestInit).method).toBe('DELETE')
+  })
+
+  it('reports a failed script delete through onError', async () => {
+    stubFetch(() => Promise.resolve(new Response('{"error":"删除剧本失败"}', { status: 500 })))
+    const { container, onError } = renderTab({ scripts: [script({ id: 's1', title: '长篇' })] })
+
+    await act(async () => {
+      fireEvent.click(buttonWith(container, '删除剧本'))
+      await Promise.resolve()
+    })
+    await waitFor(() => { expect(onError).toHaveBeenCalledWith('删除剧本失败') })
+  })
+
+  it('reports a script delete rejection that is not an Error', async () => {
+    stubFetchReject('裸剧本删除错误')
+    const { container, onError } = renderTab({ scripts: [script({ id: 's1', title: '长篇' })] })
+
+    await act(async () => {
+      fireEvent.click(buttonWith(container, '删除剧本'))
+      await Promise.resolve()
+    })
+    await waitFor(() => { expect(onError).toHaveBeenCalledWith('裸剧本删除错误') })
   })
 })

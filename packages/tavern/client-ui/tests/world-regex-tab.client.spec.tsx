@@ -463,3 +463,395 @@ describe('regex preview', () => {
     await waitFor(() => { expect(onError).toHaveBeenCalledWith('裸规则移除错误') })
   })
 })
+
+describe('world entry fields, edit and delete', () => {
+  it('saves the entry fields the form now holds', async () => {
+    const fetchMock = stubFetch(() => Promise.resolve(new Response('{"book":{}}', { status: 200 })))
+    const { container } = renderTab()
+
+    fireEvent.change(inputWith(container, '世界书名称'), { target: { value: '新书' } })
+    fireEvent.change(inputWith(container, '词条备注'), { target: { value: ' 守门人 ' } })
+    fireEvent.change(inputWith(container, '触发关键词 (逗号分隔)'), { target: { value: '钥匙, 门' } })
+    fireEvent.change(inputWith(container, '次要关键词 (逗号分隔)'), { target: { value: '钟楼, 夜' } })
+    fireEvent.change(container.querySelector('textarea[aria-label="词条内容 (支持 [initvar] 初始化变量)"]')!, { target: { value: '词条正文' } })
+    fireEvent.click(inputWith(container, '启用词条'))
+    fireEvent.click(inputWith(container, '选择性匹配'))
+    fireEvent.change(inputWith(container, '顺序'), { target: { value: '42' } })
+    fireEvent.change(inputWith(container, '深度'), { target: { value: '6' } })
+    fireEvent.change(inputWith(container, '概率 %'), { target: { value: '75' } })
+    fireEvent.change(container.querySelector('select[aria-label="注入位置"]')!, { target: { value: 'at_depth' } })
+    fireEvent.change(container.querySelector('select[aria-label="角色"]')!, { target: { value: 'assistant' } })
+    fireEvent.click(inputWith(container, '区分大小写'))
+    fireEvent.click(inputWith(container, '整词匹配'))
+    fireEvent.click(inputWith(container, '禁止递归'))
+    fireEvent.click(inputWith(container, '不参与递归'))
+
+    await act(async () => {
+      fireEvent.click(buttonWith(container, '添加并保存词条'))
+      await Promise.resolve()
+    })
+
+    const body = JSON.parse((fetchMock.mock.calls[0]![1] as RequestInit).body as string) as {
+      entries: Record<string, unknown>[]
+    }
+    expect(body.entries).toHaveLength(1)
+    expect(body.entries[0]).toMatchObject({
+      comment: '守门人', keys: ['钥匙', '门'], secondaryKeys: ['钟楼', '夜'], content: '词条正文',
+      enabled: false, constant: false, selective: true, order: 42, depth: 6, probability: 75,
+      position: 'at_depth', role: 'assistant', caseSensitive: true, matchWholeWords: true,
+      preventRecursion: true, excludeRecursion: true,
+    })
+  })
+
+  it('falls back to default numbers for unusable numeric fields', async () => {
+    const fetchMock = stubFetch(() => Promise.resolve(new Response('{"book":{}}', { status: 200 })))
+    const { container } = renderTab()
+
+    fireEvent.change(inputWith(container, '触发关键词 (逗号分隔)'), { target: { value: '钥匙' } })
+    fireEvent.change(container.querySelector('textarea[aria-label="词条内容 (支持 [initvar] 初始化变量)"]')!, { target: { value: '正文' } })
+    fireEvent.change(inputWith(container, '顺序'), { target: { value: 'abc' } })
+    fireEvent.change(inputWith(container, '深度'), { target: { value: ' ' } })
+    fireEvent.change(inputWith(container, '概率 %'), { target: { value: 'x' } })
+    await act(async () => {
+      fireEvent.click(buttonWith(container, '添加并保存词条'))
+      await Promise.resolve()
+    })
+
+    const body = JSON.parse((fetchMock.mock.calls[0]![1] as RequestInit).body as string) as {
+      entries: Record<string, unknown>[]
+    }
+    expect(body.entries[0]).toMatchObject({ order: 100, depth: 4, probability: 100 })
+  })
+
+  it('expands a book entries, edits one keeping its stored fields, and saves the whole book', async () => {
+    const fetchMock = stubFetch(() => Promise.resolve(new Response('{"book":{}}', { status: 200 })))
+    const stored = book({
+      id: 'b1', name: '旧书', enabled: false,
+      entries: [{
+        id: 'e1', comment: '旧词条', keys: ['旧'], secondaryKeys: [], content: '旧内容',
+        enabled: true, constant: false, selective: false, selectiveLogic: 2,
+        order: 100, depth: 4, position: 'before_char', role: 'system', probability: 100,
+        sticky: 5, cooldown: 3, scanDepth: 2,
+      }],
+    })
+    const { container, onReload, onStatus } = renderTab({ worldBooks: [stored] })
+
+    fireEvent.click(buttonWith(container, '词条列表'))
+    expect(container.textContent).toContain('旧词条')
+    fireEvent.click(buttonWith(container, '编辑词条'))
+    expect(inputWith(container, '词条备注').value).toBe('旧词条')
+    expect(inputWith(container, '触发关键词 (逗号分隔)').value).toBe('旧')
+    expect((container.querySelector('textarea[aria-label="词条内容 (支持 [initvar] 初始化变量)"]') as HTMLTextAreaElement).value).toBe('旧内容')
+
+    fireEvent.change(container.querySelector('textarea[aria-label="词条内容 (支持 [initvar] 初始化变量)"]')!, { target: { value: '新内容' } })
+    await act(async () => {
+      fireEvent.click(buttonWith(container, '更新词条'))
+      await Promise.resolve()
+    })
+
+    const body = JSON.parse((fetchMock.mock.calls[0]![1] as RequestInit).body as string) as {
+      id: string
+      name: string
+      enabled: boolean
+      entries: Record<string, unknown>[]
+    }
+    expect(body.id).toBe('b1')
+    expect(body.name).toBe('旧书')
+    expect(body.enabled).toBe(false)
+    expect(body.entries).toHaveLength(1)
+    expect(body.entries[0]).toMatchObject({
+      id: 'e1', comment: '旧词条', content: '新内容', selectiveLogic: 2, sticky: 5, cooldown: 3, scanDepth: 2,
+    })
+    expect(onStatus).toHaveBeenCalledWith('世界书已保存')
+    expect(onReload).toHaveBeenCalled()
+    // The edit ends and the form clears.
+    expect(inputWith(container, '词条备注').value).toBe('')
+  })
+
+  it('cancels a world entry edit without calling the API', async () => {
+    const fetchMock = stubFetch(() => Promise.resolve(new Response('{}', { status: 200 })))
+    const { container } = renderTab({ worldBooks: [book({ id: 'b1', name: '旧书' })] })
+
+    fireEvent.click(buttonWith(container, '词条列表'))
+    fireEvent.click(buttonWith(container, '编辑词条'))
+    fireEvent.click(buttonWith(container, '取消编辑'))
+    expect(inputWith(container, '词条备注').value).toBe('')
+    await act(async () => {
+      fireEvent.click(buttonWith(container, '添加并保存词条'))
+      await Promise.resolve()
+    })
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('refuses an update whose book or entry vanished from the list', async () => {
+    const fetchMock = stubFetch(() => Promise.resolve(new Response('{}', { status: 200 })))
+    const stored = book({ id: 'b1', name: '旧书' })
+    const { container, rerender, onReload, onError } = renderTab({ worldBooks: [stored] })
+
+    fireEvent.click(buttonWith(container, '词条列表'))
+    fireEvent.click(buttonWith(container, '编辑词条'))
+    rerender(
+      <WorldRegexTab worldBooks={[]} regexRules={[]} t={t} onReload={onReload} onStatus={vi.fn()} onError={onError} />,
+    )
+    await act(async () => {
+      fireEvent.click(buttonWith(container, '更新词条'))
+      await Promise.resolve()
+    })
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('refuses an update with blank content', async () => {
+    const fetchMock = stubFetch(() => Promise.resolve(new Response('{}', { status: 200 })))
+    const { container } = renderTab({ worldBooks: [book({ id: 'b1', name: '旧书' })] })
+
+    fireEvent.click(buttonWith(container, '词条列表'))
+    fireEvent.click(buttonWith(container, '编辑词条'))
+    fireEvent.change(container.querySelector('textarea[aria-label="词条内容 (支持 [initvar] 初始化变量)"]')!, { target: { value: '   ' } })
+    await act(async () => {
+      fireEvent.click(buttonWith(container, '更新词条'))
+      await Promise.resolve()
+    })
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('reports a failed entry update through onError', async () => {
+    stubFetchReject('裸更新错误')
+    const { container, onError } = renderTab({ worldBooks: [book({ id: 'b1', name: '旧书' })] })
+
+    fireEvent.click(buttonWith(container, '词条列表'))
+    fireEvent.click(buttonWith(container, '编辑词条'))
+    fireEvent.change(container.querySelector('textarea[aria-label="词条内容 (支持 [initvar] 初始化变量)"]')!, { target: { value: '新内容' } })
+    await act(async () => {
+      fireEvent.click(buttonWith(container, '更新词条'))
+      await Promise.resolve()
+    })
+    await waitFor(() => { expect(onError).toHaveBeenCalledWith('裸更新错误') })
+  })
+
+  it('reports a 500 entry update through onError', async () => {
+    stubFetch(() => Promise.resolve(new Response('{"error":"更新被拒绝"}', { status: 500 })))
+    const { container, onError } = renderTab({ worldBooks: [book({ id: 'b1', name: '旧书' })] })
+
+    fireEvent.click(buttonWith(container, '词条列表'))
+    fireEvent.click(buttonWith(container, '编辑词条'))
+    fireEvent.change(container.querySelector('textarea[aria-label="词条内容 (支持 [initvar] 初始化变量)"]')!, { target: { value: '新内容' } })
+    await act(async () => {
+      fireEvent.click(buttonWith(container, '更新词条'))
+      await Promise.resolve()
+    })
+    await waitFor(() => { expect(onError).toHaveBeenCalledWith('更新被拒绝') })
+  })
+
+  it('keeps sibling entries untouched when one is edited', async () => {
+    const fetchMock = stubFetch(() => Promise.resolve(new Response('{"book":{}}', { status: 200 })))
+    const stored = book({
+      id: 'b1', name: '旧书',
+      entries: [
+        { id: 'e1', comment: '第一条', keys: ['a'], secondaryKeys: [], content: '一', enabled: true, constant: false, selective: false, selectiveLogic: 0, order: 1, depth: 1, position: 'before_char', role: 'system', probability: 100 },
+        { id: 'e2', comment: '第二条', keys: ['b'], secondaryKeys: [], content: '二', enabled: true, constant: false, selective: false, selectiveLogic: 0, order: 2, depth: 1, position: 'before_char', role: 'system', probability: 100 },
+      ],
+    })
+    const { container } = renderTab({ worldBooks: [stored] })
+
+    fireEvent.click(buttonWith(container, '词条列表'))
+    const editButtons = [...container.querySelectorAll('button')].filter(b => b.textContent?.includes('编辑词条'))
+    fireEvent.click(editButtons[0]!)
+    fireEvent.change(container.querySelector('textarea[aria-label="词条内容 (支持 [initvar] 初始化变量)"]')!, { target: { value: '改过的一' } })
+    await act(async () => {
+      fireEvent.click(buttonWith(container, '更新词条'))
+      await Promise.resolve()
+    })
+    const body = JSON.parse((fetchMock.mock.calls[0]![1] as RequestInit).body as string) as { entries: { id: string; content: string }[] }
+    expect(body.entries.map(e => e.id)).toEqual(['e1', 'e2'])
+    expect(body.entries[0]!.content).toBe('改过的一')
+    expect(body.entries[1]!.content).toBe('二')
+  })
+
+  it('deleting the entry being edited also resets the form', async () => {
+    stubFetch(() => Promise.resolve(new Response('{"book":{}}', { status: 200 })))
+    const { container } = renderTab({ worldBooks: [book({ id: 'b1', name: '旧书' })] })
+
+    fireEvent.click(buttonWith(container, '词条列表'))
+    fireEvent.click(buttonWith(container, '编辑词条'))
+    expect(inputWith(container, '词条备注').value).toBe('旧词条')
+    await act(async () => {
+      fireEvent.click(buttonWith(container, '删除词条'))
+      await Promise.resolve()
+    })
+    expect(inputWith(container, '词条备注').value).toBe('')
+    expect(buttonWith(container, '添加并保存词条')).toBeTruthy()
+  })
+
+  it('toggles constant and changes role to user and back to system', async () => {
+    const fetchMock = stubFetch(() => Promise.resolve(new Response('{"book":{}}', { status: 200 })))
+    const { container } = renderTab()
+
+    fireEvent.change(inputWith(container, '触发关键词 (逗号分隔)'), { target: { value: '钥匙' } })
+    fireEvent.change(container.querySelector('textarea[aria-label="词条内容 (支持 [initvar] 初始化变量)"]')!, { target: { value: '正文' } })
+    // Keys are present so the auto constant flag is false; the click sets it explicitly true.
+    fireEvent.click(inputWith(container, '常驻 (无需关键词)'))
+    fireEvent.change(container.querySelector('select[aria-label="角色"]')!, { target: { value: 'user' } })
+    await act(async () => {
+      fireEvent.click(buttonWith(container, '添加并保存词条'))
+      await Promise.resolve()
+    })
+    const first = JSON.parse((fetchMock.mock.calls[0]![1] as RequestInit).body as string) as {
+      entries: { constant: boolean; role: string }[]
+    }
+    expect(first.entries[0]).toMatchObject({ constant: true, role: 'user' })
+
+    fireEvent.change(inputWith(container, '触发关键词 (逗号分隔)'), { target: { value: '门' } })
+    fireEvent.change(container.querySelector('textarea[aria-label="词条内容 (支持 [initvar] 初始化变量)"]')!, { target: { value: '正文2' } })
+    fireEvent.change(container.querySelector('select[aria-label="角色"]')!, { target: { value: 'system' } })
+    await act(async () => {
+      fireEvent.click(buttonWith(container, '添加并保存词条'))
+      await Promise.resolve()
+    })
+    const second = JSON.parse((fetchMock.mock.calls[1]![1] as RequestInit).body as string) as { entries: { role: string }[] }
+    expect(second.entries[0]!.role).toBe('system')
+  })
+
+  it('deletes one entry keeping the book and its enabled flag', async () => {
+    const fetchMock = stubFetch(() => Promise.resolve(new Response('{"book":{}}', { status: 200 })))
+    const stored = book({
+      id: 'b1', name: '旧书', enabled: false,
+      entries: [
+        { id: 'e1', comment: '第一条', keys: ['a'], secondaryKeys: [], content: '一', enabled: true, constant: false, selective: false, selectiveLogic: 0, order: 1, depth: 1, position: 'before_char', role: 'system', probability: 100 },
+        { id: 'e2', comment: '第二条', keys: ['b'], secondaryKeys: [], content: '二', enabled: true, constant: false, selective: false, selectiveLogic: 0, order: 2, depth: 1, position: 'before_char', role: 'system', probability: 100 },
+      ],
+    })
+    const { container, onReload } = renderTab({ worldBooks: [stored] })
+
+    fireEvent.click(buttonWith(container, '词条列表'))
+    const deleteBtn = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('删除词条'))!
+    await act(async () => {
+      fireEvent.click(deleteBtn)
+      await Promise.resolve()
+    })
+    await waitFor(() => { expect(onReload).toHaveBeenCalled() })
+    const body = JSON.parse((fetchMock.mock.calls[0]![1] as RequestInit).body as string) as {
+      id: string
+      name: string
+      enabled: boolean
+      entries: { id: string }[]
+    }
+    expect(body.id).toBe('b1')
+    expect(body.enabled).toBe(false)
+    expect(body.entries.map(e => e.id)).toEqual(['e2'])
+  })
+
+  it('reports a failed entry delete through onError', async () => {
+    stubFetch(() => Promise.resolve(new Response('{"error":"删词条失败"}', { status: 500 })))
+    const { container, onError } = renderTab({ worldBooks: [book({ id: 'b1', name: '旧书' })] })
+
+    fireEvent.click(buttonWith(container, '词条列表'))
+    await act(async () => {
+      fireEvent.click(buttonWith(container, '删除词条'))
+      await Promise.resolve()
+    })
+    await waitFor(() => { expect(onError).toHaveBeenCalledWith('删词条失败') })
+  })
+
+  it('reports a non-Error entry delete rejection through onError', async () => {
+    stubFetchReject('裸删词条错误')
+    const { container, onError } = renderTab({ worldBooks: [book({ id: 'b1', name: '旧书' })] })
+
+    fireEvent.click(buttonWith(container, '词条列表'))
+    await act(async () => {
+      fireEvent.click(buttonWith(container, '删除词条'))
+      await Promise.resolve()
+    })
+    await waitFor(() => { expect(onError).toHaveBeenCalledWith('裸删词条错误') })
+  })
+
+  it('collapses an expanded book', () => {
+    const { container } = renderTab({ worldBooks: [book({ id: 'b1', name: '旧书' })] })
+    fireEvent.click(buttonWith(container, '词条列表'))
+    expect(container.textContent).toContain('编辑词条')
+    fireEvent.click(buttonWith(container, '收起'))
+    expect(container.textContent).not.toContain('编辑词条')
+  })
+})
+
+describe('regex rule edit and placement fields', () => {
+  it('fills the rule form from a rule and updates it by id keeping placement values the form hides', async () => {
+    const fetchMock = stubFetch(() => Promise.resolve(new Response('{"rule":{}}', { status: 200 })))
+    const stored = rule({
+      id: 'r1', scriptName: '旧规则', findRegex: '/cat/g', replaceString: 'dog',
+      placement: [1, 2, 5], markdownOnly: true, promptOnly: false, runOnEdit: true, disabled: false,
+    })
+    const { container, onReload, onStatus } = renderTab({ regexRules: [stored] })
+
+    fireEvent.click(buttonWith(container, '编辑规则'))
+    expect(inputWith(container, '规则名称').value).toBe('旧规则')
+    expect(inputWith(container, '查找正则 (/pattern/flags)').value).toBe('/cat/g')
+    expect(inputWith(container, '替换文本').value).toBe('dog')
+    expect(inputWith(container, '用户输入').checked).toBe(true)
+    expect(inputWith(container, 'AI 输出').checked).toBe(true)
+    expect(inputWith(container, '提示词组装阶段').checked).toBe(false)
+    expect(inputWith(container, '仅显示侧').checked).toBe(true)
+
+    fireEvent.click(inputWith(container, '用户输入'))
+    fireEvent.click(inputWith(container, '提示词组装阶段'))
+    fireEvent.click(inputWith(container, '仅提示词侧'))
+    await act(async () => {
+      fireEvent.click(buttonWith(container, '更新正则规则'))
+      await Promise.resolve()
+    })
+
+    const body = JSON.parse((fetchMock.mock.calls[0]![1] as RequestInit).body as string) as Record<string, unknown>
+    expect(body).toMatchObject({
+      id: 'r1', scriptName: '旧规则', findRegex: '/cat/g', replaceString: 'dog',
+      placement: [2, 5, 100], markdownOnly: true, promptOnly: true, runOnEdit: true, disabled: false,
+    })
+    expect(onStatus).toHaveBeenCalledWith('正则规则已保存')
+    expect(onReload).toHaveBeenCalled()
+    // Edit mode ends: the button goes back to adding and the form clears.
+    expect(inputWith(container, '规则名称').value).toBe('')
+    expect(buttonWith(container, '保存正则规则')).toBeTruthy()
+  })
+
+  it('cancels a rule edit without calling the API', async () => {
+    const fetchMock = stubFetch(() => Promise.resolve(new Response('{}', { status: 200 })))
+    const { container } = renderTab({ regexRules: [rule({ id: 'r1', scriptName: '旧规则' })] })
+
+    fireEvent.click(buttonWith(container, '编辑规则'))
+    fireEvent.click(buttonWith(container, '取消编辑'))
+    expect(inputWith(container, '规则名称').value).toBe('')
+    await act(async () => {
+      fireEvent.click(buttonWith(container, '保存正则规则'))
+      await Promise.resolve()
+    })
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('falls back to the default placement when every placement box is cleared', async () => {
+    const fetchMock = stubFetch(() => Promise.resolve(new Response('{"rule":{}}', { status: 200 })))
+    const { container } = renderTab()
+
+    fireEvent.change(inputWith(container, '查找正则 (/pattern/flags)'), { target: { value: '/x/' } })
+    fireEvent.click(inputWith(container, '用户输入'))
+    fireEvent.click(inputWith(container, 'AI 输出'))
+    fireEvent.click(inputWith(container, '仅显示侧'))
+    fireEvent.click(inputWith(container, '编辑时运行'))
+    fireEvent.click(inputWith(container, '停用'))
+    await act(async () => {
+      fireEvent.click(buttonWith(container, '保存正则规则'))
+      await Promise.resolve()
+    })
+    const body = JSON.parse((fetchMock.mock.calls[0]![1] as RequestInit).body as string) as Record<string, unknown>
+    expect(body).toMatchObject({ placement: [1, 2], disabled: true, runOnEdit: false, markdownOnly: true, promptOnly: false })
+  })
+
+  it('reports a failed rule update through onError', async () => {
+    stubFetch(() => Promise.resolve(new Response('{"error":"规则更新失败"}', { status: 500 })))
+    const { container, onError } = renderTab({ regexRules: [rule({ id: 'r1', scriptName: '旧规则' })] })
+
+    fireEvent.click(buttonWith(container, '编辑规则'))
+    await act(async () => {
+      fireEvent.click(buttonWith(container, '更新正则规则'))
+      await Promise.resolve()
+    })
+    await waitFor(() => { expect(onError).toHaveBeenCalledWith('规则更新失败') })
+  })
+})

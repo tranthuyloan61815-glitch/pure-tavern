@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { TavernThemeRecord } from '@deepseek-ai/dsh-tavern-asset-library/types'
 import {
   applyTavernThemeToDocument,
+  clearTavernThemeFromDocument,
   parseClassicChatClientText,
   tavernApi,
   tavernCardAvatarUrl,
@@ -389,5 +390,29 @@ describe('api surface', () => {
     const init = fetchMock.mock.calls[0]![1] as RequestInit
     expect(init.body).toBeInstanceOf(Blob)
     expect((init.body as Blob).type).toBe('application/octet-stream')
+  })
+})
+describe('theme clearing', () => {
+  it('removes the applied variables and the custom stylesheet', () => {
+    applyTavernThemeToDocument(theme({ '--a': 'red', '--b': 'blue' }, '.a {}'))
+    clearTavernThemeFromDocument()
+    const root = document.documentElement
+    expect(root.style.getPropertyValue('--a')).toBe('')
+    expect(root.style.getPropertyValue('--b')).toBe('')
+    expect(root.dataset['dshTavernAppliedThemeVariables'] ?? '').toBe('')
+    expect(document.getElementById('dsh-tavern-theme-custom')).toBeNull()
+  })
+
+  it('is safe on a document without an applied theme or stylesheet', () => {
+    expect(() => { clearTavernThemeFromDocument() }).not.toThrow()
+    document.documentElement.dataset['dshTavernAppliedThemeVariables'] = ''
+    expect(() => { clearTavernThemeFromDocument() }).not.toThrow()
+  })
+
+  it('does nothing when the module runs without a document', () => {
+    applyTavernThemeToDocument(theme({ '--a': 'red' }))
+    vi.stubGlobal('document', undefined)
+    expect(() => { clearTavernThemeFromDocument() }).not.toThrow()
+    vi.unstubAllGlobals()
   })
 })

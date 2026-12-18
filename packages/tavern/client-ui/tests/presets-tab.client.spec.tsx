@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import type { TavernPreset, TavernPresetPromptItem } from '@deepseek-ai/dsh-tavern-asset-library/types'
-import { PresetsTab, buildPresetOrder, buildPresetPrompts } from '../src/client/studio/PresetsTab.tsx'
+import { PresetsTab, buildPresetOrder, buildPresetPrompts, presetJailbreakOf } from '../src/client/studio/PresetsTab.tsx'
 import { zh } from '../src/client/locales.ts'
 
 afterEach(() => {
@@ -429,5 +429,138 @@ describe('preset list', () => {
       await Promise.resolve()
     })
     await waitFor(() => { expect(onError).toHaveBeenCalledWith('裸删除错误') })
+  })
+})
+
+describe('extended preset fields', () => {
+  it('editing fills the jailbreak, sampling penalties, stop words and world info fields and saves them back', async () => {
+    const fetchMock = stubFetch(() => Promise.resolve(new Response('{"preset":{}}', { status: 200 })))
+    const stored = preset({
+      id: 'p2', name: '扩展预设',
+      sampling: { temperature: 0.6, topP: 0.9, maxTokens: 1024, presencePenalty: 0.3, frequencyPenalty: -0.2, stop: ['END', 'STOP'] },
+      promptOrder: ['main', 'jailbreak'],
+      prompts: [prompt('main', '旧文案'), prompt('jailbreak', '旧越狱词')],
+      wiDepth: 2, wiScanDepth: 6, wiRecursive: true,
+    })
+    const { container, onReload } = renderTab([stored])
+
+    fireEvent.click(rowButton(container, 0, '编辑'))
+    expect((container.querySelector('textarea[aria-label="越狱提示词 (Jailbreak)"]') as HTMLTextAreaElement).value).toBe('旧越狱词')
+    // Presence/frequency/stop/WI inputs are wrapped in labels without aria-label; read them by position instead.
+    const textInputs = [...container.querySelectorAll('input[type="text"]')] as HTMLInputElement[]
+    expect(textInputs.map(i => i.value)).toContain('0.3')
+    expect(textInputs.map(i => i.value)).toContain('-0.2')
+    expect(textInputs.map(i => i.value)).toContain('END, STOP')
+    expect(textInputs.map(i => i.value)).toContain('2')
+    expect(textInputs.map(i => i.value)).toContain('6')
+
+    fireEvent.change(container.querySelector('textarea[aria-label="越狱提示词 (Jailbreak)"]')!, { target: { value: '新越狱词' } })
+    const wiInputs = [...container.querySelectorAll('label')].filter(l => l.textContent?.includes('世界书'))
+    for (const label of wiInputs) {
+      const input = label.querySelector('input')!
+      if (label.textContent?.includes('递归扫描')) fireEvent.click(input)
+      else fireEvent.change(input, { target: { value: label.textContent?.includes('注入深度') ? '3' : '8' } })
+    }
+    const penaltyLabels = [...container.querySelectorAll('label')].filter(l => /存在惩罚|频率惩罚|停止词/.test(l.textContent ?? ''))
+    for (const label of penaltyLabels) {
+      const input = label.querySelector('input')!
+      const text = label.textContent ?? ''
+      if (text.includes('存在惩罚')) fireEvent.change(input, { target: { value: '0.5' } })
+      if (text.includes('频率惩罚')) fireEvent.change(input, { target: { value: '0.1' } })
+      if (text.includes('停止词')) fireEvent.change(input, { target: { value: 'END, STOP, NEW' } })
+    }
+
+    await act(async () => {
+      fireEvent.click(container.querySelector('button')!)
+      await Promise.resolve()
+    })
+
+    const body = JSON.parse((fetchMock.mock.calls[0]![1] as RequestInit).body as string) as Record<string, unknown> & {
+      sampling: Record<string, unknown>
+      prompts: { identifier: string; content: string }[]
+    }
+    expect(body.id).toBe('p2')
+    expect(body.sampling).toEqual({
+      temperature: 0.6, topP: 0.9, maxTokens: 1024, presencePenalty: 0.5, frequencyPenalty: 0.1, stop: ['END', 'STOP', 'NEW'],
+    })
+    expect(body.prompts.find(p => p.identifier === 'jailbreak')!.content).toBe('新越狱词')
+    expect(body.wiDepth).toBe(3)
+    expect(body.wiScanDepth).toBe(8)
+    expect(body.wiRecursive).toBeUndefined()
+    expect(onReload).toHaveBeenCalled()
+  })
+
+  it('new preset with a jailbreak typed replaces the template jailbreak', async () => {
+    const fetchMock = stubFetch(() => Promise.resolve(new Response('{"preset":{}}', { status: 200 })))
+    const { container } = renderTab([tenSlotPreset()])
+
+    fireEvent.change(container.querySelector('input[aria-label="预设名称"]')!, { target: { value: '带越狱的新预设' } })
+    fireEvent.change(container.querySelector('textarea[aria-label="越狱提示词 (Jailbreak)"]')!, { target: { value: '新越狱词' } })
+    await act(async () => {
+      fireEvent.click(container.querySelector('button')!)
+      await Promise.resolve()
+    })
+
+    const body = JSON.parse((fetchMock.mock.calls[0]![1] as RequestInit).body as string) as {
+      prompts: { identifier: string; content: string }[]
+      promptOrder: string[]
+    }
+    expect(body.prompts.find(p => p.identifier === 'jailbreak')!.content).toBe('新越狱词')
+    expect(body.promptOrder).toHaveLength(10)
+  })
+
+  it('a preset with an unusable numeric penalty emits zero and omits blank world info fields', async () => {
+    const fetchMock = stubFetch(() => Promise.resolve(new Response('{"preset":{}}', { status: 200 })))
+    const { container } = renderTab([])
+
+    fireEvent.change(container.querySelector('input[aria-label="预设名称"]')!, { target: { value: '零惩罚' } })
+    for (const label of [...container.querySelectorAll('label')]) {
+      const text = label.textContent ?? ''
+      const input = label.querySelector('input[type="text"]') as HTMLInputElement | null
+      if (input === null) continue
+      if (text.includes('存在惩罚')) fireEvent.change(input, { target: { value: 'abc' } })
+      if (text.includes('频率惩罚')) fireEvent.change(input, { target: { value: '0' } })
+      if (text.includes('世界书注入深度')) fireEvent.change(input, { target: { value: 'abc' } })
+      if (text.includes('世界书扫描深度')) fireEvent.change(input, { target: { value: '0' } })
+    }
+    await act(async () => {
+      fireEvent.click(container.querySelector('button')!)
+      await Promise.resolve()
+    })
+
+    const body = JSON.parse((fetchMock.mock.calls[0]![1] as RequestInit).body as string) as {
+      sampling: Record<string, unknown>
+      wiDepth?: number
+      wiScanDepth?: number
+      wiRecursive?: boolean
+    }
+    expect(body.sampling).toMatchObject({ presencePenalty: 0, frequencyPenalty: 0 })
+    expect(body.wiDepth).toBe(0)
+    expect(body.wiScanDepth).toBe(0)
+    expect(body.wiRecursive).toBeUndefined()
+  })
+
+  it('presetJailbreakOf reads the jailbreak slot or an empty string', () => {
+    expect(presetJailbreakOf(tenSlotPreset())).toBe('旧越狱词')
+    expect(presetJailbreakOf(preset({ id: 'p1', name: '无越狱' }))).toBe('')
+    expect(presetJailbreakOf(undefined)).toBe('')
+  })
+})
+describe('wiRecursive save', () => {
+  it('sends wiRecursive true when the checkbox is ticked', async () => {
+    const fetchMock = stubFetch(() => Promise.resolve(new Response('{"preset":{}}', { status: 200 })))
+    const stored = preset({ id: 'p2', name: '递归预设', promptOrder: ['main'], prompts: [prompt('main', '旧文案')] })
+    const { container } = renderTab([stored])
+
+    fireEvent.click(rowButton(container, 0, '编辑'))
+    const labels = [...container.querySelectorAll('label')]
+    const recursiveLabel = labels.find(l => l.textContent?.includes('递归扫描'))!
+    fireEvent.click(recursiveLabel.querySelector('input')!)
+    await act(async () => {
+      fireEvent.click(container.querySelector('button')!)
+      await Promise.resolve()
+    })
+    const body = JSON.parse((fetchMock.mock.calls[0]![1] as RequestInit).body as string) as { wiRecursive?: boolean }
+    expect(body.wiRecursive).toBe(true)
   })
 })

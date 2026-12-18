@@ -21,18 +21,67 @@ export interface StoryCastTabProps {
   readonly onError: (msg: string) => void
 }
 
+/** The memory kinds the server accepts. */
+type MemoryKind = 'note' | 'summary' | 'pinned'
+
+/** The editable cast fields, in the order the form renders them. */
+type CastField = 'name' | 'aliases' | 'roleSummary' | 'motivation' | 'personality' | 'appearance' | 'outfit' | 'speechStyle' | 'relationships'
+
+/** An empty cast form. */
+function emptyCastForm(): Record<CastField, string> {
+  return {
+    name: '', aliases: '', roleSummary: '', motivation: '', personality: '',
+    appearance: '', outfit: '', speechStyle: '', relationships: '',
+  }
+}
+
 /** 长篇剧本分块游标、剧情记忆摘要（含 Host AI 辅助）与 NPC 档案页签。 */
 export function StoryCastTab({
   sessionId, scripts, memories, cast, t, onReload, onStatus, onError,
 }: StoryCastTabProps): ReactNode {
   const [scriptTitle, setScriptTitle] = useState('')
   const [scriptText, setScriptText] = useState('')
+  const [scriptDrafts, setScriptDrafts] = useState<Record<string, string | undefined>>({})
   const [memoryTitle, setMemoryTitle] = useState('')
   const [memoryContent, setMemoryContent] = useState('')
-  const [castName, setCastName] = useState('')
-  const [castRole, setCastRole] = useState('')
-  const [castStyle, setCastStyle] = useState('')
+  const [memoryKind, setMemoryKind] = useState<MemoryKind>('note')
+  const [memoryPinned, setMemoryPinned] = useState(true)
+  const [editingMemoryId, setEditingMemoryId] = useState<string | null>(null)
+  const [castForm, setCastForm] = useState<Record<CastField, string>>(emptyCastForm)
+  const [editingCastId, setEditingCastId] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+
+  const setCastField = (field: CastField, value: string) => {
+    setCastForm(prev => ({ ...prev, [field]: value }))
+  }
+
+  const resetCastForm = () => {
+    setCastForm(emptyCastForm())
+    setEditingCastId(null)
+  }
+
+  const startEditCast = (member: TavernCastMember) => {
+    setEditingCastId(member.id)
+    setCastForm({
+      name: member.name,
+      aliases: member.aliases.join(', '),
+      roleSummary: member.roleSummary,
+      motivation: member.motivation,
+      personality: member.personality,
+      appearance: member.appearance,
+      outfit: member.outfit,
+      speechStyle: member.speechStyle,
+      relationships: member.relationships,
+    })
+  }
+
+  const resetMemoryForm = () => {
+    setMemoryTitle('')
+    setMemoryContent('')
+    setMemoryKind('note')
+    setMemoryPinned(true)
+    setEditingMemoryId(null)
+  }
 
   const handleImportScript = async () => {
     if (!scriptText.trim()) return
@@ -53,18 +102,40 @@ export function StoryCastTab({
     }
   }
 
+  const handleRenameScript = async (sc: TavernScriptRecord) => {
+    const title = (scriptDrafts[sc.id] ?? sc.title).trim()
+    if (!title) return
+    setBusy(true)
+    try {
+      await tavernApi.renameScript(sc.id, title)
+      setScriptDrafts(prev => ({ ...prev, [sc.id]: undefined }))
+      onStatus(t('studio.scriptRenamed'))
+      await onReload()
+    } catch (error: unknown) {
+      onError(error instanceof Error ? error.message : String(error))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  /** Run a one-shot mutation, then reload; a failure goes to `onError`. */
+  const handleSettle = (work: Promise<unknown>) => {
+    void work.then(() => onReload())
+      .catch((e: unknown) => { onError(e instanceof Error ? e.message : String(e)) })
+  }
+
   const handleSaveMemory = async () => {
     if (!memoryContent.trim()) return
     setBusy(true)
     try {
       await tavernApi.upsertMemory(sessionId, {
-        kind: 'note',
+        ...(editingMemoryId !== null ? { id: editingMemoryId } : {}),
+        kind: memoryKind,
         title: memoryTitle.trim() || t('story.defaultMemoryTitle'),
         content: memoryContent,
-        pinned: true,
+        pinned: memoryPinned,
       })
-      setMemoryTitle('')
-      setMemoryContent('')
+      resetMemoryForm()
       onStatus(t('studio.memorySaved'))
       await onReload()
     } catch (error: unknown) {
@@ -86,7 +157,7 @@ export function StoryCastTab({
         setMemoryTitle(prev => prev || t('studio.aiSummaryTitle'))
         setMemoryContent(out)
       } else {
-        setCastRole(out)
+        setCastForm(prev => ({ ...prev, roleSummary: out }))
       }
       onStatus(t('studio.aiAssistDone'))
     } catch (error: unknown) {
@@ -97,17 +168,22 @@ export function StoryCastTab({
   }
 
   const handleSaveCast = async () => {
-    if (!castName.trim()) return
+    if (!castForm.name.trim()) return
     setBusy(true)
     try {
       await tavernApi.upsertCast(sessionId, {
-        name: castName.trim(),
-        roleSummary: castRole,
-        speechStyle: castStyle,
+        ...(editingCastId !== null ? { id: editingCastId } : {}),
+        name: castForm.name.trim(),
+        aliases: castForm.aliases.split(',').map(s => s.trim()).filter(Boolean),
+        roleSummary: castForm.roleSummary,
+        motivation: castForm.motivation,
+        personality: castForm.personality,
+        appearance: castForm.appearance,
+        outfit: castForm.outfit,
+        speechStyle: castForm.speechStyle,
+        relationships: castForm.relationships,
       })
-      setCastName('')
-      setCastRole('')
-      setCastStyle('')
+      resetCastForm()
       onStatus(t('studio.castSaved'))
       await onReload()
     } catch (error: unknown) {
@@ -150,11 +226,7 @@ export function StoryCastTab({
                   type="button"
                   className={css.btn}
                   disabled={busy || sc.cursorIndex <= 0}
-                  onClick={() => {
-                    void tavernApi.updateScriptCursor(sc.id, sc.cursorIndex - 1)
-                      .then(() => onReload())
-                      .catch((e: unknown) => { onError(e instanceof Error ? e.message : String(e)) })
-                  }}
+                  onClick={() => { handleSettle(tavernApi.updateScriptCursor(sc.id, sc.cursorIndex - 1)) }}
                 >
                   {t('story.prevChunk')}
                 </button>
@@ -162,13 +234,24 @@ export function StoryCastTab({
                   type="button"
                   className={css.btn}
                   disabled={busy || sc.cursorIndex + 1 >= sc.chunkCount}
-                  onClick={() => {
-                    void tavernApi.updateScriptCursor(sc.id, sc.cursorIndex + 1)
-                      .then(() => onReload())
-                      .catch((e: unknown) => { onError(e instanceof Error ? e.message : String(e)) })
-                  }}
+                  onClick={() => { handleSettle(tavernApi.updateScriptCursor(sc.id, sc.cursorIndex + 1)) }}
                 >
                   {t('story.nextChunk')}
+                </button>
+              </div>
+              <div className={css.row}>
+                <input
+                  type="text"
+                  className={css.input}
+                  value={scriptDrafts[sc.id] ?? sc.title}
+                  onChange={(e) => { setScriptDrafts(prev => ({ ...prev, [sc.id]: e.target.value })) }}
+                  aria-label={t('story.renameScriptTitle')}
+                />
+                <button type="button" className={css.btn} disabled={busy} onClick={() => { void handleRenameScript(sc) }}>
+                  {t('story.saveTitle')}
+                </button>
+                <button type="button" className={`${css.btn} ${css.btnDanger}`} disabled={busy} onClick={() => { handleSettle(tavernApi.deleteScript(sc.id)) }}>
+                  {t('story.deleteScript')}
                 </button>
               </div>
               {chunk !== undefined && <div className={css.cardPreview}>{chunk.title}: {chunk.text.slice(0, 140)}</div>}
@@ -195,9 +278,38 @@ export function StoryCastTab({
           placeholder={t('story.memoryContent')}
         />
         <div className={css.row}>
+          <label>
+            {t('story.memoryKind')}
+            <select
+              className={css.input}
+              value={memoryKind}
+              aria-label={t('story.memoryKind')}
+              onChange={(e) => { setMemoryKind(e.target.value as MemoryKind) }}
+            >
+              <option value="note">{t('story.memoryKindNote')}</option>
+              <option value="summary">{t('story.memoryKindSummary')}</option>
+              <option value="pinned">{t('story.memoryKindPinned')}</option>
+            </select>
+          </label>
+          <label>
+            <input
+              type="checkbox"
+              checked={memoryPinned}
+              aria-label={t('story.memoryPinned')}
+              onChange={(e) => { setMemoryPinned(e.target.checked) }}
+            />
+            {t('story.memoryPinned')}
+          </label>
+        </div>
+        <div className={css.row}>
           <button type="button" className={`${css.btn} ${css.btnPrimary}`} disabled={busy} onClick={() => { void handleSaveMemory() }}>
             {t('story.addMemory')}
           </button>
+          {editingMemoryId !== null && (
+            <button type="button" className={css.btn} disabled={busy} onClick={resetMemoryForm}>
+              {t('story.cancelEdit')}
+            </button>
+          )}
           <button
             type="button"
             className={css.btn}
@@ -215,13 +327,23 @@ export function StoryCastTab({
             </div>
             <button
               type="button"
+              className={css.btn}
+              disabled={busy}
+              onClick={() => {
+                setEditingMemoryId(mem.id)
+                setMemoryTitle(mem.title)
+                setMemoryContent(mem.content)
+                setMemoryKind(mem.kind)
+                setMemoryPinned(mem.pinned)
+              }}
+            >
+              {t('story.edit')}
+            </button>
+            <button
+              type="button"
               className={`${css.btn} ${css.btnDanger}`}
               aria-label={t('status.remove')}
-              onClick={() => {
-                void tavernApi.deleteMemory(sessionId, mem.id)
-                  .then(() => onReload())
-                  .catch((e: unknown) => { onError(e instanceof Error ? e.message : String(e)) })
-              }}
+              onClick={() => { handleSettle(tavernApi.deleteMemory(sessionId, mem.id)) }}
             >
               {t('common.removeGlyph')}
             </button>
@@ -234,36 +356,89 @@ export function StoryCastTab({
         <input
           type="text"
           className={css.input}
-          value={castName}
-          onChange={(e) => { setCastName(e.target.value) }}
+          value={castForm.name}
+          onChange={(e) => { setCastField('name', e.target.value) }}
           aria-label={t('story.castName')}
           placeholder={t('story.castName')}
         />
         <input
           type="text"
           className={css.input}
-          value={castRole}
-          onChange={(e) => { setCastRole(e.target.value) }}
+          value={castForm.aliases}
+          onChange={(e) => { setCastField('aliases', e.target.value) }}
+          aria-label={t('story.castAliases')}
+          placeholder={t('story.castAliases')}
+        />
+        <input
+          type="text"
+          className={css.input}
+          value={castForm.roleSummary}
+          onChange={(e) => { setCastField('roleSummary', e.target.value) }}
           aria-label={t('story.castRole')}
           placeholder={t('story.castRole')}
         />
         <input
           type="text"
           className={css.input}
-          value={castStyle}
-          onChange={(e) => { setCastStyle(e.target.value) }}
+          value={castForm.motivation}
+          onChange={(e) => { setCastField('motivation', e.target.value) }}
+          aria-label={t('story.castMotivation')}
+          placeholder={t('story.castMotivation')}
+        />
+        <input
+          type="text"
+          className={css.input}
+          value={castForm.personality}
+          onChange={(e) => { setCastField('personality', e.target.value) }}
+          aria-label={t('story.castPersonality')}
+          placeholder={t('story.castPersonality')}
+        />
+        <input
+          type="text"
+          className={css.input}
+          value={castForm.appearance}
+          onChange={(e) => { setCastField('appearance', e.target.value) }}
+          aria-label={t('story.castAppearance')}
+          placeholder={t('story.castAppearance')}
+        />
+        <input
+          type="text"
+          className={css.input}
+          value={castForm.outfit}
+          onChange={(e) => { setCastField('outfit', e.target.value) }}
+          aria-label={t('story.castOutfit')}
+          placeholder={t('story.castOutfit')}
+        />
+        <input
+          type="text"
+          className={css.input}
+          value={castForm.speechStyle}
+          onChange={(e) => { setCastField('speechStyle', e.target.value) }}
           aria-label={t('story.castStyle')}
           placeholder={t('story.castStyle')}
+        />
+        <input
+          type="text"
+          className={css.input}
+          value={castForm.relationships}
+          onChange={(e) => { setCastField('relationships', e.target.value) }}
+          aria-label={t('story.castRelationships')}
+          placeholder={t('story.castRelationships')}
         />
         <div className={css.row}>
           <button type="button" className={`${css.btn} ${css.btnPrimary}`} disabled={busy} onClick={() => { void handleSaveCast() }}>
             {t('story.addCast')}
           </button>
+          {editingCastId !== null && (
+            <button type="button" className={css.btn} disabled={busy} onClick={resetCastForm}>
+              {t('story.cancelEdit')}
+            </button>
+          )}
           <button
             type="button"
             className={css.btn}
-            disabled={busy || !(castRole || castName).trim()}
-            onClick={() => { void handleAiAssist('cast', `${castName}\n${castRole}`) }}
+            disabled={busy || !(castForm.roleSummary || castForm.name).trim()}
+            onClick={() => { void handleAiAssist('cast', `${castForm.name}\n${castForm.roleSummary}`) }}
           >
             {t('story.aiExtractCast')}
           </button>
@@ -274,6 +449,18 @@ export function StoryCastTab({
               <div className={css.cardName}>{member.name}</div>
               <div className={css.cardPreview}>{member.roleSummary || member.speechStyle}</div>
             </div>
+            <button type="button" className={css.btn} disabled={busy} onClick={() => { startEditCast(member) }}>
+              {t('story.edit')}
+            </button>
+            <button
+              type="button"
+              className={`${css.btn} ${css.btnDanger}`}
+              aria-label={t('status.remove')}
+              disabled={busy}
+              onClick={() => { handleSettle(tavernApi.deleteCast(sessionId, member.id)) }}
+            >
+              {t('common.removeGlyph')}
+            </button>
           </div>
         ))}
       </div>

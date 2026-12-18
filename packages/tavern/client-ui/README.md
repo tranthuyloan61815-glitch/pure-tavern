@@ -48,7 +48,7 @@ The two right-hand tabs register a keyed title slot alongside each tab, and the 
 
 ### Edit assets and session state
 
-`TavernStudioPanel` hosts five tabs: cards, presets, World Info and regex, story and cast, and profile and theme. `TavernMvuPanel` edits the player name, the behavior toggles, the injection mode and its four switches, ongoing guides, and MVU variables, and it exports the story as Markdown.
+`TavernStudioPanel` hosts five tabs: cards, presets, World Info and regex, story and cast, and profile and theme. Presets can be created, edited, and deleted; the preset form covers the main and jailbreak prompts, penalties, stop strings, and World Info depth. World Info books can be expanded to edit or delete individual entries, and regex rules can be edited with placement and stage flags. Story scripts can be renamed and deleted, memories can be edited with their kind and pin flag, and cast members expose all nine fields with delete support. Themes can be edited and deleted; deleting the active theme also clears the variables and stylesheet it applied. `TavernMvuPanel` edits the player name, the behavior toggles, the injection mode and its four switches, ongoing guides, and MVU variables, and it exports the story as Markdown.
 
 ## Understand the implementation
 

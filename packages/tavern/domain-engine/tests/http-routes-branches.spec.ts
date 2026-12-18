@@ -677,6 +677,11 @@ describe('session resource routes', () => {
     expect(member.aliases).toEqual(['钟'])
     expect(member.roleSummary).toBe('看守')
     expect((await rig.call('GET', path)).status).toBe(200)
+
+    const removed = await rig.call('DELETE', `${path}/my-cast`)
+    expect(removed.status).toBe(200)
+    expect((await rig.call('GET', path)).json['cast']).toEqual([])
+    expect((await rig.call('DELETE', `${path}/my-cast`)).status).toBe(404)
   })
 
   it('rejects a cast member with a malformed field', async () => {

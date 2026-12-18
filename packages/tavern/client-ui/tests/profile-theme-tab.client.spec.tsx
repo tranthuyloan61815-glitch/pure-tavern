@@ -393,3 +393,218 @@ describe('quick replies', () => {
     await waitFor(() => { expect(onError).toHaveBeenCalledWith('裸移除错误') })
   })
 })
+
+describe('theme edit and delete', () => {
+  it('fills the theme form and saves an edited theme by id', async () => {
+    const fetchMock = stubFetch(() => Promise.resolve(new Response(
+      JSON.stringify({ theme: theme({ id: 't1', name: '新名字', mode: 'light', variables: { '--bg': 'white' }, customCss: 'body{}' }) }),
+      { status: 200 },
+    )))
+    const stored = theme({ id: 't1', name: '暗色', active: false, customCss: 'old{}' })
+    const { container, onStatus, onReload } = renderTab({ themes: [stored] })
+
+    fireEvent.click(buttonWith(container, '编辑'))
+    const name = container.querySelector('input[aria-label="主题名称"]') as HTMLInputElement
+    expect(name.value).toBe('暗色')
+    const vars = container.querySelector('textarea[aria-label="变量 (JSON 对象，值必须是字符串)"]') as HTMLTextAreaElement
+    expect(JSON.parse(vars.value)).toEqual({ '--a': 'red' })
+    expect((container.querySelector('textarea[aria-label="自定义 CSS"]') as HTMLTextAreaElement).value).toBe('old{}')
+
+    fireEvent.change(name, { target: { value: '新名字' } })
+    fireEvent.change(container.querySelector('select[aria-label="明暗模式"]')!, { target: { value: 'light' } })
+    fireEvent.change(vars, { target: { value: '{"--bg":"white"}' } })
+    fireEvent.change(container.querySelector('textarea[aria-label="自定义 CSS"]')!, { target: { value: 'body{}' } })
+    await act(async () => {
+      fireEvent.click(buttonWith(container, '保存主题'))
+      await Promise.resolve()
+    })
+
+    const body = JSON.parse((fetchMock.mock.calls[0]![1] as RequestInit).body as string) as Record<string, unknown>
+    expect(body).toEqual({ id: 't1', name: '新名字', mode: 'light', variables: { '--bg': 'white' }, customCss: 'body{}' })
+    expect(onStatus).toHaveBeenCalledWith('主题已保存')
+    expect(onReload).toHaveBeenCalled()
+    // The edit form closes.
+    expect(container.querySelector('input[aria-label="主题名称"]')).toBeNull()
+  })
+
+  it('rejects variables that are not valid JSON without calling the API', async () => {
+    const fetchMock = stubFetch(() => Promise.resolve(new Response('{}', { status: 200 })))
+    const { container, onError } = renderTab({ themes: [theme({ id: 't1', name: '暗色' })] })
+
+    fireEvent.click(buttonWith(container, '编辑'))
+    fireEvent.change(container.querySelector('textarea[aria-label="变量 (JSON 对象，值必须是字符串)"]')!, { target: { value: '{bad' } })
+    await act(async () => {
+      fireEvent.click(buttonWith(container, '保存主题'))
+      await Promise.resolve()
+    })
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(onError).toHaveBeenCalledWith('变量必须是以 -- 开头的 CSS 变量名到字符串值的 JSON 对象')
+  })
+
+  it('rejects variables that are not an object or hold wrong names and values', async () => {
+    const fetchMock = stubFetch(() => Promise.resolve(new Response('{}', { status: 200 })))
+    const { container, onError } = renderTab({ themes: [theme({ id: 't1', name: '暗色' })] })
+
+    fireEvent.click(buttonWith(container, '编辑'))
+    const vars = container.querySelector('textarea[aria-label="变量 (JSON 对象，值必须是字符串)"]')!
+    for (const bad of ['[]', '"str"', '{"color":"red"}', '{"--a":5}']) {
+      fireEvent.change(vars, { target: { value: bad } })
+      await act(async () => {
+        fireEvent.click(buttonWith(container, '保存主题'))
+        await Promise.resolve()
+      })
+    }
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(onError).toHaveBeenCalledTimes(4)
+  })
+
+  it('refuses a blank theme name and cancels edit without calling the API', async () => {
+    const fetchMock = stubFetch(() => Promise.resolve(new Response('{}', { status: 200 })))
+    const { container } = renderTab({ themes: [theme({ id: 't1', name: '暗色' })] })
+
+    fireEvent.click(buttonWith(container, '编辑'))
+    fireEvent.change(container.querySelector('input[aria-label="主题名称"]')!, { target: { value: '   ' } })
+    await act(async () => {
+      fireEvent.click(buttonWith(container, '保存主题'))
+      await Promise.resolve()
+    })
+    fireEvent.click(buttonWith(container, '取消编辑'))
+    expect(container.querySelector('input[aria-label="主题名称"]')).toBeNull()
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('reports a failed theme save through onError', async () => {
+    stubFetch(() => Promise.resolve(new Response('{"error":"主题保存失败"}', { status: 500 })))
+    const { container, onError } = renderTab({ themes: [theme({ id: 't1', name: '暗色' })] })
+
+    fireEvent.click(buttonWith(container, '编辑'))
+    await act(async () => {
+      fireEvent.click(buttonWith(container, '保存主题'))
+      await Promise.resolve()
+    })
+    await waitFor(() => { expect(onError).toHaveBeenCalledWith('主题保存失败') })
+  })
+
+  it('reports a theme save rejection that is not an Error', async () => {
+    stubFetchReject('裸主题保存错误')
+    const { container, onError } = renderTab({ themes: [theme({ id: 't1', name: '暗色' })] })
+
+    fireEvent.click(buttonWith(container, '编辑'))
+    await act(async () => {
+      fireEvent.click(buttonWith(container, '保存主题'))
+      await Promise.resolve()
+    })
+    await waitFor(() => { expect(onError).toHaveBeenCalledWith('裸主题保存错误') })
+  })
+
+  it('deletes a theme and reloads', async () => {
+    const fetchMock = stubFetch(() => Promise.resolve(new Response('{"deleted":true}', { status: 200 })))
+    const { container, onStatus, onReload } = renderTab({ themes: [theme({ id: 't1', name: '暗色' })] })
+
+    await act(async () => {
+      fireEvent.click(buttonWith(container, '删除'))
+      await Promise.resolve()
+    })
+    await waitFor(() => { expect(onReload).toHaveBeenCalled() })
+    expect((fetchMock.mock.calls[0]![1] as RequestInit).method).toBe('DELETE')
+    expect((fetchMock.mock.calls[0]![0] as string)).toContain('/themes/t1')
+    expect(onStatus).toHaveBeenCalledWith('主题已删除')
+  })
+
+  it('deleting the active theme clears the applied variables and custom style from the document', async () => {
+    stubFetch(() => Promise.resolve(new Response('{"deleted":true}', { status: 200 })))
+    const { container } = renderTab({ themes: [theme({ id: 't1', name: '暗色', active: true })] })
+
+    // First apply it so the document holds its variables and style.
+    const applyFetch = stubFetch(() => Promise.resolve(new Response(
+      JSON.stringify({ theme: theme({ id: 't1', name: '暗色', active: true, variables: { '--bg': 'black' } }) }),
+      { status: 200 },
+    )))
+    await act(async () => {
+      fireEvent.click(buttonWith(container, '应用主题'))
+      await Promise.resolve()
+    })
+    await waitFor(() => { expect(document.documentElement.style.getPropertyValue('--bg')).toBe('black') })
+    expect(applyFetch).toHaveBeenCalled()
+
+    await act(async () => {
+      fireEvent.click(buttonWith(container, '删除'))
+      await Promise.resolve()
+    })
+    await waitFor(() => { expect(document.documentElement.style.getPropertyValue('--bg')).toBe('') })
+    expect(document.documentElement.dataset['dshTavernAppliedThemeVariables'] ?? '').toBe('')
+  })
+
+  it('reports a failed theme delete through onError', async () => {
+    stubFetch(() => Promise.resolve(new Response('{"error":"主题删除失败"}', { status: 500 })))
+    const { container, onError } = renderTab({ themes: [theme({ id: 't1', name: '暗色' })] })
+
+    await act(async () => {
+      fireEvent.click(buttonWith(container, '删除'))
+      await Promise.resolve()
+    })
+    await waitFor(() => { expect(onError).toHaveBeenCalledWith('主题删除失败') })
+  })
+
+  it('reports a theme delete rejection that is not an Error', async () => {
+    stubFetchReject('裸主题删除错误')
+    const { container, onError } = renderTab({ themes: [theme({ id: 't1', name: '暗色' })] })
+
+    await act(async () => {
+      fireEvent.click(buttonWith(container, '删除'))
+      await Promise.resolve()
+    })
+    await waitFor(() => { expect(onError).toHaveBeenCalledWith('裸主题删除错误') })
+  })
+})
+describe('theme save application branches', () => {
+  it('applies a theme that a save returns as active and writes its variables to the document', async () => {
+    stubFetch(() => Promise.resolve(new Response(
+      JSON.stringify({ theme: theme({ id: 't1', name: '暗色', active: true, variables: { '--bg': 'black' }, customCss: '.x{}' }) }),
+      { status: 200 },
+    )))
+    const { container } = renderTab({ themes: [theme({ id: 't1', name: '暗色', active: true })] })
+
+    fireEvent.click(buttonWith(container, '编辑'))
+    await act(async () => {
+      fireEvent.click(buttonWith(container, '保存主题'))
+      await Promise.resolve()
+    })
+    await waitFor(() => { expect(document.documentElement.style.getPropertyValue('--bg')).toBe('black') })
+    expect(document.getElementById('dsh-tavern-theme-custom')?.textContent).toBe('.x{}')
+  })
+
+  it('leaves the document alone when a save returns an inactive theme', async () => {
+    stubFetch(() => Promise.resolve(new Response(
+      JSON.stringify({ theme: theme({ id: 't1', name: '暗色', active: false, variables: { '--bg': 'black' } }) }),
+      { status: 200 },
+    )))
+    const { container } = renderTab({ themes: [theme({ id: 't1', name: '暗色' })] })
+
+    fireEvent.click(buttonWith(container, '编辑'))
+    await act(async () => {
+      fireEvent.click(buttonWith(container, '保存主题'))
+      await Promise.resolve()
+    })
+    await waitFor(() => { expect(container.querySelector('input[aria-label="主题名称"]')).toBeNull() })
+    expect(document.documentElement.style.getPropertyValue('--bg')).toBe('')
+  })
+
+  it('writes the dark mode when the mode is switched back to dark', async () => {
+    const fetchMock = stubFetch(() => Promise.resolve(new Response(
+      JSON.stringify({ theme: theme({ id: 't1', name: '暗色', active: false }) }),
+      { status: 200 },
+    )))
+    const { container } = renderTab({ themes: [theme({ id: 't1', name: '暗色', mode: 'light' })] })
+
+    fireEvent.click(buttonWith(container, '编辑'))
+    expect((container.querySelector('select[aria-label="明暗模式"]') as HTMLSelectElement).value).toBe('light')
+    fireEvent.change(container.querySelector('select[aria-label="明暗模式"]')!, { target: { value: 'dark' } })
+    await act(async () => {
+      fireEvent.click(buttonWith(container, '保存主题'))
+      await Promise.resolve()
+    })
+    const body = JSON.parse((fetchMock.mock.calls[0]![1] as RequestInit).body as string) as { mode: string }
+    expect(body.mode).toBe('dark')
+  })
+})

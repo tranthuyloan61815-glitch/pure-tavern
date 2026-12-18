@@ -6,7 +6,7 @@ import type {
   TavernThemeRecord,
   TavernUserProfile,
 } from '@deepseek-ai/dsh-tavern-asset-library/types'
-import { applyTavernThemeToDocument, tavernApi } from '../api.ts'
+import { applyTavernThemeToDocument, clearTavernThemeFromDocument, tavernApi } from '../api.ts'
 import type { TAVERN_UI_NS } from '../locales.ts'
 import css from '../tavern-ui.module.css'
 
@@ -30,6 +30,11 @@ export function ProfileThemeTab({
   const [defaultEnabled, setDefaultEnabled] = useState(profile?.defaultEnabledNewGames ?? false)
   const [qrLabel, setQrLabel] = useState('')
   const [qrMessage, setQrMessage] = useState('')
+  const [editingTheme, setEditingTheme] = useState<TavernThemeRecord | null>(null)
+  const [themeName, setThemeName] = useState('')
+  const [themeMode, setThemeMode] = useState<'dark' | 'light'>('dark')
+  const [themeVarsText, setThemeVarsText] = useState('{}')
+  const [themeCss, setThemeCss] = useState('')
   const [busy, setBusy] = useState(false)
 
   useEffect(() => {
@@ -75,6 +80,78 @@ export function ProfileThemeTab({
       const updated = await tavernApi.upsertTheme({ ...theme, active: true })
       applyTavernThemeToDocument(updated)
       onStatus(t('studio.themeApplied', { name: updated.name }))
+      await onReload()
+    } catch (error: unknown) {
+      onError(error instanceof Error ? error.message : String(error))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const startEditTheme = (theme: TavernThemeRecord) => {
+    setEditingTheme(theme)
+    setThemeName(theme.name)
+    setThemeMode(theme.mode)
+    setThemeVarsText(JSON.stringify(theme.variables, null, 2))
+    setThemeCss(theme.customCss ?? '')
+  }
+
+  const cancelEditTheme = () => {
+    setEditingTheme(null)
+    setThemeName('')
+    setThemeVarsText('{}')
+    setThemeCss('')
+  }
+
+  const saveTheme = async () => {
+    /* v8 ignore next -- the save button only renders while a theme is being edited */
+    if (editingTheme === null) return
+    if (!themeName.trim()) return
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(themeVarsText)
+    } catch {
+      onError(t('themes.invalidVariables'))
+      return
+    }
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      onError(t('themes.invalidVariables'))
+      return
+    }
+    const variables: Record<string, string> = {}
+    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!key.startsWith('--') || typeof value !== 'string') {
+        onError(t('themes.invalidVariables'))
+        return
+      }
+      variables[key] = value
+    }
+    setBusy(true)
+    try {
+      const updated = await tavernApi.upsertTheme({
+        id: editingTheme.id,
+        name: themeName.trim(),
+        mode: themeMode,
+        variables,
+        customCss: themeCss,
+      })
+      if (updated.active === true) applyTavernThemeToDocument(updated)
+      cancelEditTheme()
+      onStatus(t('themes.saved'))
+      await onReload()
+    } catch (error: unknown) {
+      onError(error instanceof Error ? error.message : String(error))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const deleteTheme = async (theme: TavernThemeRecord) => {
+    setBusy(true)
+    try {
+      await tavernApi.deleteTheme(theme.id)
+      if (theme.active === true) clearTavernThemeFromDocument()
+      onStatus(t('themes.deleted'))
       await onReload()
     } catch (error: unknown) {
       onError(error instanceof Error ? error.message : String(error))
@@ -136,6 +213,49 @@ export function ProfileThemeTab({
 
       <div className={css.section}>
         <div className={css.sectionTitle}>{t('themes.title')}</div>
+        {editingTheme !== null && (
+          <>
+            <input
+              type="text"
+              className={css.input}
+              value={themeName}
+              onChange={(e) => { setThemeName(e.target.value) }}
+              aria-label={t('themes.name')}
+              placeholder={t('themes.name')}
+            />
+            <select
+              className={css.input}
+              value={themeMode}
+              aria-label={t('themes.mode')}
+              onChange={(e) => { setThemeMode(e.target.value === 'light' ? 'light' : 'dark') }}
+            >
+              <option value="dark">{t('themes.modeDark')}</option>
+              <option value="light">{t('themes.modeLight')}</option>
+            </select>
+            <textarea
+              className={css.textarea}
+              value={themeVarsText}
+              onChange={(e) => { setThemeVarsText(e.target.value) }}
+              aria-label={t('themes.variables')}
+              placeholder={t('themes.variables')}
+            />
+            <textarea
+              className={css.textarea}
+              value={themeCss}
+              onChange={(e) => { setThemeCss(e.target.value) }}
+              aria-label={t('themes.customCss')}
+              placeholder={t('themes.customCss')}
+            />
+            <div className={css.row}>
+              <button type="button" className={`${css.btn} ${css.btnPrimary}`} disabled={busy} onClick={() => { void saveTheme() }}>
+                {t('themes.save')}
+              </button>
+              <button type="button" className={css.btn} disabled={busy} onClick={cancelEditTheme}>
+                {t('themes.cancelEdit')}
+              </button>
+            </div>
+          </>
+        )}
         {themes.map(theme => (
           <div key={theme.id} className={css.cardRow}>
             <div className={css.cardInfo}>
@@ -144,6 +264,12 @@ export function ProfileThemeTab({
             </div>
             <button type="button" className={css.btn} disabled={busy} onClick={() => { void applyTheme(theme) }}>
               {t('themes.apply')}
+            </button>
+            <button type="button" className={css.btn} disabled={busy} onClick={() => { startEditTheme(theme) }}>
+              {t('themes.edit')}
+            </button>
+            <button type="button" className={`${css.btn} ${css.btnDanger}`} disabled={busy} onClick={() => { void deleteTheme(theme) }}>
+              {t('themes.delete')}
             </button>
           </div>
         ))}

@@ -317,18 +317,20 @@ describe('presets, world books, regex, themes, quick replies', () => {
     const created = await call('POST', '/api/tavern/presets', {
       name: '预设',
       isDefault: true,
-      sampling: { temperature: 0.7, topP: 0.9, maxTokens: 512, stop: ['END'] },
+      sampling: { temperature: 0.7, topP: 0.9, maxTokens: 512, presencePenalty: 0.3, frequencyPenalty: -0.4, stop: ['END'] },
       promptOrder: ['main'],
       prompts: [{
         identifier: 'main', name: 'Main', role: 'system', content: '正文', enabled: true,
         marker: false, injectionPosition: 1, injectionDepth: 2, injectionOrder: 3, forbidOverrides: true,
       }],
+      wiDepth: 3,
       wiScanDepth: 5,
       wiRecursive: false,
     })
     expect(created.status).toBe(200)
     const preset = created.json['preset'] as { id: string; sampling: Record<string, unknown>; prompts: unknown[] }
-    expect(preset.sampling).toMatchObject({ temperature: 0.7, topP: 0.9, maxTokens: 512 })
+    expect(preset.sampling).toMatchObject({ temperature: 0.7, topP: 0.9, maxTokens: 512, presencePenalty: 0.3, frequencyPenalty: -0.4 })
+    expect(created.json['preset']).toMatchObject({ wiDepth: 3, wiScanDepth: 5, wiRecursive: false })
     expect(preset.prompts).toHaveLength(1)
 
     expect((await call('DELETE', `/api/tavern/presets/${preset.id}`)).status).toBe(200)
@@ -343,6 +345,7 @@ describe('presets, world books, regex, themes, quick replies', () => {
       ['prompts', [{ identifier: 'x' }]],
       ['prompts', [{ identifier: 'x', name: 'X', role: 'wizard', content: 'c', enabled: true }]],
       ['wiScanDepth', 'deep'],
+      ['wiDepth', 'deep'],
       ['wiRecursive', 1],
     ]
     for (const [field, value] of cases) {
@@ -394,6 +397,9 @@ describe('presets, world books, regex, themes, quick replies', () => {
       name: '主题', active: true, customCss: '.a{}', variables: { a: 'b' },
     })
     expect(theme.status).toBe(200)
+    const themeId = (theme.json['theme'] as { id: string }).id
+    expect((await call('DELETE', `/api/tavern/themes/${themeId}`)).status).toBe(200)
+    expect((await call('DELETE', `/api/tavern/themes/${themeId}`)).status).toBe(404)
     expect((await call('POST', '/api/tavern/themes', { name: 'x', variables: { a: 1 } })).status).toBe(400)
     expect((await call('POST', '/api/tavern/themes', { name: 'x', active: 'yes' })).status).toBe(400)
 
@@ -418,6 +424,24 @@ describe('scripts and profile', () => {
     expect(moved.status).toBe(200)
     expect((moved.json['script'] as { boundCardId?: string }).boundCardId).toBeUndefined()
     expect((await call('POST', '/api/tavern/scripts/no-such-script/cursor', { cursorIndex: 1 })).status).toBe(404)
+  })
+
+  it('renames a script, refuses a blank or unknown title target, and deletes it', async () => {
+    const { call } = await boot()
+    const created = await call('POST', '/api/tavern/scripts', { title: '剧本', rawText: '正文' })
+    const scriptId = (created.json['script'] as { id: string }).id
+
+    const renamed = await call('PATCH', `/api/tavern/scripts/${scriptId}`, { title: '  新标题  ' })
+    expect(renamed.status).toBe(200)
+    expect((renamed.json['script'] as { title: string }).title).toBe('  新标题  ')
+    expect((await call('PATCH', `/api/tavern/scripts/${scriptId}`, { title: '   ' })).status).toBe(400)
+    expect((await call('PATCH', `/api/tavern/scripts/${scriptId}`, {})).status).toBe(400)
+    expect((await call('PATCH', '/api/tavern/scripts/no-such-script', { title: 'x' })).status).toBe(404)
+    expect((await call('PATCH', `/api/tavern/scripts/${scriptId}`, 'not json')).status).toBe(400)
+    expect((await call('PATCH', `/api/tavern/scripts/${scriptId}`, '')).status).toBe(400)
+
+    expect((await call('DELETE', `/api/tavern/scripts/${scriptId}`)).status).toBe(200)
+    expect((await call('DELETE', `/api/tavern/scripts/${scriptId}`)).status).toBe(404)
   })
 
   it('reads and updates the user profile, rejecting a malformed answer list', async () => {

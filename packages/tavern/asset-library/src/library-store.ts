@@ -849,11 +849,21 @@ export class TavernAssetStore {
       active: theme.active ?? existing?.active ?? false,
       mode: theme.mode ?? existing?.mode ?? 'dark',
       variables: theme.variables ?? existing?.variables ?? {},
-      ...(theme.customCss ?? existing?.customCss ? { customCss: theme.customCss ?? existing?.customCss } : {}),
+      ...(theme.customCss !== undefined ? { customCss: theme.customCss }
+        : existing?.customCss ? { customCss: existing.customCss } : {}),
       updatedAt: now,
     }
     await atomicWriteFile(join(this.dirs.themes, `${id}.json`), JSON.stringify(next, null, 2))
     return next
+  }
+
+  /** Delete a visual theme by id, leaving every other theme untouched. */
+  async deleteTheme(themeId: string): Promise<boolean> {
+    await this.ensureReady()
+    const id = safeId(themeId)
+    const existed = (await readJsonSafe<TavernThemeRecord>(join(this.dirs.themes, `${id}.json`))) !== null
+    await rm(join(this.dirs.themes, `${id}.json`), { force: true })
+    return existed
   }
 
   /** List ordered quick reply presets. */
@@ -940,10 +950,10 @@ export class TavernAssetStore {
     return scripts.find(s => s.boundCardId === cardId) ?? null
   }
 
-  /** Update a script's reading cursor or boundCardId. */
+  /** Update a script's title, reading cursor or boundCardId. */
   async updateScript(
     scriptId: string,
-    patch: { readonly cursorIndex?: number; readonly boundCardId?: string | null },
+    patch: { readonly title?: string; readonly cursorIndex?: number; readonly boundCardId?: string | null },
   ): Promise<TavernScriptRecord | null> {
     const existing = await this.getScript(scriptId)
     if (existing === null) return null
@@ -954,6 +964,7 @@ export class TavernAssetStore {
     const nextBound = patch.boundCardId === null ? undefined : (patch.boundCardId ?? existing.boundCardId)
     const next: TavernScriptRecord = {
       ...existing,
+      ...(patch.title !== undefined ? { title: patch.title } : {}),
       cursorIndex: nextCursor,
       ...(nextBound !== undefined ? { boundCardId: nextBound } : {}),
       updatedAt: Date.now(),
@@ -963,6 +974,15 @@ export class TavernAssetStore {
     }
     await atomicWriteFile(join(this.dirs.scripts, `${existing.id}.json`), JSON.stringify(next, null, 2))
     return next
+  }
+
+  /** Delete a story script by id. */
+  async deleteScript(scriptId: string): Promise<boolean> {
+    await this.ensureReady()
+    const path = join(this.dirs.scripts, `${safeId(scriptId)}.json`)
+    const existed = (await readJsonSafe<TavernScriptRecord>(path)) !== null
+    await rm(path, { force: true })
+    return existed
   }
 
   /** Build the prompt snippet around the current script cursor. */
@@ -1045,7 +1065,11 @@ export class TavernAssetStore {
       const all = await this.listCast(sessionId)
       const now = Date.now()
       const id = safeId(member.id ?? member.name.toLowerCase().replace(/\s+/g, '-'), 'cast')
-      const idx = all.findIndex(m => m.id === id || m.name === member.name)
+      // An explicit id addresses that member alone, so renaming one member onto
+      // another's name cannot overwrite the other record.
+      const idx = member.id !== undefined
+        ? all.findIndex(m => m.id === id)
+        : all.findIndex(m => m.id === id || m.name === member.name)
       const existing = idx >= 0 ? all[idx] : undefined
       const next: TavernCastMember = {
         ...member,
@@ -1056,6 +1080,19 @@ export class TavernAssetStore {
       const updated = idx >= 0 ? all.map((m, i) => (i === idx ? next : m)) : [...all, next]
       await atomicWriteFile(filePath, JSON.stringify(updated, null, 2))
       return next
+    })
+  }
+
+  /** Delete one NPC cast member by id from a session. */
+  async deleteCastMember(sessionId: string, memberId: string): Promise<boolean> {
+    await this.ensureReady()
+    const filePath = join(this.dirs.cast, `${safeId(sessionId)}.json`)
+    return withFileLock(this.fileLocks, filePath, async () => {
+      const all = await this.listCast(sessionId)
+      const next = all.filter(m => m.id !== memberId)
+      if (next.length === all.length) return false
+      await atomicWriteFile(filePath, JSON.stringify(next, null, 2))
+      return true
     })
   }
 

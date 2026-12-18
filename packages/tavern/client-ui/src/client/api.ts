@@ -136,6 +136,22 @@ export function applyTavernThemeToDocument(theme: TavernThemeRecord): void {
   }
 }
 
+/**
+ * 清除当前文档根元素上由主题注入的变量与自定义样式。
+ *
+ * Uses the same element-recorded variable list as application, so a document
+ * without an applied theme is left untouched.
+ */
+export function clearTavernThemeFromDocument(): void {
+  if (typeof document === 'undefined') return
+  const root = document.documentElement
+  for (const key of (root.dataset[APPLIED_THEME_VARIABLES] ?? '').split(' ').filter(Boolean)) {
+    root.style.removeProperty(key)
+  }
+  root.dataset[APPLIED_THEME_VARIABLES] = ''
+  document.getElementById('dsh-tavern-theme-custom')?.remove()
+}
+
 /** `/api/tavern/*` 浏览器客户端 API 合集。 */
 export const tavernApi = {
   listCards: async (): Promise<TavernCardSummary[]> =>
@@ -188,6 +204,8 @@ export const tavernApi = {
     (await apiRequest<{ themes: TavernThemeRecord[] }>('api/tavern/themes')).themes,
   upsertTheme: async (theme: Partial<TavernThemeRecord> & { name: string }): Promise<TavernThemeRecord> =>
     (await apiRequest<{ theme: TavernThemeRecord }>('api/tavern/themes', { method: 'POST', body: JSON.stringify(theme) })).theme,
+  deleteTheme: async (themeId: string): Promise<boolean> =>
+    (await apiRequest<{ deleted: boolean }>(`api/tavern/themes/${encodeURIComponent(themeId)}`, { method: 'DELETE' })).deleted,
 
   listQuickReplies: async (): Promise<TavernQuickReply[]> =>
     (await apiRequest<{ quickReplies: TavernQuickReply[] }>('api/tavern/quick-replies')).quickReplies,
@@ -205,6 +223,13 @@ export const tavernApi = {
       method: 'POST',
       body: JSON.stringify({ cursorIndex }),
     })).script,
+  renameScript: async (scriptId: string, title: string): Promise<TavernScriptRecord> =>
+    (await apiRequest<{ script: TavernScriptRecord }>(`api/tavern/scripts/${encodeURIComponent(scriptId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ title }),
+    })).script,
+  deleteScript: async (scriptId: string): Promise<boolean> =>
+    (await apiRequest<{ deleted: boolean }>(`api/tavern/scripts/${encodeURIComponent(scriptId)}`, { method: 'DELETE' })).deleted,
 
   getUserProfile: async (): Promise<TavernUserProfile> =>
     (await apiRequest<{ profile: TavernUserProfile }>('api/tavern/profile')).profile,
@@ -241,6 +266,8 @@ export const tavernApi = {
       method: 'POST',
       body: JSON.stringify(member),
     })).member,
+  deleteCast: async (sessionId: string, memberId: string): Promise<boolean> =>
+    (await apiRequest<{ deleted: boolean }>(`api/tavern/sessions/${encodeURIComponent(sessionId)}/cast/${encodeURIComponent(memberId)}`, { method: 'DELETE' })).deleted,
 
   executeSlash: async (command: string, sessionId?: string): Promise<TavernSlashResult> =>
     (await apiRequest<{ result: TavernSlashResult }>('api/tavern/slash', {
