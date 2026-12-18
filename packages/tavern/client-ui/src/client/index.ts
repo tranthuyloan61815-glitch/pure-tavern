@@ -24,7 +24,7 @@ import { applyTavernThemeToDocument, tavernApi } from './api.ts'
 import { en, TAVERN_UI_NS, zh } from './locales.ts'
 import { TavernBrandMark, TavernMvuTitle, TavernSidebarBrandName, TavernStudioTitle } from './TavernBrandMark.tsx'
 import { TavernComposerDock, TavernHeroOptions, type TavernDockInjected } from './TavernDockControls.tsx'
-import { TavernMvuPanel, type TavernMvuInjected } from './TavernMvuPanel.tsx'
+import { TavernMvuPanel, type TavernBackgroundModelOption, type TavernMvuInjected } from './TavernMvuPanel.tsx'
 import {
   TavernScenarioCreateModal,
   TavernScenarioEditOverlay,
@@ -79,6 +79,40 @@ declare module '@deepseek-ai/cordis' {
      * @param sessionId - 要打开面板的会话标识。
      */
     'tavern/open-studio'(sessionId: SessionId): void
+  }
+}
+
+/** The minimal model-directory face this plugin reads; ui-model-selection owns it. */
+interface ModelDirectoryFace {
+  readonly directoryFor: (sessionId: SessionId) => {
+    readonly load: () => Promise<{
+      readonly groups: readonly {
+        readonly id: string
+        readonly name?: string | undefined
+        readonly models: readonly { readonly id: string; readonly name?: string | undefined }[]
+      }[]
+    }>
+  }
+}
+
+/**
+ * List the model routes a session may assign to background settlement.
+ * @param ctx - client root context.
+ * @param sessionId - session whose model directory is read.
+ * @returns selectable routes; empty when the model directory is unavailable.
+ */
+export async function listBackgroundModelRoutes(ctx: ClientContext, sessionId: SessionId): Promise<TavernBackgroundModelOption[]> {
+  const directories = ctx.get('modelDirectories') as ModelDirectoryFace | undefined
+  if (directories === undefined) return []
+  try {
+    const state = await directories.directoryFor(sessionId).load()
+    return state.groups.flatMap(group => group.models.map(model => ({
+      provider: group.id,
+      model: model.id,
+      label: `${group.name ?? group.id} / ${model.name ?? model.id}`,
+    })))
+  } catch {
+    return []
   }
 }
 
@@ -282,6 +316,7 @@ export function apply(ctx: ClientContext): void {
     inject: (sessionId): TavernMvuInjected => ({
       sessionId,
       onDebugSession: (targetSid) => { void startDebugSession(targetSid) },
+      listBackgroundModels: () => listBackgroundModelRoutes(ctx, sessionId),
     }),
   }, TavernMvuPanel)), 'tavern-client-ui: mvu body')
 

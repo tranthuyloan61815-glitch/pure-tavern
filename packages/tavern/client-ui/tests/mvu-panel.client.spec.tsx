@@ -147,6 +147,7 @@ function stubReload(overrides: {
 function renderPanel(options: {
   readonly params?: unknown
   readonly onDebugSession?: (id: SessionId) => void
+  readonly listBackgroundModels?: () => Promise<readonly { provider: string; model: string; label: string }[]>
 } = {}) {
   const info = tabInfo(options.params)
   const view = render(
@@ -155,6 +156,7 @@ function renderPanel(options: {
       useTabInfo={() => info}
       sessionId={sessionId}
       {...(options.onDebugSession === undefined ? {} : { onDebugSession: options.onDebugSession })}
+      {...(options.listBackgroundModels === undefined ? {} : { listBackgroundModels: options.listBackgroundModels })}
       t={t}
     />,
   )
@@ -1308,5 +1310,80 @@ describe('developer tools', () => {
       await Promise.resolve()
     })
     await waitFor(() => { expect(view.container.textContent).toContain('裸命令错误') })
+  })
+})
+
+describe('background model picker', () => {
+  const ROUTES = [
+    { provider: 'deepseek', model: 'deepseek-chat', label: 'DeepSeek / DeepSeek Chat' },
+    { provider: 'deepseek', model: 'deepseek-reasoner', label: 'DeepSeek / DeepSeek Reasoner' },
+  ]
+
+  it('lists the model routes, saves the chosen route, and clears it back to the default', async () => {
+    const fetchMock = stubFetch((url, init) => {
+      if (url.includes('/settings') && init?.method === 'PATCH') {
+        const patch = JSON.parse(init.body as string) as Record<string, unknown>
+        return Promise.resolve(new Response(JSON.stringify({ settings: settings(patch) }), { status: 200 }))
+      }
+      if (url.endsWith('/mvu')) return Promise.resolve(new Response(JSON.stringify(DEFAULTS.mvu), { status: 200 }))
+      if (url.includes('/background')) return Promise.resolve(new Response(JSON.stringify({ settings: settings(), statuses: {}, posture: null }), { status: 200 }))
+      return Promise.resolve(new Response('{}', { status: 200 }))
+    })
+    const view = renderPanel({ listBackgroundModels: () => Promise.resolve(ROUTES) })
+    await settled(view.container)
+
+    const select = view.container.querySelector('select[aria-label="后台结算模型"]') as HTMLSelectElement
+    expect(select).not.toBeNull()
+    await waitFor(() => { expect(select.options).toHaveLength(3) })
+    expect(select.options[0]!.textContent).toBe('默认（跟随全局设置）')
+    expect(select.options[1]!.textContent).toBe('DeepSeek / DeepSeek Chat')
+
+    await act(async () => {
+      fireEvent.change(select, { target: { value: 'deepseek::deepseek-reasoner' } })
+      await Promise.resolve()
+    })
+    await waitFor(() => {
+      const patch = fetchMock.mock.calls.find(c => (c[1] as RequestInit | undefined)?.method === 'PATCH')
+      expect(JSON.parse((patch![1] as RequestInit).body as string)).toEqual({ backgroundModel: { provider: 'deepseek', model: 'deepseek-reasoner' } })
+    })
+
+    await act(async () => {
+      fireEvent.change(select, { target: { value: '' } })
+      await Promise.resolve()
+    })
+    await waitFor(() => {
+      const patches = fetchMock.mock.calls.filter(c => (c[1] as RequestInit | undefined)?.method === 'PATCH')
+      expect(JSON.parse((patches[patches.length - 1]![1] as RequestInit).body as string)).toEqual({ backgroundModel: null })
+    })
+  })
+
+  it('shows the stored background model even when the model list does not contain it', async () => {
+    stubFetch((url, init) => {
+      if (url.includes('/settings') && init?.method === 'PATCH') return Promise.resolve(new Response('{"error":"x"}', { status: 500 }))
+      if (url.endsWith('/mvu')) return Promise.resolve(new Response(JSON.stringify(DEFAULTS.mvu), { status: 200 }))
+      if (url.includes('/background')) return Promise.resolve(new Response(JSON.stringify({ settings: settings({ backgroundModel: { provider: 'custom', model: 'm1' } }), statuses: {}, posture: null }), { status: 200 }))
+      return Promise.resolve(new Response('{}', { status: 200 }))
+    })
+    const view = renderPanel({ listBackgroundModels: () => Promise.resolve(ROUTES) })
+    await settled(view.container)
+    const select = view.container.querySelector('select[aria-label="后台结算模型"]') as HTMLSelectElement
+    expect(select.value).toBe('custom::m1')
+    await waitFor(() => { expect(select.options).toHaveLength(4) })
+    expect([...select.options].map(o => o.textContent)).toContain('custom / m1')
+  })
+
+  it('offers only the default when the model directory is absent or fails', async () => {
+    stubReload()
+    const view = renderPanel()
+    await settled(view.container)
+    const select = view.container.querySelector('select[aria-label="后台结算模型"]') as HTMLSelectElement
+    expect(select.options).toHaveLength(1)
+
+    const rejecting = vi.fn(() => Promise.reject(new Error('catalog failed')))
+    const failed = renderPanel({ listBackgroundModels: rejecting })
+    await settled(failed.container)
+    const failedSelect = failed.container.querySelector('select[aria-label="后台结算模型"]') as HTMLSelectElement
+    expect(failedSelect.options).toHaveLength(1)
+    expect(rejecting).toHaveBeenCalled()
   })
 })

@@ -16,12 +16,14 @@ import { parseCharacterCardBuffer } from './card-parser.ts'
 import {
   stripTavernPreviewMarkup,
   type TavernCardBaselineKind,
+  type TavernCardPatch,
   type TavernCardRecord,
   type TavernCardSummary,
   type TavernCastMember,
   type TavernDerivedId,
   type TavernMemoryEntry,
   type TavernPreset,
+  type TavernProfileAnswer,
   type TavernQuickReply,
   type TavernRegexRule,
   type TavernScenarioProfile,
@@ -652,6 +654,65 @@ export class TavernAssetStore {
     })
   }
 
+  /**
+   * Update a card's editable text fields, keeping its id, avatar, embedded
+   * assets and original baseline.
+   *
+   * The record's top-level mirrors (`name`, `creator`, `tags`, `greetings`) and
+   * `data.first_mes` / `data.alternate_greetings` stay in step with `data`, so
+   * readers that look at either copy see the same edit. The revision id changes
+   * only when the content does, so a session bound to the old revision notices
+   * the edit.
+   * @param cardId - stored card id.
+   * @param patch - fields to change; omitted fields keep their stored value.
+   * @returns the updated record, or null when the card does not exist.
+   */
+  async updateCard(cardId: string, patch: TavernCardPatch): Promise<TavernCardRecord | null> {
+    await this.ensureReady()
+    const id = safeId(cardId)
+    return withFileLock(this.fileLocks, join(this.dirs.cards, `${id}.json`), async () => {
+      const existing = await this.getCard(id)
+      if (existing === null) return null
+      const text = (next: string | undefined, fallback: string): string => next ?? fallback
+      const nextData = {
+        ...existing.data,
+        name: text(patch.name, existing.data.name),
+        description: text(patch.description, existing.data.description),
+        personality: text(patch.personality, existing.data.personality),
+        scenario: text(patch.scenario, existing.data.scenario),
+        system_prompt: text(patch.system_prompt, existing.data.system_prompt),
+        post_history_instructions: text(patch.post_history_instructions, existing.data.post_history_instructions),
+        mes_example: text(patch.mes_example, existing.data.mes_example),
+        creator_notes: text(patch.creator_notes, existing.data.creator_notes),
+        creator: text(patch.creator, existing.data.creator),
+        tags: patch.tags !== undefined ? [...patch.tags] : existing.tags,
+      }
+      const greetings = patch.greetings !== undefined ? patch.greetings.filter(g => g.trim() !== '') : existing.greetings
+      const firstGreeting = greetings[0] ?? existing.data.first_mes
+      const nextDataWithGreetings = {
+        ...nextData,
+        first_mes: firstGreeting,
+        alternate_greetings: greetings.slice(1),
+      }
+      const digest = createHash('sha256')
+        .update(JSON.stringify({ data: nextDataWithGreetings, greetings }))
+        .digest('hex')
+        .slice(0, 16)
+      const next: TavernCardRecord = {
+        ...existing,
+        cardRevisionId: `rev-${digest}`,
+        name: nextDataWithGreetings.name,
+        creator: nextDataWithGreetings.creator,
+        tags: nextDataWithGreetings.tags,
+        greetings,
+        data: nextDataWithGreetings,
+        updatedAt: Date.now(),
+      }
+      await atomicWriteFile(join(this.dirs.cards, `${id}.json`), JSON.stringify(next, null, 2))
+      return next
+    })
+  }
+
   // ---- Presets ----
 
   /** List all presets ordered with default first, then updatedAt descending. */
@@ -1102,15 +1163,35 @@ export class TavernAssetStore {
   async getUserProfile(): Promise<TavernUserProfile> {
     await this.ensureReady()
     const saved = await readJsonSafe<TavernUserProfile>(join(this.dirs.profile, 'default.json'))
-    return saved ?? {
-      rawAnswers: [],
-      draftText: '',
-      confirmedText: '',
-      defaultEnabledNewGames: false,
-      version: 0,
-      updatedAt: Date.now(),
+    if (saved === null) {
+      return {
+        rawAnswers: [],
+        draftText: '',
+        confirmedText: '',
+        defaultEnabledNewGames: false,
+        version: 0,
+        updatedAt: Date.now(),
+      }
     }
+    // Older profiles stored answers as plain strings. Normalize them for the
+    // current object shape without rewriting the file; the next update writes
+    // the normalized array back.
+    const storedAnswers: readonly (TavernProfileAnswer | string)[] = Array.isArray(saved.rawAnswers) ? saved.rawAnswers : []
+    const rawAnswers = storedAnswers.flatMap((entry, index): TavernProfileAnswer[] => {
+      if (typeof entry === 'string') {
+        return [{
+          id: `legacy-${index}`,
+          topic: 'legacy',
+          question: '',
+          answer: entry,
+          createdAt: 0,
+        }]
+      }
+      return [entry]
+    })
+    return { ...saved, rawAnswers }
   }
+
 
   /** Update the global user preference profile (draft / confirm / interview answer / default toggle). */
   async updateUserProfile(patch: Partial<TavernUserProfile> & { readonly confirm?: boolean }): Promise<TavernUserProfile> {

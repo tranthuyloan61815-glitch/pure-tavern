@@ -374,6 +374,15 @@ it('opens the edit overlay through the studio face', async ({ start }) => {
   expect(edit.hooks.editTarget.getSnapshot()).toEqual({ workspaceId: 'ws-9', displayTitle: '从工作室打开' })
 }, COLD_BOOT_TIMEOUT_MS)
 
+it('exposes the background model listing through the MVU face', async ({ start }) => {
+  stubTavernFetch()
+  const client = await start()
+  const mvu = injected(client, 'sidebar.right.pane.tab', { key: '@deepseek-ai/dsh-tavern-client-ui/mvu' }) as TavernMvuInjected
+  expect(mvu.listBackgroundModels).toBeTypeOf('function')
+  const options = await mvu.listBackgroundModels?.()
+  expect(Array.isArray(options)).toBe(true)
+}, COLD_BOOT_TIMEOUT_MS)
+
 it('closes the quick-start overlay through its face', async ({ start }) => {
   stubTavernFetch()
   const client = await start()

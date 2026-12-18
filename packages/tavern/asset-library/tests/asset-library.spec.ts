@@ -1,5 +1,5 @@
 import { crc32, deflateRawSync } from 'node:zlib'
-import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -808,6 +808,108 @@ describe('editing and deleting stored assets', () => {
       expect(all).toHaveLength(2)
       expect(all.find(m => m.id === a.id)?.name).toBe('乙')
       expect(all.find(m => m.id === b.id)?.name).toBe('乙')
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('card editing and legacy profile answers', () => {
+  it('updates a stored card record and keeps its data mirrors in step', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'tavern-card-edit-'))
+    try {
+      const store = new TavernAssetStore(dir)
+      await store.ensureReady()
+      const imported = await store.importCardBuffer(
+        Buffer.from(JSON.stringify({
+          name: 'Aria', first_mes: '开场', creator: '作者', tags: ['旧'],
+          description: '旧描述', personality: '旧性格', scenario: '旧场景',
+        })),
+        'aria.json',
+      )
+      const before = await store.getCard(imported.cardId)
+      expect(before).not.toBeNull()
+
+      const updated = await store.updateCard(imported.cardId, {
+        name: '新 Aria', creator: '新作者', tags: ['新标签', '第二'],
+        greetings: ['新开场一', '新开场二'],
+        description: '新描述', personality: '新性格', scenario: '新场景',
+        system_prompt: '新系统词', post_history_instructions: '新历史词',
+        mes_example: '新示例', creator_notes: '新备注',
+      })
+      expect(updated).not.toBeNull()
+      expect(updated!.cardId).toBe(imported.cardId)
+      expect(updated!.name).toBe('新 Aria')
+      expect(updated!.creator).toBe('新作者')
+      expect(updated!.tags).toEqual(['新标签', '第二'])
+      expect(updated!.greetings).toEqual(['新开场一', '新开场二'])
+      expect(updated!.data.name).toBe('新 Aria')
+      expect(updated!.data.first_mes).toBe('新开场一')
+      expect(updated!.data.alternate_greetings).toEqual(['新开场二'])
+      expect(updated!.data.description).toBe('新描述')
+      expect(updated!.data.personality).toBe('新性格')
+      expect(updated!.data.scenario).toBe('新场景')
+      expect(updated!.data.system_prompt).toBe('新系统词')
+      expect(updated!.data.post_history_instructions).toBe('新历史词')
+      expect(updated!.data.mes_example).toBe('新示例')
+      expect(updated!.data.creator_notes).toBe('新备注')
+      expect(updated!.cardRevisionId).not.toBe(before!.cardRevisionId)
+      expect(updated!.createdAt).toBe(before!.createdAt)
+      // The stored record round-trips, and a no-op patch keeps fields intact.
+      const again = await store.getCard(imported.cardId)
+      expect(again!.data.description).toBe('新描述')
+      const kept = await store.updateCard(imported.cardId, {})
+      expect(kept!.name).toBe('新 Aria')
+      expect(kept!.data.description).toBe('新描述')
+      expect(kept!.greetings).toEqual(['新开场一', '新开场二'])
+      // A blank-only greeting edit leaves the stored first greeting alone.
+      const blank = await store.updateCard(imported.cardId, { greetings: [] })
+      expect(blank!.greetings).toEqual([])
+      expect(blank!.data.first_mes).toBe('新开场一')
+      expect(await store.updateCard('no-such-card', { name: 'x' })).toBeNull()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('normalizes legacy string rawAnswers into profile answer objects without rewriting the file', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'tavern-profile-legacy-'))
+    try {
+      const store = new TavernAssetStore(dir)
+      await store.ensureReady()
+      await mkdir(join(dir, 'profile'), { recursive: true })
+      await writeFile(join(dir, 'profile', 'default.json'), JSON.stringify({
+        rawAnswers: ['旧字符串回答', { id: 'a1', topic: 't', question: 'q', answer: '对象回答', createdAt: 5 }],
+        draftText: '草稿', confirmedText: '', defaultEnabledNewGames: false, version: 2, updatedAt: 10,
+      }))
+      const profile = await store.getUserProfile()
+      expect(profile.rawAnswers).toEqual([
+        { id: 'legacy-0', topic: 'legacy', question: '', answer: '旧字符串回答', createdAt: 0 },
+        { id: 'a1', topic: 't', question: 'q', answer: '对象回答', createdAt: 5 },
+      ])
+      expect(profile.version).toBe(2)
+      expect(profile.draftText).toBe('草稿')
+      // The next real update persists the normalized objects.
+      const updated = await store.updateUserProfile({ draftText: '新草稿' })
+      expect(updated.rawAnswers).toHaveLength(2)
+      const saved = JSON.parse(await readFile(join(dir, 'profile', 'default.json'), 'utf8')) as { rawAnswers: unknown[] }
+      expect(saved.rawAnswers[0]).toMatchObject({ answer: '旧字符串回答' })
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('treats a non-array stored rawAnswers as an empty list', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'tavern-profile-bad-'))
+    try {
+      const store = new TavernAssetStore(dir)
+      await store.ensureReady()
+      await mkdir(join(dir, 'profile'), { recursive: true })
+      await writeFile(join(dir, 'profile', 'default.json'), JSON.stringify({
+        rawAnswers: 'not-an-array', draftText: '', confirmedText: '', defaultEnabledNewGames: false, version: 1, updatedAt: 1,
+      }))
+      const profile = await store.getUserProfile()
+      expect(profile.rawAnswers).toEqual([])
     } finally {
       await rm(dir, { recursive: true, force: true })
     }

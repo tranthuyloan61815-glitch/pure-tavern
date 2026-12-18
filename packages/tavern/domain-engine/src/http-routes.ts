@@ -768,6 +768,49 @@ export function registerTavernHttpRoutes(
             sendJson(res, 200, { card: restored })
             return
           }
+          if (method === 'PATCH' && segs.length === 2) {
+            const body = await readBoundedJson(req, res)
+            if (body === null) return
+            const rejected = rejectedFields(body, [
+              { name: 'name', read: asOptionalString },
+              { name: 'creator', read: asOptionalString },
+              { name: 'tags', read: asOptionalStringArray },
+              { name: 'greetings', read: asOptionalStringArray },
+              { name: 'description', read: asOptionalString },
+              { name: 'personality', read: asOptionalString },
+              { name: 'scenario', read: asOptionalString },
+              { name: 'system_prompt', read: asOptionalString },
+              { name: 'post_history_instructions', read: asOptionalString },
+              { name: 'mes_example', read: asOptionalString },
+              { name: 'creator_notes', read: asOptionalString },
+            ])
+            if (rejected.length > 0) {
+              sendJson(res, 400, { code: 'BAD_REQUEST', error: `Invalid field(s): ${rejected.join(', ')}` })
+              return
+            }
+            const tags = asOptionalStringArray(body['tags'])
+            const greetings = asOptionalStringArray(body['greetings'])?.filter(g => g.trim() !== '')
+            if (Array.isArray(body['greetings']) && (greetings === undefined || greetings.length === 0)) {
+              sendJson(res, 400, { code: 'BAD_REQUEST', error: 'greetings must contain at least one non-blank opening' })
+              return
+            }
+            const card = await assetStore.updateCard(seg1, {
+              ...(typeof body['name'] === 'string' ? { name: body['name'] } : {}),
+              ...(typeof body['creator'] === 'string' ? { creator: body['creator'] } : {}),
+              ...(tags !== undefined ? { tags } : {}),
+              ...(greetings !== undefined ? { greetings } : {}),
+              ...(typeof body['description'] === 'string' ? { description: body['description'] } : {}),
+              ...(typeof body['personality'] === 'string' ? { personality: body['personality'] } : {}),
+              ...(typeof body['scenario'] === 'string' ? { scenario: body['scenario'] } : {}),
+              ...(typeof body['system_prompt'] === 'string' ? { system_prompt: body['system_prompt'] } : {}),
+              ...(typeof body['post_history_instructions'] === 'string' ? { post_history_instructions: body['post_history_instructions'] } : {}),
+              ...(typeof body['mes_example'] === 'string' ? { mes_example: body['mes_example'] } : {}),
+              ...(typeof body['creator_notes'] === 'string' ? { creator_notes: body['creator_notes'] } : {}),
+            })
+            if (card === null) { sendJson(res, 404, { error: 'CARD_NOT_FOUND' }); return }
+            sendJson(res, 200, { card })
+            return
+          }
         }
 
         // ---- Presets ----

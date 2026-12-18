@@ -309,6 +309,46 @@ describe('cards', () => {
     expect((await call('DELETE', `/api/tavern/cards/${cardId}`)).status).toBe(200)
     expect((await call('DELETE', `/api/tavern/cards/${cardId}`)).status).toBe(404)
   })
+
+  it('patches a card and rejects malformed fields, blank greetings, and unknown ids', async () => {
+    const { call } = await boot()
+    const created = await call('POST', '/api/tavern/cards/import', {
+      card: { name: '甲', first_mes: '原版', description: '旧描述', tags: ['旧'] },
+    })
+    const cardId = (created.json['card'] as { cardId: string }).cardId
+
+    const patched = await call('PATCH', `/api/tavern/cards/${cardId}`, {
+      name: '新甲', creator: '作者', tags: ['奇幻', '冒险'], greetings: ['新开场', '  ', '第二开场'],
+      description: '新描述', personality: '新性格', scenario: '新场景',
+      system_prompt: '系统', post_history_instructions: '历史', mes_example: '示例',
+      creator_notes: '备注',
+    })
+    expect(patched.status).toBe(200)
+    const card = patched.json['card'] as { name: string; tags: string[]; greetings: string[]; data: Record<string, unknown> }
+    expect(card.name).toBe('新甲')
+    expect(card.tags).toEqual(['奇幻', '冒险'])
+    expect(card.greetings).toEqual(['新开场', '第二开场'])
+    expect(card.data['description']).toBe('新描述')
+    expect(card.data['first_mes']).toBe('新开场')
+    expect(card.data['creator_notes']).toBe('备注')
+
+    const partial = await call('PATCH', `/api/tavern/cards/${cardId}`, { description: '只改描述' })
+    expect(partial.status).toBe(200)
+    const partialCard = partial.json['card'] as { name: string; tags: string[]; greetings: string[]; data: Record<string, unknown> }
+    expect(partialCard.name).toBe('新甲')
+    expect(partialCard.tags).toEqual(['奇幻', '冒险'])
+    expect(partialCard.greetings).toEqual(['新开场', '第二开场'])
+    expect(partialCard.data['description']).toBe('只改描述')
+    expect(partialCard.data['creator_notes']).toBe('备注')
+
+    expect((await call('PATCH', `/api/tavern/cards/${cardId}`, { greetings: ['   ', ''] })).status).toBe(400)
+    expect((await call('PATCH', '/api/tavern/cards/no-such-card', { name: 'x' })).status).toBe(404)
+    expect((await call('PATCH', `/api/tavern/cards/${cardId}`, 'not json')).status).toBe(400)
+    for (const [field, value] of [['name', 7], ['tags', [1]], ['greetings', 'x'], ['description', false]] as Array<[string, unknown]>) {
+      const res = await call('PATCH', `/api/tavern/cards/${cardId}`, { [field]: value })
+      expect(res.status, field).toBe(400)
+    }
+  })
 })
 
 describe('presets, world books, regex, themes, quick replies', () => {

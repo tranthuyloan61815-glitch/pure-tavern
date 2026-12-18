@@ -188,6 +188,21 @@ export interface TavernCardRecord {
   readonly baselineKind?: TavernCardBaselineKind | undefined
 }
 
+/** The editable subset of a stored card record. */
+export interface TavernCardPatch {
+  readonly name?: string | undefined
+  readonly creator?: string | undefined
+  readonly tags?: readonly string[] | undefined
+  readonly greetings?: readonly string[] | undefined
+  readonly description?: string | undefined
+  readonly personality?: string | undefined
+  readonly scenario?: string | undefined
+  readonly system_prompt?: string | undefined
+  readonly post_history_instructions?: string | undefined
+  readonly mes_example?: string | undefined
+  readonly creator_notes?: string | undefined
+}
+
 /** Summary view returned in card gallery listings without heavy text blobs. */
 export interface TavernCardSummary {
   readonly cardId: string

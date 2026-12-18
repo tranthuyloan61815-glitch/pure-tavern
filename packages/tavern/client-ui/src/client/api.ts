@@ -178,6 +178,23 @@ export const tavernApi = {
       method: 'POST',
       body: '{}',
     })).card,
+  updateCard: async (cardId: string, patch: {
+    readonly name?: string
+    readonly creator?: string
+    readonly tags?: readonly string[]
+    readonly greetings?: readonly string[]
+    readonly description?: string
+    readonly personality?: string
+    readonly scenario?: string
+    readonly system_prompt?: string
+    readonly post_history_instructions?: string
+    readonly mes_example?: string
+    readonly creator_notes?: string
+  }): Promise<TavernCardRecord> =>
+    (await apiRequest<{ card: TavernCardRecord }>(`api/tavern/cards/${encodeURIComponent(cardId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    })).card,
 
   listPresets: async (): Promise<TavernPreset[]> =>
     (await apiRequest<{ presets: TavernPreset[] }>('api/tavern/presets')).presets,

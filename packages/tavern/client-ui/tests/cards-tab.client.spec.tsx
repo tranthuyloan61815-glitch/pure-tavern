@@ -486,3 +486,184 @@ describe('import buttons', () => {
     expect(clickSecond).toHaveBeenCalled()
   })
 })
+
+describe('card editing', () => {
+  function record(overrides: Record<string, unknown> = {}) {
+    return {
+      cardId: 'c1',
+      cardRevisionId: 'rev-1',
+      name: 'Aria',
+      creator: '作者',
+      tags: ['奇幻'],
+      greetings: ['第一句开场', '第二句备选'],
+      data: {
+        name: 'Aria', description: '旧描述', personality: '旧性格', scenario: '旧场景',
+        first_mes: '第一句开场', mes_example: '旧示例', creator_notes: '旧备注',
+        system_prompt: '旧系统词', post_history_instructions: '旧历史词',
+        alternate_greetings: ['第二句备选'], tags: ['奇幻'], creator: '作者',
+        character_version: '', extensions: {},
+      },
+      worldInfoEntries: [], embeddedRegex: [], hasAvatar: false, createdAt: 0, updatedAt: 0,
+      ...overrides,
+    }
+  }
+
+  function stubCardFetch(respond: (url: string, init?: RequestInit) => Promise<Response>) {
+    const fetchMock = vi.fn((input: string | URL | Request, init?: RequestInit) =>
+      respond(input instanceof Request ? input.url : input.toString(), init))
+    vi.stubGlobal('fetch', fetchMock)
+    return fetchMock as ReturnType<typeof vi.fn> & { mock: { calls: FetchCall[] } }
+  }
+
+  function field(container: HTMLElement, label: string): HTMLInputElement | HTMLTextAreaElement {
+    const found = container.querySelector(`[aria-label="${label}"]`) as HTMLInputElement | HTMLTextAreaElement | null
+    if (found === null) throw new Error(`no field labelled ${label}`)
+    return found
+  }
+
+  function clickButton(container: HTMLElement, label: string): void {
+    const found = Array.from(container.querySelectorAll('button')).find(b => b.textContent?.trim() === label)
+    if (found === undefined) throw new Error(`no button labelled ${label}`)
+    fireEvent.click(found)
+  }
+
+  async function openEditor(container: HTMLElement) {
+    await act(async () => {
+      clickButton(container, '编辑')
+      await Promise.resolve()
+    })
+  }
+
+  it('loads the card, fills every editable field, and saves the changed values back', async () => {
+    const fetchMock = stubCardFetch((url, init) => {
+      if (init?.method === 'PATCH') return Promise.resolve(new Response(JSON.stringify({ card: record() }), { status: 200 }))
+      if (url.endsWith('/cards/c1')) return Promise.resolve(new Response(JSON.stringify({ card: record() }), { status: 200 }))
+      return Promise.resolve(new Response('{}', { status: 200 }))
+    })
+    const { container, onStatus, onReload } = renderTab({ cards: [card({ cardId: 'c1', name: 'Aria' })] })
+
+    await openEditor(container)
+    expect(field(container, '角色名称').value).toBe('Aria')
+    expect(field(container, '作者').value).toBe('作者')
+    expect(field(container, '标签 (逗号分隔)').value).toBe('奇幻')
+    expect(field(container, '开场白 (每行一条)').value).toBe('第一句开场\n第二句备选')
+    expect(field(container, '角色描述').value).toBe('旧描述')
+    expect(field(container, '性格').value).toBe('旧性格')
+    expect(field(container, '场景').value).toBe('旧场景')
+    expect(field(container, '系统提示词 (system_prompt)').value).toBe('旧系统词')
+    expect(field(container, '历史后指令 (post_history_instructions)').value).toBe('旧历史词')
+    expect(field(container, '对话示例 (mes_example)').value).toBe('旧示例')
+    expect(field(container, '作者备注').value).toBe('旧备注')
+
+    fireEvent.change(field(container, '角色名称'), { target: { value: '新 Aria' } })
+    fireEvent.change(field(container, '作者'), { target: { value: '新作者' } })
+    fireEvent.change(field(container, '标签 (逗号分隔)'), { target: { value: '奇幻, 冒险, ' } })
+    fireEvent.change(field(container, '开场白 (每行一条)'), { target: { value: ' 新开场一 \n\n新开场二\n' } })
+    fireEvent.change(field(container, '角色描述'), { target: { value: '新描述' } })
+    fireEvent.change(field(container, '性格'), { target: { value: '新性格' } })
+    fireEvent.change(field(container, '场景'), { target: { value: '新场景' } })
+    fireEvent.change(field(container, '系统提示词 (system_prompt)'), { target: { value: '新系统词' } })
+    fireEvent.change(field(container, '历史后指令 (post_history_instructions)'), { target: { value: '新历史词' } })
+    fireEvent.change(field(container, '对话示例 (mes_example)'), { target: { value: '新示例' } })
+    fireEvent.change(field(container, '作者备注'), { target: { value: '新备注' } })
+    await act(async () => {
+      clickButton(container, '保存角色卡')
+      await Promise.resolve()
+    })
+
+    const patch = fetchMock.mock.calls.find(c => (c[1] as RequestInit | undefined)?.method === 'PATCH')
+    expect(patch).toBeDefined()
+    expect(JSON.parse((patch![1] as RequestInit).body as string)).toEqual({
+      name: '新 Aria', creator: '新作者', tags: ['奇幻', '冒险'], greetings: ['新开场一', '新开场二'],
+      description: '新描述', personality: '新性格', scenario: '新场景',
+      system_prompt: '新系统词', post_history_instructions: '新历史词',
+      mes_example: '新示例', creator_notes: '新备注',
+    })
+    expect((fetchMock.mock.calls[0]![0] as string)).toContain('/cards/c1')
+    expect(onStatus).toHaveBeenCalledWith('角色卡已保存')
+    expect(onReload).toHaveBeenCalled()
+    expect(container.querySelector('[aria-label="角色名称"]')).toBeNull()
+  })
+
+  it('refuses to save a card whose greetings are all blank', async () => {
+    const fetchMock = stubCardFetch((url, init) => {
+      if (init?.method === 'PATCH') return Promise.resolve(new Response('{}', { status: 200 }))
+      if (url.endsWith('/cards/c1')) return Promise.resolve(new Response(JSON.stringify({ card: record() }), { status: 200 }))
+      return Promise.resolve(new Response('{}', { status: 200 }))
+    })
+    const { container, onError } = renderTab({ cards: [card({ cardId: 'c1', name: 'Aria' })] })
+
+    await openEditor(container)
+    fireEvent.change(field(container, '开场白 (每行一条)'), { target: { value: '  \n \n' } })
+    await act(async () => {
+      clickButton(container, '保存角色卡')
+      await Promise.resolve()
+    })
+    expect(onError).toHaveBeenCalledWith('至少需要一条非空开场白')
+    expect(fetchMock.mock.calls.some(c => (c[1] as RequestInit | undefined)?.method === 'PATCH')).toBe(false)
+  })
+
+  it('reports a failed card load and a failed save through onError', async () => {
+    stubCardFetch((url, init) => {
+      if (init?.method === 'PATCH') return Promise.resolve(new Response('{"error":"保存失败"}', { status: 500 }))
+      if (url.endsWith('/cards/c1')) return Promise.resolve(new Response(JSON.stringify({ card: record() }), { status: 200 }))
+      return Promise.resolve(new Response('{}', { status: 200 }))
+    })
+    const { container, onError } = renderTab({ cards: [card({ cardId: 'c1', name: 'Aria' })] })
+    await openEditor(container)
+    await act(async () => {
+      clickButton(container, '保存角色卡')
+      await Promise.resolve()
+    })
+    await waitFor(() => { expect(onError).toHaveBeenCalledWith('保存失败') })
+  })
+
+  it('reports a card load failure and a non-Error save rejection', async () => {
+    stubCardFetch((url, init) => {
+      // oxlint-disable-next-line typescript/prefer-promise-reject-errors -- the component's String(error) arm needs a non-Error rejection
+      if (init?.method === 'PATCH') return Promise.reject('裸保存错误')
+      if (url.endsWith('/cards/c1')) return Promise.reject(new Error('读取失败'))
+      return Promise.resolve(new Response('{}', { status: 200 }))
+    })
+    const { container, onError } = renderTab({ cards: [card({ cardId: 'c1', name: 'Aria' })] })
+    await openEditor(container)
+    expect(onError).toHaveBeenCalledWith('读取失败')
+  })
+
+  it('reports a non-Error save rejection and a non-Error load rejection', async () => {
+    stubCardFetch((url, init) => {
+      // oxlint-disable-next-line typescript/prefer-promise-reject-errors -- the component's String(error) arm needs a non-Error rejection
+      if (init?.method === 'PATCH') return Promise.reject('裸保存错误')
+      if (url.endsWith('/cards/c1')) return Promise.resolve(new Response(JSON.stringify({ card: record() }), { status: 200 }))
+      return Promise.resolve(new Response('{}', { status: 200 }))
+    })
+    const { container, onError } = renderTab({ cards: [card({ cardId: 'c1', name: 'Aria' })] })
+    await openEditor(container)
+    await act(async () => {
+      clickButton(container, '保存角色卡')
+      await Promise.resolve()
+    })
+    await waitFor(() => { expect(onError).toHaveBeenCalledWith('裸保存错误') })
+
+    // oxlint-disable-next-line typescript/prefer-promise-reject-errors -- the component's String(error) arm needs a non-Error rejection
+    stubCardFetch(() => Promise.reject('裸读取错误'))
+    const second = renderTab({ cards: [card({ cardId: 'c2', name: 'B' })] })
+    await openEditor(second.container)
+    await waitFor(() => { expect(second.onError).toHaveBeenCalledWith('裸读取错误') })
+  })
+
+  it('cancel edit closes the editor without calling the API', async () => {
+    const fetchMock = stubCardFetch((url, init) => {
+      if (init?.method === 'PATCH') return Promise.resolve(new Response('{}', { status: 200 }))
+      if (url.endsWith('/cards/c1')) return Promise.resolve(new Response(JSON.stringify({ card: record() }), { status: 200 }))
+      return Promise.resolve(new Response('{}', { status: 200 }))
+    })
+    const { container } = renderTab({ cards: [card({ cardId: 'c1', name: 'Aria' })] })
+    await openEditor(container)
+    expect(field(container, '角色名称').value).toBe('Aria')
+    fireEvent.change(field(container, '角色名称'), { target: { value: '不能保存' } })
+    clickButton(container, '取消编辑')
+    expect(container.querySelector('[aria-label="角色名称"]')).toBeNull()
+    expect(fetchMock.mock.calls.some(c => (c[1] as RequestInit | undefined)?.method === 'PATCH')).toBe(false)
+  })
+})

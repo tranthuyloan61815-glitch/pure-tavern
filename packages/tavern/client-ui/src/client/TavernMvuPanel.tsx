@@ -18,10 +18,23 @@ const SETTLEMENT_STATUS_KEYS = {
   failed: 'status.settlementFailed',
 } as const satisfies Record<'running' | 'done' | 'failed', TavernUiKey>
 
+/** One selectable background-settlement model route. */
+export interface TavernBackgroundModelOption {
+  readonly provider: string
+  readonly model: string
+  readonly label: string
+}
+
 /** 右栏「酒馆状态 / MVU」面板宿主注入属性。 */
 export interface TavernMvuInjected {
   readonly sessionId: SessionId
   readonly onDebugSession?: ((sessionId: SessionId) => void) | undefined
+  /**
+   * Lists the model routes the user may pick for background settlement.
+   * Absent when the model directory is not available; the picker then offers
+   * only the default route.
+   */
+  readonly listBackgroundModels?: (() => Promise<readonly TavernBackgroundModelOption[]>) | undefined
 }
 
 type TavernMvuProps = PropsRuntime<'sidebar.right.pane.tab'>
@@ -48,7 +61,7 @@ function readSessionNavParam(params: unknown): SessionId | undefined {
 }
 
 /** 面向玩家的「酒馆状态」主面板：称呼、持续 Guide、人物姿势、MVU 状态/回执与重试、剧本进度及折叠调试区。 */
-export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, t }: TavernMvuProps): ReactNode {
+export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, listBackgroundModels, t }: TavernMvuProps): ReactNode {
   const { tab } = useTabInfo()
   const activeSessionId = readSessionNavParam(tab.navigation.params) ?? sessionId
 
@@ -59,6 +72,7 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, t }: Tav
   const [playerName, setPlayerName] = useState(t('status.defaultPlayerName'))
   const [scripts, setScripts] = useState<TavernScriptRecord[]>([])
   const [scriptInput, setScriptInput] = useState('')
+  const [backgroundModels, setBackgroundModels] = useState<readonly TavernBackgroundModelOption[]>([])
   // Empty, not the placeholder text: "Run" executes whatever is in the field, so
   // seeding it with the `/roll 1d20` example would run that command on first click.
   const [slashInput, setSlashInput] = useState('')
@@ -99,6 +113,16 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, t }: Tav
     void reload()
     return () => { reloadSeq.current += 1 }
   }, [reload])
+
+  // The model directory is optional: without it the picker still offers the
+  // default route, so a failure here never blocks the rest of the panel.
+  useEffect(() => {
+    if (listBackgroundModels === undefined) {
+      setBackgroundModels([])
+      return
+    }
+    void listBackgroundModels().then(setBackgroundModels, () => { setBackgroundModels([]) })
+  }, [listBackgroundModels])
 
   const saveName = async () => {
     if (!playerName.trim()) return
@@ -227,6 +251,10 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, t }: Tav
 
   const flatRows = projection?.variables ? flattenVariables(projection.variables) : []
   const settings = background?.settings
+  const selectedBackgroundModel = settings?.backgroundModel ?? null
+  const backgroundModelValue = selectedBackgroundModel === null ? '' : `${selectedBackgroundModel.provider}::${selectedBackgroundModel.model}`
+  const selectedModelListed = selectedBackgroundModel === null
+    || backgroundModels.some(o => o.provider === selectedBackgroundModel.provider && o.model === selectedBackgroundModel.model)
   const settlementStatus = background?.statuses.settlement
   // The script this session reads, not the first one the library lists: the
   // cursor buttons below write to whichever is shown, so a mismatch moved an
@@ -301,6 +329,37 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, t }: Tav
                   <option value="full">{t('status.promptModeFull')}</option>
                   <option value="high-freedom">{t('status.promptModeHighFreedom')}</option>
                   <option value="minimal">{t('status.promptModeMinimal')}</option>
+                </select>
+              </label>
+              <label className={css.row} style={{ justifyContent: 'space-between' }}>
+                <span>{t('status.backgroundModel')}</span>
+                <select
+                  className={css.input}
+                  aria-label={t('status.backgroundModel')}
+                  value={backgroundModelValue}
+                  onChange={(e) => {
+                    const value = e.target.value
+                    if (value === '') {
+                      void applySettings({ backgroundModel: null })
+                      return
+                    }
+                    const separator = value.indexOf('::')
+                    void applySettings({
+                      backgroundModel: { provider: value.slice(0, separator), model: value.slice(separator + 2) },
+                    })
+                  }}
+                >
+                  <option value="">{t('status.backgroundModelDefault')}</option>
+                  {selectedBackgroundModel !== null && !selectedModelListed && (
+                    <option value={backgroundModelValue}>
+                      {selectedBackgroundModel.provider} / {selectedBackgroundModel.model}
+                    </option>
+                  )}
+                  {backgroundModels.map(option => (
+                    <option key={`${option.provider}::${option.model}`} value={`${option.provider}::${option.model}`}>
+                      {option.label}
+                    </option>
+                  ))}
                 </select>
               </label>
               {settings.promptMode !== 'minimal' && (
