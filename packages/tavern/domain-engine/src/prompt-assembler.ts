@@ -74,6 +74,14 @@ function extractMessageText(message: Pick<Message, 'content'>): string {
   return parts.join('')
 }
 
+/** A roleplay turn: user or assistant prose, excluding harness-injected context snapshots. */
+function isRoleplayTurn(message: Message): message is Message & { readonly role: 'user' | 'assistant' } {
+  if (message.role === 'assistant') return true
+  if (message.role !== 'user') return false
+  const kind: string = message.source.kind
+  return kind !== 'runtime-context' && kind !== 'time-context'
+}
+
 /** Resolve active card binding event from session log (latest `tavern/card-bound`). */
 export function findActiveCardBinding(events: readonly SessionEvent[]): SessionEvent<'tavern/card-bound'> | undefined {
   for (let i = events.length - 1; i >= 0; i--) {
@@ -543,7 +551,9 @@ export async function assembleTavernMessages(opts: {
     ? buildSlicedTranscript(events, opts.settlement)
     : { messages: opts.baseMessages }
 
-  const rawTranscript = sliced.messages.filter(m => m.role === 'user' || m.role === 'assistant')
+  // Harness runtime snapshots are user-role messages injected by the host, not
+  // roleplay turns; keep them out of the model-facing transcript.
+  const rawTranscript = sliced.messages.filter(isRoleplayTurn)
   // Committed system and developer messages another plugin contributed to the log.
   // They precede the roleplay prompt, so the model reads them as standing context.
   const inheritedSystemMessages = sliced.messages.filter(m => m.role === 'system' || m.role === 'developer')

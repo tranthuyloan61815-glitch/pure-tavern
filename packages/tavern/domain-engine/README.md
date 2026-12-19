@@ -43,6 +43,8 @@ The `/api/tavern/*` routes require an owner principal, cap request bodies at 15 
 
 `creator-tools` exposes nine tools for authoring cards, World Info books, regex rules, story scripts, and published scenarios; `history-recall-tools` exposes two read-only recall tools. Both are separate function plugins mounted by name from a preset.
 
+Roleplay sessions run under the `standard` preset or no preset and receive only the tavern tools: the service hides the globally mounted harness tools `working_directory` and `analyzeImage` from each roleplay agent through `agent.ctx.tools.restrict`. Coding presets and `scenario-creator` keep the harness catalog, and the tavern's own tools stay visible to roleplay.
+
 ## Understand the implementation
 
 ### Source map
@@ -80,7 +82,7 @@ The `/api/tavern/*` routes require an owner principal, cap request bodies at 15 
 
 #### What the model sees
 
-A system message per enabled preset slot, the frozen player profile, activated World Info entries in their `before_char`/`after_char`/`before_an`/`after_an`/`at_depth` buckets, the conversation history with MVU protocol blocks removed, and a tail carrying ongoing guides, character posture, the scenario synopsis, the top memories and cast profiles, the current MVU variable summary, and the narrative damper instruction. In `full` and `high-freedom` it also carries the card's `system_prompt`, and it always carries the system and developer messages other plugins committed to the log.
+A system message per enabled preset slot, the frozen player profile, activated World Info entries in their `before_char`/`after_char`/`before_an`/`after_an`/`at_depth` buckets, the conversation history with MVU protocol blocks removed, and a tail carrying ongoing guides, character posture, the scenario synopsis, the top memories and cast profiles, the current MVU variable summary, and the narrative damper instruction. In `full` and `high-freedom` it also carries the card's `system_prompt`, and it always carries the system and developer messages other plugins committed to the log. Host runtime snapshots injected as user messages (`runtime-context` and `time-context`) are skipped in roleplay history: they stay in the durable session log but do not reach the roleplay model as story turns. The web bundle also disables the coding file-reference guidance (`deliverable-file-references`), so no harness-produced system prompt section remains in a roleplay request.
 
 ##### Tail increment
 

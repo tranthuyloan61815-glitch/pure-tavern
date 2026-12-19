@@ -42,7 +42,7 @@ describe('Pure Tavern web-app bundle composition', () => {
       personaPrefix: '',
       personaSuffix: '',
     })
-    for (const disabledId of ['harness-dev-context', 'ui-brand-official', 'ui-goal', 'ui-plan', 'ui-deliverables']) {
+    for (const disabledId of ['harness-dev-context', 'deliverable-file-references', 'ui-brand-official', 'ui-goal', 'ui-plan', 'ui-deliverables']) {
       expect(byId.get(disabledId)?.disabled, `${disabledId} must be disabled`).toBe(true)
     }
     expect(byId.get('tavern-client-ui')?.name).toBe('@deepseek-ai/dsh-tavern-client-ui')

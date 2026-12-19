@@ -43,6 +43,8 @@ kind: "package-reference"
 
 `creator-tools` 暴露九个工具，用于创作角色卡、世界书、正则规则、故事脚本与已发布剧本；`history-recall-tools` 暴露两个只读回忆工具。两者都是从预设按名称挂载的独立函数插件。
 
+角色扮演会话在 `standard` 预设或无预设下运行，只接收酒馆工具：服务通过 `agent.ctx.tools.restrict` 对每个角色扮演 agent 隐藏全局挂载的 harness 工具 `working_directory` 与 `analyzeImage`。编码预设与 `scenario-creator` 保留 harness 工具目录，酒馆自有工具对角色扮演保持可见。
+
 <a id="understand-the-implementation"></a>
 ## 理解实现
 
@@ -82,7 +84,7 @@ kind: "package-reference"
 
 #### 模型看到什么
 
-每个已启用预设 slot 一条系统消息、冻结的玩家档案、按 `before_char`/`after_char`/`before_an`/`after_an`/`at_depth` 分桶的已激活世界书条目、已移除 MVU 协议块的对话历史，以及承载持续指引、人物姿势、剧本梗概、最重要的记忆与演员档案、当前 MVU 变量摘要与叙事阻尼指令的尾部。在 `full` 与 `high-freedom` 下还包含角色卡的 `system_prompt`，并始终包含其他插件提交进日志的系统与 developer 消息。
+每个已启用预设 slot 一条系统消息、冻结的玩家档案、按 `before_char`/`after_char`/`before_an`/`after_an`/`at_depth` 分桶的已激活世界书条目、已移除 MVU 协议块的对话历史，以及承载持续指引、人物姿势、剧本梗概、最重要的记忆与演员档案、当前 MVU 变量摘要与叙事阻尼指令的尾部。在 `full` 与 `high-freedom` 下还包含角色卡的 `system_prompt`，并始终包含其他插件提交进日志的系统与 developer 消息。以用户消息形式注入的主机运行时快照（`runtime-context` 与 `time-context`）在角色扮演历史中会被跳过：它们保留在持久会话日志里，但不会作为剧情轮次到达角色扮演模型。Web bundle 同时禁用了编码文件引用指引（`deliverable-file-references`），因此角色扮演请求里不再残留任何 harness 生成的系统提示段。
 
 ##### 尾部增量
 

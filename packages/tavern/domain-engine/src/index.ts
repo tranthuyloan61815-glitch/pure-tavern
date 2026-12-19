@@ -38,10 +38,13 @@ import {
 } from './prompt-assembler.ts'
 import { TavernBackgroundRunner } from './background-runner.ts'
 import { ConfigSchema, type Config } from './config.ts'
-import { SCENARIO_CREATOR_PRESET_ID } from './preset-ids.ts'
+import { ROLEPLAY_AGENT_PRESET_ID, SCENARIO_CREATOR_PRESET_ID } from './preset-ids.ts'
 import type { TavernJsonValue } from './types.ts'
 
 export type * from './types.ts'
+
+/** Harness tools mounted globally for the coding composition that roleplay sessions inherit. */
+const ROLEPLAY_HIDDEN_HARNESS_TOOLS = ['working_directory', 'analyzeImage'] as const
 
 function resolveSessionAgentPreset(ctx: Context, session: Session): string | undefined {
   const presets = ctx.get('agentPresets')
@@ -85,6 +88,18 @@ export class TavernDomainService extends Service {
     // Stop background chains and abort their model calls when the plugin unloads,
     // so an HMR reload does not leave work running against a disposed context.
     ctx.effect(() => () => { this.backgroundRunner.stop() }, 'tavern: background runner')
+
+    // Roleplay agents keep the tavern tools only; coding presets keep the harness ones.
+    ctx.on('agent/created', ({ agent }) => {
+      const preset = resolveSessionAgentPreset(ctx, agent.session)
+      if (preset !== undefined && preset !== ROLEPLAY_AGENT_PRESET_ID) return
+      const tools = ctx.get('tools')
+      if (tools === undefined) return
+      const visible = new Set(tools.schemas(agent).map(schema => schema.name))
+      const denied: string[] = ROLEPLAY_HIDDEN_HARNESS_TOOLS.filter(name => visible.has(name))
+      if (denied.length === 0) return
+      agent.ctx.tools.restrict({ deny: denied })
+    })
 
     const lookupScenario = (session: Parameters<typeof resolveScenarioForSession>[1]) =>
       resolveScenarioForSession(ctx.get('workspaceRegistry')?.list(), session, ctx.tavernAssets.store)

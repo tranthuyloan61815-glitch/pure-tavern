@@ -15,3 +15,6 @@
  * MVU settlement, and instead keeps the authoring persona and asset tools.
  */
 export const SCENARIO_CREATOR_PRESET_ID = 'scenario-creator'
+
+/** Agent Preset id for ordinary roleplay sessions. */
+export const ROLEPLAY_AGENT_PRESET_ID = 'standard'

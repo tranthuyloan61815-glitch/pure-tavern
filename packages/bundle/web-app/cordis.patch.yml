@@ -384,6 +384,7 @@
 
     - id: deliverable-file-references
       name: '@deepseek-ai/dsh-deliverable-file-references'
+      disabled: true
 
     # Turn tail: the changed-files card and delivery cards under each closing
     # assistant message. Remove this entry to turn the surface off; the tail

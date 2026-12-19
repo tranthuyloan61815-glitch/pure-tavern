@@ -3,11 +3,9 @@ import { executeToolFixture, executeModelToolFixture } from '@deepseek-ai/dsh-to
 // and asserts its catalog, defaults, Loader lifecycle, and one complete Auto
 // producer-to-tool path. Browser scenarios in this lane own visual behavior.
 import { randomUUID } from 'node:crypto'
-import { readFileSync } from 'node:fs'
 import { readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { afterEach, expect, it } from 'vitest'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { LlmAdapter, ToolCallId } from '@deepseek-ai/dsh-llm'
@@ -28,9 +26,6 @@ import { launchWebScaffold, readPersistedEvents, type WebScaffold } from './scaf
 import { AUTO_REVIEW_FIXTURE } from './auto-review-fixture.ts'
 import { REPO_ROOT } from './support.ts'
 
-const FILE_REFERENCE_PROMPT = fileURLToPath(new URL(
-  './expected/web-runtime-context/file-reference-prompt.expected.md', import.meta.url,
-))
 const BASE_PATCH_PATH = join(REPO_ROOT, 'packages/bundle/base/cordis.patch.yml')
 const HEADLESS_PATCH_PATH = join(REPO_ROOT, 'packages/bundle/headless/cordis.patch.yml')
 const AUTO_PROVIDER = 'shipped-auto-review-test'
@@ -613,9 +608,10 @@ it('assembles the shipped Web transport, catalog, guidance, and defaults', async
     // The packaged ripgrep binary ships with the dependency, so the pair is a
     // fixed roster member on every host.
     expect(names.filter(name => RIPGREP_TOOLS.includes(name))).toEqual(RIPGREP_TOOLS)
+    // Pure Tavern disables the coding file-reference guidance in the web bundle.
     const fileReferenceSection = (await ctx.systemPrompt.assemble({ scope: handle.agent })).sections
       .find(section => section.name === 'ui:deliverable-file-references')
-    expect(fileReferenceSection?.text).toBe(readFileSync(FILE_REFERENCE_PROMPT, 'utf8').trimEnd())
+    expect(fileReferenceSection).toBeUndefined()
   } finally {
     await handle.dispose()
   }

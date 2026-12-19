@@ -875,4 +875,48 @@ describe('assembleTavernMessages: tail blocks', () => {
     expect(textOf(msgs)).toContain('用户句')
     await ctx.fiber.dispose()
   })
+
+  it('omits harness runtime-context and time-context snapshots from the roleplay transcript', async () => {
+    const { ctx, session, store } = await boot('s-harness-context')
+    session.append('tavern/card-bound', {
+      cardId: 'missing', cardName: 'Aria', greetings: [], initialGreetingIndex: 0,
+    })
+    session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: '你好' }],
+      source: { kind: 'user' },
+    }), { surfaceOp: 'append' })
+    const runtimeContext = session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: 'Current working directory: "C:\\stories".' }],
+      source: { kind: 'runtime-context', form: 'snapshot', sections: [{ name: 'working-directory:current', text: 'Current working directory: "C:\\stories".' }] },
+    }), { surfaceOp: 'append' })
+    const timeContext = session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: 'Time sampled while preparing turn 1, step 1: 2026-12-19T07:54:41+08:00.' }],
+      source: { kind: 'time-context', form: 'snapshot', sections: [{ name: 'time-context', text: 'Time sampled.' }] },
+    }), { surfaceOp: 'append' })
+    session.append('assistant/message', {
+      turn: 1,
+      step: 1,
+      message: createAssistantMessage({
+        content: [{ type: 'text', text: '欢迎。' }],
+        source: { provider: 'mock', model: 'mock' },
+      }),
+      stream: [],
+    }, { surfaceOp: 'append' })
+
+    const msgs = await assembleTavernMessages({
+      session,
+      baseMessages: session.deriveMessages(),
+      assetStore: store,
+      config: DEFAULT_TAVERN_CONFIG,
+      scenario: null,
+    })
+    const text = textOf(msgs)
+    expect(text).toContain('欢迎。')
+    expect(text).not.toContain('Current working directory')
+    expect(text).not.toContain('Time sampled')
+    // The snapshots remain durable session events even though roleplay skips them.
+    expect(runtimeContext.seq).toBeGreaterThan(0)
+    expect(timeContext.seq).toBeGreaterThan(runtimeContext.seq)
+    await ctx.fiber.dispose()
+  })
 })
