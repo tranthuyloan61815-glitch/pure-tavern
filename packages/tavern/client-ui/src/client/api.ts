@@ -18,6 +18,7 @@ import type {
   MvuCommand,
   TavernBackgroundView,
   TavernCandidateItem,
+  TavernPromptPreview,
   TavernSessionGuideItem,
   TavernSessionMvuProjection,
   TavernSessionSettings,
@@ -308,6 +309,8 @@ export const tavernApi = {
     })).userName,
   getBackground: async (sessionId: string): Promise<TavernBackgroundView> =>
     apiRequest<TavernBackgroundView>(`api/tavern/sessions/${encodeURIComponent(sessionId)}/background`),
+  getPromptPreview: async (sessionId: string): Promise<TavernPromptPreview> =>
+    (await apiRequest<{ preview: TavernPromptPreview }>(`api/tavern/sessions/${encodeURIComponent(sessionId)}/prompt-preview`)).preview,
   generateCandidates: async (sessionId: string, guidance?: string): Promise<TavernCandidateItem[]> =>
     (await apiRequest<{ candidates: TavernCandidateItem[] }>(`api/tavern/sessions/${encodeURIComponent(sessionId)}/candidates`, {
       method: 'POST',

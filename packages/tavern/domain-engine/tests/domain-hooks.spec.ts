@@ -740,4 +740,55 @@ describe('hook edge branches', () => {
     // A blank first greeting writes no greeting floor.
     expect(session.snapshotEvents().some(e => e.type === 'tavern/greeting')).toBe(false)
   })
+
+  it('syncs preset reasoningEffort overrides via agent.model.select without throwing in agent/request', async () => {
+    const rig = await boot()
+    const card = await rig.ctx.tavernAssets.store.importCardBuffer(Buffer.from(JSON.stringify({
+      name: 'Aria', description: '设定', first_mes: '开场',
+    })))
+    const preset = await rig.ctx.tavernAssets.store.upsertPreset({
+      name: '低推理预设',
+      sampling: { temperature: 0.6, maxTokens: 4096, reasoningEffort: 'low' },
+    })
+    const session = rig.ctx.sessions.get(SessionId(rig.sessionId))!
+    session.append('tavern/card-bound', {
+      cardId: card.cardId, cardName: card.name, cardRevisionId: card.cardRevisionId,
+      greetings: [...card.greetings], initialGreetingIndex: 0, presetId: preset.id,
+    })
+
+    rig.adapter.outputs = ['第一段正文', '第二段正文']
+    await rig.runTurn('你好')
+    expect(rig.ctx.agents.get(SessionId(rig.sessionId))?.model.current()?.reasoningEffort).toBe('low')
+    const selectionEvents = rig.events('model/selection')
+    expect(selectionEvents.some(e => e.data.reasoningEffort === 'low')).toBe(true)
+    await rig.runTurn('继续')
+    const lastReq = rig.adapter.requests.at(-1)
+    expect(lastReq?.maxTokens).toBe(4096)
+  })
+
+  it('skips settlement and candidate generation when upstream gateway returns a sensitive-input block', async () => {
+    const rig = await boot()
+    const card = await rig.ctx.tavernAssets.store.importCardBuffer(Buffer.from(JSON.stringify({
+      name: 'Aria', description: '设定', first_mes: '开场',
+    })))
+    const session = rig.ctx.sessions.get(SessionId(rig.sessionId))!
+    session.append('tavern/card-bound', {
+      cardId: card.cardId, cardName: card.name, cardRevisionId: card.cardRevisionId,
+      greetings: [...card.greetings], initialGreetingIndex: 0,
+    })
+
+    rig.adapter.outputs = ['抱歉，系统检测到您当前输入的信息存在敏感内容，我无法响应您的请求，请检查后重新输入。']
+    await rig.runTurn('你好')
+
+    const statuses = rig.events('tavern/background-status')
+    expect(statuses.some(e => (
+      e.data.task === 'settlement'
+      && e.data.status === 'failed'
+      && typeof e.data.error === 'string'
+      && e.data.error.startsWith('UPSTREAM_CONTENT_BLOCKED')
+    ))).toBe(true)
+    expect(statuses.some(e => e.data.task === 'candidates')).toBe(false)
+    expect(rig.events('tavern/posture-updated')).toEqual([])
+    expect(rig.events('tavern/candidates-ready')).toEqual([])
+  })
 })

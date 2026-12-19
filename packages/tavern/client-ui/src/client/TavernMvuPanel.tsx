@@ -4,6 +4,7 @@ import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { TavernScriptRecord } from '@deepseek-ai/dsh-tavern-asset-library/types'
 import type {
   TavernBackgroundView,
+  TavernPromptPreview,
   TavernSessionGuideItem,
   TavernSessionMvuProjection,
 } from '@deepseek-ai/dsh-tavern-domain-engine/types'
@@ -77,6 +78,7 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, listBack
   // seeding it with the `/roll 1d20` example would run that command on first click.
   const [slashInput, setSlashInput] = useState('')
   const [slashOutput, setSlashOutput] = useState<string | null>(null)
+  const [promptPreview, setPromptPreview] = useState<TavernPromptPreview | null>(null)
   const [loading, setLoading] = useState(false)
   const [errorText, setErrorText] = useState<string | null>(null)
   const reloadSeq = useRef(0)
@@ -461,8 +463,9 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, listBack
           </div>
           {settlementStatus !== undefined && (
             <div className={css.statusLine}>
-              {t(SETTLEMENT_STATUS_KEYS[settlementStatus.status])}
-              {settlementStatus.error ? `: ${settlementStatus.error}` : ''}
+              {settlementStatus.error?.startsWith('UPSTREAM_CONTENT_BLOCKED')
+                ? `${t('status.upstreamBlockedTitle')}: ${settlementStatus.error}`
+                : `${t(SETTLEMENT_STATUS_KEYS[settlementStatus.status])}${settlementStatus.error ? `: ${settlementStatus.error}` : ''}`}
             </div>
           )}
           {projection?.summary !== undefined && projection.summary !== '' && (
@@ -557,6 +560,33 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, listBack
         {/* 7. 开发者手动脚本与 STscript 调试区 */}
         <details className={css.section}>
           <summary className={css.sectionTitle}>{t('status.devTools')}</summary>
+          <div className={css.section}>
+            <div className={css.sectionTitle}>{t('status.promptPreviewTitle')}</div>
+            <div className={css.row}>
+              <button
+                type="button"
+                className={css.btn}
+                disabled={loading}
+                onClick={() => {
+                  void tavernApi.getPromptPreview(activeSessionId)
+                    .then((next) => { setPromptPreview(next) })
+                    .catch((e: unknown) => { setErrorText(e instanceof Error ? e.message : String(e)) })
+                }}
+              >
+                {t('status.promptPreviewBtn')}
+              </button>
+            </div>
+            {promptPreview !== null && (
+              <div className={css.statusLine}>
+                <div>{`${promptPreview.presetName} · mergeSystem=${String(promptPreview.mergeSystemMessages)} · mode=${promptPreview.promptMode}`}</div>
+                <div>{`model=${promptPreview.provider ?? '-'}/${promptPreview.model ?? '-'} · chars=${String(promptPreview.totalChars)}`}</div>
+                <div>{`sampling=${JSON.stringify(promptPreview.sampling)}`}</div>
+                <div>{`WI(${String(promptPreview.activatedWorldInfoIds.length)}): ${promptPreview.activatedWorldInfoIds.join(', ') || '-'}`}</div>
+                <div>{`parts: profile=${String(promptPreview.breakdown.userProfileChars)} cardSys=${String(promptPreview.breakdown.cardSystemChars)} ex=${String(promptPreview.breakdown.mesExampleChars)} post=${String(promptPreview.breakdown.postHistoryChars)} wi=${String(promptPreview.breakdown.worldInfoChars)}`}</div>
+                <div>{promptPreview.messages.map((m, i) => `#${String(i + 1)} ${m.role}(${m.source}):${String(m.chars)}`).join(' | ')}</div>
+              </div>
+            )}
+          </div>
           <div className={css.section}>
             <div className={css.sectionTitle}>{t('mvu.scriptLabel')}</div>
             <textarea

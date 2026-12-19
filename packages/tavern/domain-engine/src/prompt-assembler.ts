@@ -44,6 +44,7 @@ import {
 import {
   compilePresetSegments,
   evaluateNarrativeDamper,
+  extractPresetSamplingOverrides,
   mergeWorldInfoEntries,
 } from './preset-engine.ts'
 import { applyTavernRegex } from './regex-engine.ts'
@@ -53,6 +54,8 @@ import type {
   TavernBackgroundTaskStatus,
   TavernCandidateItem,
   TavernPostureSnapshot,
+  TavernPromptPreview,
+  TavernPromptPreviewMessage,
   TavernSessionMvuProjection,
   TavernSessionSettings,
   TavernVarMap,
@@ -671,6 +674,8 @@ export async function assembleTavernMessages(opts: {
     ? preset
     : { ...preset, prompts: preset.prompts.filter(p => p.marker === true) }
 
+  const useStructuredSystem = preset.mergeSystemMessages === true
+
   const compiled = compilePresetSegments({
     preset: activePreset,
     charName,
@@ -689,6 +694,7 @@ export async function assembleTavernMessages(opts: {
       ...(damper?.shouldInject ? [damper.injectionText] : []),
     ].join('\n\n'),
     vars: mvuProj.variables,
+    structuredTags: useStructuredSystem,
   })
 
   // Apply regex to transcript turns without modifying stored session log, and strip internal protocol tags if appropriate.
@@ -750,11 +756,14 @@ export async function assembleTavernMessages(opts: {
   if (!isMinimal && card?.data.system_prompt) {
     // A card's static prompt is re-expanded on every assembly, so it must not
     // collect mutations; only the newest turn does.
-    out.push(createSystemMessage(expandDynamicMacros(card.data.system_prompt, {
+    const expandedCardSystem = expandDynamicMacros(card.data.system_prompt, {
       charName,
       userName,
       vars: mvuProj.variables,
-    })))
+    })
+    out.push(createSystemMessage(
+      useStructuredSystem ? `<card_system>\n${expandedCardSystem}\n</card_system>` : expandedCardSystem,
+    ))
   }
   for (const pre of compiled.preHistory) {
     out.push(
@@ -765,9 +774,10 @@ export async function assembleTavernMessages(opts: {
           : createSystemMessage(applyPromptRegex(pre.text)),
     )
   }
-  out.push(...historyOut)
+  const mergedOut: Message[] = useStructuredSystem ? [...mergeLeadingSystemMessages(out)] : out
+  mergedOut.push(...historyOut)
   for (const post of compiled.postHistory) {
-    out.push(
+    mergedOut.push(
       post.role === 'user'
         ? createUserMessage({ content: [{ type: 'text', text: applyPromptRegex(post.text) }], source: { kind: 'user' } })
         : post.role === 'assistant'
@@ -776,20 +786,20 @@ export async function assembleTavernMessages(opts: {
     )
   }
 
-  const hasNonSystem = out.some(m => m.role !== 'system')
+  const hasNonSystem = mergedOut.some(m => m.role !== 'system')
   if (sliced.regenerationNote) {
     if (hasNonSystem) {
-      out.push(createSystemMessage(sliced.regenerationNote))
+      mergedOut.push(createSystemMessage(sliced.regenerationNote))
     } else {
-      out.push(createUserMessage({ content: [{ type: 'text', text: sliced.regenerationNote }], source: { kind: 'user' } }))
+      mergedOut.push(createUserMessage({ content: [{ type: 'text', text: sliced.regenerationNote }], source: { kind: 'user' } }))
     }
   } else if (opts.settlement?.kind === 'continue') {
     const tailText = sliced.continueTarget ? extractMessageText(sliced.continueTarget) : ''
-    out.push(createSystemMessage(
+    mergedOut.push(createSystemMessage(
       `[Continue seamlessly right after the exact ending of ${charName}'s last reply ("${tailText.slice(-opts.config.continueTailChars)}"). Do not repeat existing text.]`,
     ))
   } else if (!hasNonSystem) {
-    out.push(createUserMessage({ content: [{ type: 'text', text: '[Begin the scene naturally.]' }], source: { kind: 'user' } }))
+    mergedOut.push(createUserMessage({ content: [{ type: 'text', text: '[Begin the scene naturally.]' }], source: { kind: 'user' } }))
   }
 
   if (macroVarOps.length > 0) {
@@ -800,7 +810,133 @@ export async function assembleTavernMessages(opts: {
       charName,
     })
   }
-  return out
+  return mergedOut
+}
+
+/**
+ * Collapse consecutive leading `system` messages into a single structured `system` message.
+ * Preserves any non-system message and everything that follows it.
+ */
+export function mergeLeadingSystemMessages(messages: readonly Message[]): readonly Message[] {
+  const leadingTexts: string[] = []
+  let idx = 0
+  while (idx < messages.length) {
+    const msg = messages[idx]
+    if (msg === undefined || msg.role !== 'system') break
+    const text = extractMessageText(msg).trim()
+    if (text !== '') leadingTexts.push(text)
+    idx += 1
+  }
+  if (leadingTexts.length <= 1) return messages
+  return [
+    createSystemMessage(leadingTexts.join('\n\n')),
+    ...messages.slice(idx),
+  ]
+}
+
+/**
+ * Produce a read-only outbound prompt structure summary without mutating session events.
+ * Useful for diagnosing why an upstream gateway rejected or truncated a request.
+ */
+export async function inspectTavernPromptAssembly(opts: {
+  readonly session: Session
+  readonly assetStore: TavernAssetStore
+  readonly config: ResolvedConfig
+  readonly scenario?: TavernScenarioProfile | null | undefined
+  readonly activeModel?: {
+    readonly provider?: string | undefined
+    readonly model?: string | undefined
+    readonly reasoningEffort?: string | undefined
+  } | undefined
+}): Promise<TavernPromptPreview> {
+  // oxlint-disable-next-line typescript/no-deprecated -- 只读快照构造出站结构诊断
+  const events = opts.session.snapshotEvents()
+  const assets = await resolveSessionTavernAssets(events, opts.assetStore, opts.scenario ?? null)
+  const settings = resolveSessionSettings(events)
+  const folded = foldSurface(events, [...tavernMessageProjections])
+  const baseMessages: Message[] = []
+  for (const seq of folded.nodes) {
+    const projected = resolveFoldedFloorMessage(events, folded, seq)
+    if (projected !== undefined) baseMessages.push(projected)
+  }
+
+  let activatedWorldInfoIds: readonly string[] = []
+  let worldInfoChars = 0
+  const rawTranscript = baseMessages.filter(isRoleplayTurn)
+  const isMinimal = settings.promptMode === 'minimal'
+  if (!isMinimal && settings.injectWorldInfo) {
+    const wi = evaluateWorldInfo({
+      entries: assets.mergedWorldEntries,
+      messages: rawTranscript.map(extractMessageText),
+      scanDepth: assets.preset.wiScanDepth ?? opts.config.defaultScanDepth,
+      recursive: assets.preset.wiRecursive ?? true,
+      charName: assets.card?.name ?? assets.boundEvent?.data.cardName ?? assets.scenario?.title ?? 'Character',
+      userName: assets.userName,
+      timedState: resolveWorldTimedState(events),
+      turn: events.filter(e => e.type === 'assistant/message' && e.surfaceOp === 'append').length,
+      config: opts.config,
+    })
+    activatedWorldInfoIds = wi.activatedIds
+    worldInfoChars = wi.combinedText.length
+  }
+
+  const frozenProfile = !isMinimal ? await opts.assetStore.getSessionUserProfile(opts.session.id) : null
+  const userProfileChars = frozenProfile?.enabled && frozenProfile.frozenText
+    ? frozenProfile.frozenText.length
+    : 0
+  const cardSystemChars = !isMinimal ? (assets.card?.data.system_prompt?.length ?? 0) : 0
+  const mesExampleChars = !isMinimal ? (assets.card?.data.mes_example?.length ?? 0) : 0
+  const postHistoryChars = !isMinimal ? (assets.card?.data.post_history_instructions?.length ?? 0) : 0
+
+  // Intentionally omit onVarOps and onTimedState so inspection stays side-effect free.
+  const assembled = await assembleTavernMessages({
+    session: opts.session,
+    baseMessages,
+    assetStore: opts.assetStore,
+    config: opts.config,
+    scenario: opts.scenario,
+  })
+
+  const messages: TavernPromptPreviewMessage[] = assembled.map((msg) => {
+    const chars = extractMessageText(msg).length
+    const kind = 'kind' in msg.source ? msg.source.kind : 'model'
+    return {
+      role: msg.role,
+      chars,
+      source: kind,
+    }
+  })
+
+  const presetOverrides = extractPresetSamplingOverrides(assets.preset.sampling)
+  const totalChars = messages.reduce((sum, m) => sum + m.chars, 0)
+  return {
+    presetId: assets.preset.id,
+    presetName: assets.preset.name,
+    mergeSystemMessages: assets.preset.mergeSystemMessages === true,
+    promptMode: settings.promptMode,
+    ...(opts.activeModel?.provider !== undefined ? { provider: opts.activeModel.provider } : {}),
+    ...(opts.activeModel?.model !== undefined ? { model: opts.activeModel.model } : {}),
+    sampling: {
+      ...(presetOverrides.temperature !== undefined ? { temperature: presetOverrides.temperature } : {}),
+      ...(presetOverrides.topP !== undefined ? { topP: presetOverrides.topP } : {}),
+      ...(presetOverrides.maxTokens !== undefined ? { maxTokens: presetOverrides.maxTokens } : {}),
+      ...(presetOverrides.reasoningEffort !== undefined
+        ? { reasoningEffort: presetOverrides.reasoningEffort }
+        : opts.activeModel?.reasoningEffort !== undefined
+          ? { reasoningEffort: opts.activeModel.reasoningEffort }
+          : {}),
+    },
+    activatedWorldInfoIds,
+    breakdown: {
+      userProfileChars,
+      cardSystemChars,
+      mesExampleChars,
+      postHistoryChars,
+      worldInfoChars,
+    },
+    totalChars,
+    messages,
+  }
 }
 
 /** Safely locate the latest assistant/greeting floor message text and targetSeq in a turn. */

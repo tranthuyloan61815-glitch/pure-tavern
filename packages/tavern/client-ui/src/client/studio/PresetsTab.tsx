@@ -1,6 +1,6 @@
 import { useMemo, useState, type ReactNode } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-locale/client'
-import type { TavernPreset, TavernPresetSampling } from '@deepseek-ai/dsh-tavern-asset-library/types'
+import type { TavernPreset, TavernPresetSampling, TavernReasoningEffort } from '@deepseek-ai/dsh-tavern-asset-library/types'
 import { tavernApi } from '../api.ts'
 import type { TAVERN_UI_NS } from '../locales.ts'
 import css from '../tavern-ui.module.css'
@@ -113,8 +113,11 @@ function buildSampling(input: {
   readonly presencePenalty: string
   readonly frequencyPenalty: string
   readonly stop: string
+  readonly reasoningEffort: string
+  readonly clearReasoningEffort: boolean
 }): TavernPresetSampling {
   const stop = input.stop.split(',').map(s => s.trim()).filter(Boolean)
+  const effort = input.reasoningEffort.trim()
   return {
     temperature: Number(input.temperature) || 0.8,
     topP: Number(input.topP) || 0.95,
@@ -122,6 +125,11 @@ function buildSampling(input: {
     ...(input.presencePenalty.trim() !== '' ? { presencePenalty: Number(input.presencePenalty) || 0 } : {}),
     ...(input.frequencyPenalty.trim() !== '' ? { frequencyPenalty: Number(input.frequencyPenalty) || 0 } : {}),
     ...(stop.length > 0 ? { stop } : {}),
+    ...(effort !== ''
+      ? { reasoningEffort: effort as TavernReasoningEffort }
+      : input.clearReasoningEffort
+        ? { reasoningEffort: null as unknown as undefined }
+        : {}),
   }
 }
 
@@ -139,6 +147,8 @@ export function PresetsTab({ presets, t, onReload, onStatus, onError }: PresetsT
   const [presencePenalty, setPresencePenalty] = useState('')
   const [frequencyPenalty, setFrequencyPenalty] = useState('')
   const [stop, setStop] = useState('')
+  const [reasoningEffort, setReasoningEffort] = useState('')
+  const [mergeSystemMessages, setMergeSystemMessages] = useState(false)
   const [editing, setEditing] = useState<TavernPreset | null>(null)
   const [busy, setBusy] = useState(false)
 
@@ -153,6 +163,8 @@ export function PresetsTab({ presets, t, onReload, onStatus, onError }: PresetsT
     setPresencePenalty(preset.sampling.presencePenalty === undefined ? '' : String(preset.sampling.presencePenalty))
     setFrequencyPenalty(preset.sampling.frequencyPenalty === undefined ? '' : String(preset.sampling.frequencyPenalty))
     setStop(preset.sampling.stop?.join(', ') ?? '')
+    setReasoningEffort(preset.sampling.reasoningEffort ?? '')
+    setMergeSystemMessages(preset.mergeSystemMessages === true)
     setMainPrompt(mainContentOf(preset))
     setJailbreak(presetJailbreakOf(preset))
     setWiDepth(preset.wiDepth === undefined ? '' : String(preset.wiDepth))
@@ -171,6 +183,8 @@ export function PresetsTab({ presets, t, onReload, onStatus, onError }: PresetsT
     setPresencePenalty('')
     setFrequencyPenalty('')
     setStop('')
+    setReasoningEffort('')
+    setMergeSystemMessages(false)
   }
 
   const handleSave = async () => {
@@ -182,7 +196,16 @@ export function PresetsTab({ presets, t, onReload, onStatus, onError }: PresetsT
       await tavernApi.upsertPreset({
         ...(editing !== null ? { id: editing.id } : {}),
         name: name.trim(),
-        sampling: buildSampling({ temperature, topP, maxTokens, presencePenalty, frequencyPenalty, stop }),
+        sampling: buildSampling({
+          temperature,
+          topP,
+          maxTokens,
+          presencePenalty,
+          frequencyPenalty,
+          stop,
+          reasoningEffort,
+          clearReasoningEffort: editing !== null && editing.sampling.reasoningEffort !== undefined && reasoningEffort === '',
+        }),
         promptOrder: buildPresetOrder(layout),
         prompts: buildPresetPrompts(
           layout,
@@ -195,6 +218,7 @@ export function PresetsTab({ presets, t, onReload, onStatus, onError }: PresetsT
         ...(wiDepth.trim() !== '' ? { wiDepth: Number(wiDepth) || 0 } : {}),
         ...(wiScanDepth.trim() !== '' ? { wiScanDepth: Number(wiScanDepth) || 0 } : {}),
         ...(wiRecursive ? { wiRecursive: true } : {}),
+        ...(editing !== null || mergeSystemMessages ? { mergeSystemMessages } : {}),
       })
       setEditing(null)
       setName('')
@@ -203,6 +227,8 @@ export function PresetsTab({ presets, t, onReload, onStatus, onError }: PresetsT
       setWiDepth('')
       setWiScanDepth('')
       setWiRecursive(false)
+      setReasoningEffort('')
+      setMergeSystemMessages(false)
       onStatus(t('studio.presetSaved'))
       await onReload()
     } catch (error: unknown) {
@@ -275,6 +301,31 @@ export function PresetsTab({ presets, t, onReload, onStatus, onError }: PresetsT
           <label>
             <input type="checkbox" checked={wiRecursive} onChange={(e) => { setWiRecursive(e.target.checked) }} />
             {t('presets.wiRecursive')}
+          </label>
+          <label>
+            {t('presets.reasoningEffort')}
+            <select
+              className={css.input}
+              aria-label={t('presets.reasoningEffort')}
+              value={reasoningEffort}
+              onChange={(e) => { setReasoningEffort(e.target.value) }}
+            >
+              <option value="">{t('presets.reasoningDefault')}</option>
+              <option value="off">off</option>
+              <option value="minimal">minimal</option>
+              <option value="low">low</option>
+              <option value="medium">medium</option>
+              <option value="high">high</option>
+              <option value="xhigh">xhigh</option>
+            </select>
+          </label>
+          <label>
+            <input
+              type="checkbox"
+              checked={mergeSystemMessages}
+              onChange={(e) => { setMergeSystemMessages(e.target.checked) }}
+            />
+            {t('presets.mergeSystemMessages')}
           </label>
         </div>
         <div className={css.row}>

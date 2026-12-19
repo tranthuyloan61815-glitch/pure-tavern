@@ -19,13 +19,17 @@ import type {} from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-agent-preset-registry'
 import type {} from '@deepseek-ai/dsh-api-session-controller'
 import type {} from '@deepseek-ai/dsh-api-workspace-controller'
-import { createTavernGreetingMessage } from '@deepseek-ai/dsh-llm'
+import {
+  createTavernGreetingMessage,
+  type ReasoningEffortId,
+} from '@deepseek-ai/dsh-llm'
 import { SessionSeq, type Session } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-tavern-asset-library'
 import type {} from '@deepseek-ai/dsh-workspace'
 import { registerTavernHttpRoutes } from './http-routes.ts'
 import { parseInlineMvuCommands } from './mvu-engine.ts'
 import { extractPresetSamplingOverrides } from './preset-engine.ts'
+import { classifyAssistantFloorResponse } from './response-classifier.ts'
 import {
   assembleTavernMessages,
   computeMacroVarOpsCommit,
@@ -182,6 +186,15 @@ export class TavernDomainService extends Service {
       if (bound === undefined && scenario === null) return config
       const preset = await ctx.tavernAssets.store.getPreset(bound?.data.presetId ?? scenario?.defaultPresetId)
       const overrides = extractPresetSamplingOverrides(preset.sampling)
+      // DSH agent-loop requires reasoningEffort changes to go through agent.model.select()
+      // rather than mutating the in-flight agent/request config (which throws after step prep).
+      if (overrides.reasoningEffort !== undefined && overrides.reasoningEffort !== config.reasoningEffort) {
+        payload.agent.model.select({
+          provider: config.provider,
+          model: config.model,
+          reasoningEffort: overrides.reasoningEffort as ReasoningEffortId,
+        })
+      }
       return {
         ...config,
         ...(overrides.temperature !== undefined ? { temperature: overrides.temperature } : {}),
@@ -204,6 +217,23 @@ export class TavernDomainService extends Service {
       const scenario = await lookupScenario(agent.session)
       const bound = findActiveCardBinding(events)
       if (bound === undefined && scenario === null) return
+
+      const classification = classifyAssistantFloorResponse(floor.text)
+      if (classification.kind === 'upstream_blocked') {
+        ctx.logger('tavern').warn(
+          'Upstream gateway blocked floor %d (%s); skipping MVU settlement and candidate generation.',
+          floor.targetSeq,
+          classification.reason ?? 'UPSTREAM_CONTENT_BLOCKED',
+        )
+        agent.session.append('tavern/background-status', {
+          targetSeq: floor.targetSeq,
+          task: 'settlement',
+          status: 'failed',
+          error: `UPSTREAM_CONTENT_BLOCKED: 上游模型渠道拦截了本次输入（${classification.reason ?? 'POLICY'}），已跳过结算与候选项生成。请检查出站提示词结构、世界书触发项或更换模型渠道。`,
+          updatedAt: Date.now(),
+        })
+        return
+      }
 
       const commands = parseInlineMvuCommands(floor.text)
       if (commands.length > 0) {

@@ -139,6 +139,41 @@ export interface TavernSessionSettings {
   } | null | undefined
 }
 
+/** 供客户端诊断区消费的只读出站提示词结构摘要。 */
+export interface TavernPromptPreviewMessage {
+  readonly role: 'system' | 'developer' | 'user' | 'assistant' | 'tool'
+  readonly chars: number
+  readonly source: string
+}
+
+export interface TavernPromptPreviewBreakdown {
+  readonly userProfileChars: number
+  readonly cardSystemChars: number
+  readonly mesExampleChars: number
+  readonly postHistoryChars: number
+  readonly worldInfoChars: number
+}
+
+/** 供客户端调试区展示的出站请求结构与采样参数快照（不含敏感正文与密钥）。 */
+export interface TavernPromptPreview {
+  readonly presetId: string
+  readonly presetName: string
+  readonly mergeSystemMessages: boolean
+  readonly promptMode: TavernPromptMode
+  readonly provider?: string | undefined
+  readonly model?: string | undefined
+  readonly sampling: {
+    readonly temperature?: number | undefined
+    readonly topP?: number | undefined
+    readonly maxTokens?: number | undefined
+    readonly reasoningEffort?: string | undefined
+  }
+  readonly activatedWorldInfoIds: readonly string[]
+  readonly breakdown: TavernPromptPreviewBreakdown
+  readonly totalChars: number
+  readonly messages: readonly TavernPromptPreviewMessage[]
+}
+
 /** 供右侧栏「酒馆状态」与底部候选项面板消费的聚合视图。 */
 export interface TavernBackgroundView {
   readonly candidates: readonly TavernCandidateItem[]

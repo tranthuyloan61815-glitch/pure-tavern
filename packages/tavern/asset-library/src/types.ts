@@ -235,6 +235,9 @@ export interface TavernPresetPromptItem {
   readonly forbidOverrides?: boolean | undefined
 }
 
+/** Optional reasoning-effort override understood by DSH LLM adapters. */
+export type TavernReasoningEffort = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh'
+
 /** Preset sampling configuration fields mapped cleanly onto DSH LLM requests. */
 export interface TavernPresetSampling {
   readonly temperature?: number | undefined
@@ -243,6 +246,8 @@ export interface TavernPresetSampling {
   readonly presencePenalty?: number | undefined
   readonly frequencyPenalty?: number | undefined
   readonly stop?: readonly string[] | undefined
+  /** Optional reasoning-effort override; omitted leaves the active model selection unchanged. */
+  readonly reasoningEffort?: TavernReasoningEffort | undefined
 }
 
 /** Complete SillyTavern Preset stored in the asset library. */
@@ -256,6 +261,8 @@ export interface TavernPreset extends TavernDerivedId {
   readonly wiDepth?: number | undefined
   readonly wiScanDepth?: number | undefined
   readonly wiRecursive?: boolean | undefined
+  /** When true, collapse leading consecutive system messages into one structured XML-tagged system message. */
+  readonly mergeSystemMessages?: boolean | undefined
   readonly createdAt: number
   readonly updatedAt: number
 }

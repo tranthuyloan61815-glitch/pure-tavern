@@ -26,6 +26,7 @@ import type {
   TavernPreset,
   TavernProfileAnswer,
   TavernQuickReply,
+  TavernReasoningEffort,
   TavernRegexRule,
 } from '@deepseek-ai/dsh-tavern-asset-library/types'
 import { WorkspaceId } from '@deepseek-ai/dsh-workspace'
@@ -34,6 +35,7 @@ import { applyMvuCommands, parseInlineMvuCommands, stripMvuProtocolBlocks, toTav
 import {
   deriveSessionMvuProjection,
   findLatestAssistantFloor,
+  inspectTavernPromptAssembly,
   resolveFoldedFloorMessage,
   resolveLatestBackgroundStatus,
   resolveScenarioForSession,
@@ -302,6 +304,7 @@ function readPresetInput(body: Record<string, unknown>, name: string): Partial<T
   const wiDepth = asOptionalNumber(body['wiDepth'])
   const wiScanDepth = asOptionalNumber(body['wiScanDepth'])
   const wiRecursive = asOptionalBoolean(body['wiRecursive'])
+  const mergeSystemMessages = asOptionalBoolean(body['mergeSystemMessages'])
   const sampling = body['sampling']
   const samplingRecord = sampling !== null && typeof sampling === 'object' && !Array.isArray(sampling)
     ? (sampling as Record<string, unknown>)
@@ -312,6 +315,12 @@ function readPresetInput(body: Record<string, unknown>, name: string): Partial<T
   const presencePenalty = samplingRecord !== undefined ? asOptionalNumber(samplingRecord['presencePenalty']) : undefined
   const frequencyPenalty = samplingRecord !== undefined ? asOptionalNumber(samplingRecord['frequencyPenalty']) : undefined
   const stop = samplingRecord !== undefined ? asOptionalStringArray(samplingRecord['stop']) : undefined
+  const rawEffort = samplingRecord !== undefined ? samplingRecord['reasoningEffort'] : undefined
+  const allowedEfforts = new Set(['off', 'minimal', 'low', 'medium', 'high', 'xhigh'])
+  const reasoningEffort = typeof rawEffort === 'string' && allowedEfforts.has(rawEffort)
+    ? (rawEffort as TavernReasoningEffort)
+    : undefined
+  const clearReasoningEffort = samplingRecord !== undefined && rawEffort === null
   const prompts = asOptionalPresetPrompts(body['prompts'])
   return {
     name,
@@ -325,6 +334,8 @@ function readPresetInput(body: Record<string, unknown>, name: string): Partial<T
         ...(presencePenalty !== undefined ? { presencePenalty } : {}),
         ...(frequencyPenalty !== undefined ? { frequencyPenalty } : {}),
         ...(stop !== undefined ? { stop } : {}),
+        ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
+        ...(clearReasoningEffort ? { reasoningEffort: undefined } : {}),
       },
     } : {}),
     ...(promptOrder !== undefined ? { promptOrder } : {}),
@@ -332,6 +343,7 @@ function readPresetInput(body: Record<string, unknown>, name: string): Partial<T
     ...(wiDepth !== undefined ? { wiDepth } : {}),
     ...(wiScanDepth !== undefined ? { wiScanDepth } : {}),
     ...(wiRecursive !== undefined ? { wiRecursive } : {}),
+    ...(mergeSystemMessages !== undefined ? { mergeSystemMessages } : {}),
   }
 }
 
@@ -830,6 +842,7 @@ export function registerTavernHttpRoutes(
               { name: 'wiScanDepth', read: asOptionalNumber },
               { name: 'wiDepth', read: asOptionalNumber },
               { name: 'wiRecursive', read: asOptionalBoolean },
+              { name: 'mergeSystemMessages', read: asOptionalBoolean },
             ])
             if (rejected.length > 0) {
               sendJson(res, 400, { code: 'BAD_REQUEST', error: `Invalid field(s): ${rejected.join(', ')}` })
@@ -1293,6 +1306,31 @@ export function registerTavernHttpRoutes(
               sendJson(res, 200, { userName })
               return
             }
+          }
+
+          if (resource === 'prompt-preview' && method === 'GET') {
+            const session = ctx.sessions.get(sessionId)
+            if (session === undefined) { sendJson(res, 404, { error: 'SESSION_NOT_FOUND' }); return }
+            const scenario = await resolveScenarioForSession(ctx.get('workspaceRegistry')?.list(), session, assetStore)
+            const activeAgentModel = ctx.get('agents')?.get(session.id)?.model.current()
+              ?? ctx.get('agentDefaultModel')?.currentSelection()
+            const preview = await inspectTavernPromptAssembly({
+              session,
+              assetStore,
+              config,
+              scenario,
+              ...(activeAgentModel !== undefined ? {
+                activeModel: {
+                  provider: activeAgentModel.provider,
+                  model: activeAgentModel.model,
+                  ...(activeAgentModel.reasoningEffort !== undefined
+                    ? { reasoningEffort: activeAgentModel.reasoningEffort }
+                    : {}),
+                },
+              } : {}),
+            })
+            sendJson(res, 200, { preview })
+            return
           }
 
           if (resource === 'background' && method === 'GET') {

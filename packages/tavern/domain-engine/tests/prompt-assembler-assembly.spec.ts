@@ -20,6 +20,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { DEFAULT_TAVERN_CONFIG } from '../src/config.ts'
 import {
   assembleTavernMessages,
+  inspectTavernPromptAssembly,
   resolveScenarioForSession,
   resolveSessionTavernAssets,
   resolveWorldTimedState,
@@ -917,6 +918,92 @@ describe('assembleTavernMessages: tail blocks', () => {
     // The snapshots remain durable session events even though roleplay skips them.
     expect(runtimeContext.seq).toBeGreaterThan(0)
     expect(timeContext.seq).toBeGreaterThan(runtimeContext.seq)
+    await ctx.fiber.dispose()
+  })
+
+  it('merges leading consecutive system messages with XML tags when mergeSystemMessages is true', async () => {
+    const { ctx, session, store } = await boot('s-merge-system')
+    const card = await store.importCardBuffer(Buffer.from(JSON.stringify({
+      name: 'Lin',
+      description: '人物外貌与背景',
+      personality: '冷静谨慎',
+      system_prompt: '核心演绎规则',
+      first_mes: '你好',
+    })))
+    const preset = await store.upsertPreset({
+      name: 'XML Merged',
+      mergeSystemMessages: true,
+      prompts: [
+        { identifier: 'main', name: 'Main', role: 'system', enabled: true, content: '主规则说明' },
+        { identifier: 'charDescription', name: 'Desc', role: 'system', enabled: true, marker: true, content: '' },
+        { identifier: 'charPersonality', name: 'Pers', role: 'system', enabled: true, marker: true, content: '' },
+        { identifier: 'chatHistory', name: 'History', role: 'system', enabled: true, marker: true, content: '' },
+      ],
+      promptOrder: ['main', 'charDescription', 'charPersonality', 'chatHistory'],
+    })
+    session.append('tavern/card-bound', {
+      cardId: card.cardId, cardName: card.name, cardRevisionId: card.cardRevisionId,
+      greetings: [...card.greetings], initialGreetingIndex: 0, presetId: preset.id,
+    })
+    const userMsg = createUserMessage({ content: [{ type: 'text', text: '打招呼' }], source: { kind: 'user' } })
+    const msgs = await assembleTavernMessages({
+      session,
+      baseMessages: [createSystemMessage('前置继承上下文'), userMsg],
+      assetStore: store,
+      config: DEFAULT_TAVERN_CONFIG,
+      scenario: null,
+    })
+
+    expect(msgs[0]?.role).toBe('system')
+    expect(msgs[1]?.role).toBe('user')
+    const sysText = textOf([msgs[0]!])
+    expect(sysText).toContain('前置继承上下文')
+    expect(sysText).toContain('<card_system>\n核心演绎规则\n</card_system>')
+    expect(sysText).toContain('<character_description>\n人物外貌与背景\n</character_description>')
+    expect(sysText).toContain('<character_personality>\n冷静谨慎\n</character_personality>')
+    expect(sysText).toContain('主规则说明')
+    await ctx.fiber.dispose()
+  })
+
+  it('produces a side-effect-free outbound prompt preview', async () => {
+    const { ctx, session, store } = await boot('s-preview')
+    const card = await store.importCardBuffer(Buffer.from(JSON.stringify({
+      name: 'Lin',
+      description: '设定描述',
+      first_mes: '开场',
+      character_book: { entries: [{ uid: 'w1', keys: ['咖啡'], content: '咖啡馆背景', enabled: true }] },
+    })))
+    const preset = await store.upsertPreset({
+      name: 'Preview Preset',
+      mergeSystemMessages: true,
+      sampling: { temperature: 0.7, maxTokens: 4096, reasoningEffort: 'low' },
+    })
+    session.append('tavern/card-bound', {
+      cardId: card.cardId, cardName: card.name, cardRevisionId: card.cardRevisionId,
+      greetings: [...card.greetings], initialGreetingIndex: 0, presetId: preset.id,
+    })
+    session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: '去咖啡馆吧' }],
+      source: { kind: 'user' },
+    }), { surfaceOp: 'append' })
+
+    const beforeCount = session.snapshotEvents().length
+    const preview = await inspectTavernPromptAssembly({
+      session,
+      assetStore: store,
+      config: DEFAULT_TAVERN_CONFIG,
+      activeModel: { provider: 'mock', model: 'mock-1', reasoningEffort: 'high' },
+    })
+    expect(session.snapshotEvents().length).toBe(beforeCount)
+    expect(preview.presetId).toBe(preset.id)
+    expect(preview.mergeSystemMessages).toBe(true)
+    expect(preview.provider).toBe('mock')
+    expect(preview.sampling.reasoningEffort).toBe('low')
+    expect(preview.sampling.maxTokens).toBe(4096)
+    expect(preview.activatedWorldInfoIds).toContain('w1')
+    expect(preview.breakdown.userProfileChars).toBe(0)
+    expect(preview.breakdown.worldInfoChars).toBeGreaterThan(0)
+    expect(preview.totalChars).toBeGreaterThan(0)
     await ctx.fiber.dispose()
   })
 })

@@ -12,8 +12,18 @@ import type {
   NarrativeDamperResult,
   TavernPreset,
   TavernPresetSampling,
+  TavernReasoningEffort,
   TavernWorldInfoEntry,
 } from './types.ts'
+
+const ALLOWED_REASONING_EFFORTS: ReadonlySet<TavernReasoningEffort> = new Set([
+  'off',
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+])
 
 /** Inputs interpolated into ordered preset slots during request compilation. */
 export interface CompilePresetInput {
@@ -30,6 +40,8 @@ export interface CompilePresetInput {
   readonly postHistoryCardInstructions: string
   readonly mvuSummary?: string | undefined
   readonly vars?: Record<string, unknown> | undefined
+  /** Wrap card and lorebook slots in explicit XML section tags (used when merging system messages). */
+  readonly structuredTags?: boolean | undefined
 }
 
 /** Compiled preset prompt placement slices separated around chat history. */
@@ -101,14 +113,23 @@ export function compilePresetSegments(input: CompilePresetInput): CompiledPreset
     vars: input.vars,
   }
 
+  const wrapSection = (tag: string, legacyHeader: string, body: string): string => {
+    if (!body) return ''
+    return input.structuredTags ? `<${tag}>\n${body}\n</${tag}>` : `${legacyHeader}\n${body}`
+  }
+
   const markerMap: Record<string, string> = {
-    worldInfoBefore: input.worldInfoBefore,
-    charDescription: input.charDescription ? `[Character: ${input.charName}]\n${input.charDescription}` : '',
-    charPersonality: input.charPersonality ? `[Personality]\n${input.charPersonality}` : '',
-    scenario: input.scenario ? `[Scenario]\n${input.scenario}` : '',
-    personaDescription: input.personaDescription ? `[User Persona: ${input.userName}]\n${input.personaDescription}` : '',
-    worldInfoAfter: input.worldInfoAfter,
-    dialogueExamples: input.dialogueExamples ? `[Example Dialogue]\n${input.dialogueExamples}` : '',
+    worldInfoBefore: input.structuredTags && input.worldInfoBefore
+      ? `<lorebook_before>\n${input.worldInfoBefore}\n</lorebook_before>`
+      : input.worldInfoBefore,
+    charDescription: wrapSection('character_description', `[Character: ${input.charName}]`, input.charDescription),
+    charPersonality: wrapSection('character_personality', '[Personality]', input.charPersonality),
+    scenario: wrapSection('opening_scenario', '[Scenario]', input.scenario),
+    personaDescription: wrapSection('user_persona', `[User Persona: ${input.userName}]`, input.personaDescription),
+    worldInfoAfter: input.structuredTags && input.worldInfoAfter
+      ? `<lorebook_after>\n${input.worldInfoAfter}\n</lorebook_after>`
+      : input.worldInfoAfter,
+    dialogueExamples: wrapSection('style_examples', '[Example Dialogue]', input.dialogueExamples),
     chatHistory: '',
   }
 
@@ -158,17 +179,22 @@ export function compilePresetSegments(input: CompilePresetInput): CompiledPreset
 /**
  * Filter numeric sampling parameters defined on a Preset without clobbering undefined defaults.
  * @param sampling - Preset sampling settings.
- * @returns Clean partial DSH call overrides (`temperature`, `topP`, `maxTokens`, `stop`).
+ * @returns Clean partial DSH call overrides (`temperature`, `topP`, `maxTokens`, `stop`, `reasoningEffort`).
  */
 export function extractPresetSamplingOverrides(sampling: TavernPresetSampling): {
   readonly temperature?: number
   readonly topP?: number
   readonly maxTokens?: number
   readonly stop?: readonly string[]
+  readonly reasoningEffort?: TavernReasoningEffort
 } {
   const stopList = Array.isArray(sampling.stop)
     ? sampling.stop.filter((entry): entry is string => typeof entry === 'string')
     : []
+  const effort = typeof sampling.reasoningEffort === 'string'
+    && ALLOWED_REASONING_EFFORTS.has(sampling.reasoningEffort)
+    ? sampling.reasoningEffort
+    : undefined
   return {
     ...(typeof sampling.temperature === 'number' && Number.isFinite(sampling.temperature)
       ? { temperature: sampling.temperature } : {}),
@@ -177,6 +203,7 @@ export function extractPresetSamplingOverrides(sampling: TavernPresetSampling): 
     ...(typeof sampling.maxTokens === 'number' && Number.isFinite(sampling.maxTokens) && sampling.maxTokens > 0
       ? { maxTokens: Math.floor(sampling.maxTokens) } : {}),
     ...(stopList.length > 0 ? { stop: stopList } : {}),
+    ...(effort !== undefined ? { reasoningEffort: effort } : {}),
   }
 }
 

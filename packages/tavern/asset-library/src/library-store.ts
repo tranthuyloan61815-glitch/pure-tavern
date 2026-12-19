@@ -226,10 +226,11 @@ export function createBuiltinDefaultPreset(now: number = Date.now()): TavernPres
     sampling: {
       temperature: 0.9,
       topP: 0.95,
-      maxTokens: 2048,
+      maxTokens: 4096,
       presencePenalty: 0.0,
       frequencyPenalty: 0.0,
     },
+    mergeSystemMessages: true,
     promptOrder: [
       'main',
       'worldInfoBefore',
@@ -248,7 +249,7 @@ export function createBuiltinDefaultPreset(now: number = Date.now()): TavernPres
         name: 'Main System Roleplay',
         role: 'system',
         enabled: true,
-        content: "Write {{char}}'s next reply in a fictional roleplay with {{user}}. Stay true to character, sensory details, pacing, and continuity. Never speak or act for {{user}}.",
+        content: '以小说叙述方式继续演绎{{char}}的下一段回应，保持人物性格、细节描写与叙事连贯，不要代替{{user}}发言或行动。',
       },
       {
         identifier: 'worldInfoBefore',
@@ -318,8 +319,8 @@ export function createBuiltinDefaultPreset(now: number = Date.now()): TavernPres
         identifier: 'jailbreak',
         name: 'Post-History Continuity',
         role: 'system',
-        enabled: true,
-        content: '[Respond directly in character as {{char}}, advancing the scene naturally.]',
+        enabled: false,
+        content: '',
       },
     ],
     wiDepth: 4,
