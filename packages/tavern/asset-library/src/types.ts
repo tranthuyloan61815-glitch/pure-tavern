@@ -263,6 +263,8 @@ export interface TavernPreset extends TavernDerivedId {
   readonly wiRecursive?: boolean | undefined
   /** When true, collapse leading consecutive system messages into one structured XML-tagged system message. */
   readonly mergeSystemMessages?: boolean | undefined
+  /** When true, instruct the model to deliver its final story text via the `submit_story` tool. */
+  readonly storyOutputToolCall?: boolean | undefined
   readonly createdAt: number
   readonly updatedAt: number
 }

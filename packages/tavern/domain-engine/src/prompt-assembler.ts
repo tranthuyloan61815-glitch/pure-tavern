@@ -77,6 +77,18 @@ function extractMessageText(message: Pick<Message, 'content'>): string {
   return parts.join('')
 }
 
+/**
+ * Build one user-role story instruction. Post-history preset slots, card
+ * instructions, the MVU summary, narrative damper, regenerate or continue
+ * notes, and World Info entries authored with role `system` at a depth all use
+ * this role because several chat gateways (for example WorkBuddy/Tencent)
+ * only accept one leading system message and turn any later system-role
+ * instruction into an upstream content refusal.
+ */
+function createStoryInstructionMessage(text: string): Message {
+  return createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } })
+}
+
 /** A roleplay turn: user or assistant prose, excluding harness-injected context snapshots. */
 function isRoleplayTurn(message: Message): message is Message & { readonly role: 'user' | 'assistant' } {
   if (message.role === 'assistant') return true
@@ -675,6 +687,21 @@ export async function assembleTavernMessages(opts: {
     : { ...preset, prompts: preset.prompts.filter(p => p.marker === true) }
 
   const useStructuredSystem = preset.mergeSystemMessages === true
+  const useStoryOutputTool = !isMinimal && preset.storyOutputToolCall === true
+  const outputMethodBlock = useStoryOutputTool
+    ? [
+      '<output_method>',
+      '本轮写给玩家的全部内容通过 submit_story 提交：把完整输出放进 content 参数。content 之外的文字会被丢弃、玩家看不到，所以不在 content 外写摘要、说明或收尾语。',
+      '需要查资料时可以先调用已开放的其他工具，最后再调用 submit_story；每轮只提交一次。',
+      'content 就是玩家看到的最终版本：保留全部标签、格式和内容要求，写全，不用省略或占位符代替。',
+      '提交成功后本轮结束，不再输出消息。',
+      '</output_method>',
+      '',
+      '<output_method_reminder>',
+      '请通过 submit_story 提交本轮完整正文，将写给玩家的全部内容放进 content 参数。',
+      '</output_method_reminder>',
+    ].join('\n')
+    : ''
 
   const compiled = compilePresetSegments({
     preset: activePreset,
@@ -687,7 +714,7 @@ export async function assembleTavernMessages(opts: {
     dialogueExamples: isMinimal ? '' : (card?.data.mes_example ?? ''),
     worldInfoBefore: applyPromptRegex([...wi.beforeChar, ...wi.beforeAn].join('\n\n')),
     worldInfoAfter: applyPromptRegex([...wi.afterChar, ...wi.afterAn].join('\n\n')),
-    postHistoryCardInstructions: isMinimal ? '' : (card?.data.post_history_instructions ?? ''),
+    postHistoryCardInstructions: isMinimal || useStoryOutputTool ? '' : (card?.data.post_history_instructions ?? ''),
     mvuSummary: [
       ...tailIncrementalBlocks,
       ...mvuContextLines,
@@ -737,15 +764,17 @@ export async function assembleTavernMessages(opts: {
   })
 
   // Insert `atDepth` World Info entries directly into history relative to chat tail.
+  // A card or world book may declare `role: 'system'` for such an entry; keep its
+  // requested depth, but never emit a system-role message after the leading one.
   for (const depthItem of wi.atDepth) {
     const insertAt = Math.max(0, historyOut.length - depthItem.depth)
     const cleanText = applyPromptRegex(depthItem.content)
     if (!cleanText) continue
-    const msg: Message = depthItem.role === 'user'
-      ? createUserMessage({ content: [{ type: 'text', text: cleanText }], source: { kind: 'user' } })
-      : depthItem.role === 'assistant'
-        ? createAssistantMessage({ content: [{ type: 'text', text: cleanText }], source: { provider: 'tavern', model: 'world-info' } })
-        : createSystemMessage(cleanText)
+    const msg: Message = depthItem.role === 'assistant'
+      ? createAssistantMessage({ content: [{ type: 'text', text: cleanText }], source: { provider: 'tavern', model: 'world-info' } })
+      : depthItem.role === 'user'
+        ? createUserMessage({ content: [{ type: 'text', text: cleanText }], source: { kind: 'user' } })
+        : createStoryInstructionMessage(cleanText)
     historyOut.splice(insertAt, 0, msg)
   }
 
@@ -765,6 +794,13 @@ export async function assembleTavernMessages(opts: {
       useStructuredSystem ? `<card_system>\n${expandedCardSystem}\n</card_system>` : expandedCardSystem,
     ))
   }
+  if (useStoryOutputTool && card?.data.post_history_instructions?.trim()) {
+    out.push(createSystemMessage(expandDynamicMacros(card.data.post_history_instructions.trim(), {
+      charName,
+      userName,
+      vars: mvuProj.variables,
+    })))
+  }
   for (const pre of compiled.preHistory) {
     out.push(
       pre.role === 'user'
@@ -774,28 +810,26 @@ export async function assembleTavernMessages(opts: {
           : createSystemMessage(applyPromptRegex(pre.text)),
     )
   }
+  if (outputMethodBlock) {
+    out.push(createSystemMessage(outputMethodBlock))
+  }
   const mergedOut: Message[] = useStructuredSystem ? [...mergeLeadingSystemMessages(out)] : out
   mergedOut.push(...historyOut)
   for (const post of compiled.postHistory) {
+    const text = applyPromptRegex(post.text)
     mergedOut.push(
-      post.role === 'user'
-        ? createUserMessage({ content: [{ type: 'text', text: applyPromptRegex(post.text) }], source: { kind: 'user' } })
-        : post.role === 'assistant'
-          ? createAssistantMessage({ content: [{ type: 'text', text: applyPromptRegex(post.text) }], source: { provider: 'tavern', model: 'preset' } })
-          : createSystemMessage(applyPromptRegex(post.text)),
+      post.role === 'assistant'
+        ? createAssistantMessage({ content: [{ type: 'text', text }], source: { provider: 'tavern', model: 'preset' } })
+        : createStoryInstructionMessage(text),
     )
   }
 
   const hasNonSystem = mergedOut.some(m => m.role !== 'system')
   if (sliced.regenerationNote) {
-    if (hasNonSystem) {
-      mergedOut.push(createSystemMessage(sliced.regenerationNote))
-    } else {
-      mergedOut.push(createUserMessage({ content: [{ type: 'text', text: sliced.regenerationNote }], source: { kind: 'user' } }))
-    }
+    mergedOut.push(createStoryInstructionMessage(sliced.regenerationNote))
   } else if (opts.settlement?.kind === 'continue') {
     const tailText = sliced.continueTarget ? extractMessageText(sliced.continueTarget) : ''
-    mergedOut.push(createSystemMessage(
+    mergedOut.push(createStoryInstructionMessage(
       `[Continue seamlessly right after the exact ending of ${charName}'s last reply ("${tailText.slice(-opts.config.continueTailChars)}"). Do not repeat existing text.]`,
     ))
   } else if (!hasNonSystem) {

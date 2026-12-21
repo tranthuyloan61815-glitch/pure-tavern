@@ -305,6 +305,7 @@ function readPresetInput(body: Record<string, unknown>, name: string): Partial<T
   const wiScanDepth = asOptionalNumber(body['wiScanDepth'])
   const wiRecursive = asOptionalBoolean(body['wiRecursive'])
   const mergeSystemMessages = asOptionalBoolean(body['mergeSystemMessages'])
+  const storyOutputToolCall = asOptionalBoolean(body['storyOutputToolCall'])
   const sampling = body['sampling']
   const samplingRecord = sampling !== null && typeof sampling === 'object' && !Array.isArray(sampling)
     ? (sampling as Record<string, unknown>)
@@ -344,6 +345,7 @@ function readPresetInput(body: Record<string, unknown>, name: string): Partial<T
     ...(wiScanDepth !== undefined ? { wiScanDepth } : {}),
     ...(wiRecursive !== undefined ? { wiRecursive } : {}),
     ...(mergeSystemMessages !== undefined ? { mergeSystemMessages } : {}),
+    ...(storyOutputToolCall !== undefined ? { storyOutputToolCall } : {}),
   }
 }
 
@@ -843,6 +845,7 @@ export function registerTavernHttpRoutes(
               { name: 'wiDepth', read: asOptionalNumber },
               { name: 'wiRecursive', read: asOptionalBoolean },
               { name: 'mergeSystemMessages', read: asOptionalBoolean },
+              { name: 'storyOutputToolCall', read: asOptionalBoolean },
             ])
             if (rejected.length > 0) {
               sendJson(res, 400, { code: 'BAD_REQUEST', error: `Invalid field(s): ${rejected.join(', ')}` })

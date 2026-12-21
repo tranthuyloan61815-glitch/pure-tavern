@@ -511,6 +511,62 @@ describe('assembleTavernMessages: tail blocks', () => {
     }
   })
 
+  it('keeps at-depth World Info entries non-system even when the entry requests role system', async () => {
+    const { ctx, session, store } = await boot('s-depth-role-guard')
+    const card = await store.importCardBuffer(
+      Buffer.from(JSON.stringify({
+        spec: 'chara_card_v2',
+        spec_version: '2.0',
+        data: {
+          name: 'Aria',
+          first_mes: '开场',
+          system_prompt: '核心演绎规则',
+          character_book: {
+            entries: [{
+              uid: 1, keys: ['你好'], content: '深处系统条目', position: 4, depth: 1,
+              role: 'system', constant: false, enabled: true,
+            }],
+          },
+        },
+      })),
+      'aria.json',
+    )
+    const preset = await store.upsertPreset({
+      name: 'Structured', mergeSystemMessages: true,
+      prompts: [
+        { identifier: 'main', name: 'Main', role: 'system', enabled: true, content: '主规则说明' },
+        { identifier: 'chatHistory', name: 'History', role: 'system', enabled: true, marker: true, content: '' },
+      ],
+      promptOrder: ['main', 'chatHistory'],
+    })
+    session.append('tavern/card-bound', {
+      cardId: card.cardId, cardName: card.name, cardRevisionId: card.cardRevisionId,
+      greetings: [...card.greetings], initialGreetingIndex: 0, presetId: preset.id,
+    })
+    const base = [
+      createUserMessage({ content: [{ type: 'text', text: '你好' }], source: { kind: 'user' } }),
+      createAssistantMessage({ content: [{ type: 'text', text: '回复' }], source: { provider: 'm', model: 'm' } }),
+    ]
+    const msgs = await assembleTavernMessages({
+      session,
+      baseMessages: base,
+      assetStore: store,
+      config: DEFAULT_TAVERN_CONFIG,
+      scenario: null,
+    })
+    expect(msgs[0]?.role).toBe('system')
+    expect(msgs.filter(m => m.role === 'system')).toHaveLength(1)
+    const text = textOf(msgs)
+    expect(text).toContain('深处系统条目')
+    // Depth 1 inserts one slot before the tail, so the guarded entry still lands
+    // inside the conversation history rather than being folded into the leading system.
+    const guardedIndex = msgs.findIndex(m => textOf([m]).includes('深处系统条目'))
+    expect(msgs[guardedIndex]?.role).toBe('user')
+    expect(guardedIndex).toBeGreaterThan(0)
+    expect(guardedIndex).toBeLessThan(msgs.length - 1)
+    await ctx.fiber.dispose()
+  })
+
   it('drops an at-depth entry whose regex leaves nothing', async () => {
     const { ctx, session, store } = await boot('s-depth-empty')
     const card = await store.importCardBuffer(
@@ -963,6 +1019,112 @@ describe('assembleTavernMessages: tail blocks', () => {
     expect(sysText).toContain('<character_personality>\n冷静谨慎\n</character_personality>')
     expect(sysText).toContain('主规则说明')
     await ctx.fiber.dispose()
+  })
+
+  it('delivers the narrative damper and other tail instructions in a trailing user turn, never after the leading system', async () => {
+    const { ctx, session, store } = await boot('s-tail-roles')
+    const card = await store.importCardBuffer(Buffer.from(JSON.stringify({
+      name: 'Lin',
+      description: '人物外貌与背景',
+      personality: '冷静谨慎',
+      system_prompt: '核心演绎规则',
+      first_mes: '你好',
+    })))
+    const preset = await store.upsertPreset({
+      name: 'Tail Roles',
+      mergeSystemMessages: true,
+      prompts: [
+        { identifier: 'main', name: 'Main', role: 'system', enabled: true, content: '主规则说明' },
+        { identifier: 'chatHistory', name: 'History', role: 'system', enabled: true, marker: true, content: '' },
+        { identifier: 'tail', name: 'Tail', role: 'system', enabled: true, content: '尾部系统槽位' },
+      ],
+      promptOrder: ['main', 'chatHistory', 'tail'],
+    })
+    session.append('tavern/card-bound', {
+      cardId: card.cardId, cardName: card.name, cardRevisionId: card.cardRevisionId,
+      greetings: [...card.greetings], initialGreetingIndex: 0, presetId: preset.id,
+    })
+    // A short greeting scores the narrative damper, which used to be emitted as
+    // a trailing system message. Gateways such as WorkBuddy/Tencent only accept
+    // one leading system message and reject later system instructions upstream.
+    const userMsg = createUserMessage({ content: [{ type: 'text', text: '你好' }], source: { kind: 'user' } })
+    const msgs = await assembleTavernMessages({
+      session,
+      baseMessages: [userMsg],
+      assetStore: store,
+      config: DEFAULT_TAVERN_CONFIG,
+      scenario: null,
+    })
+
+    expect(msgs[0]?.role).toBe('system')
+    expect(msgs.slice(1).every(m => m.role !== 'system')).toBe(true)
+    const trailing = msgs[msgs.length - 1]!
+    expect(trailing.role).toBe('user')
+    const trailingText = textOf([trailing])
+    expect(trailingText).toContain('Narrative Pacing Constraint')
+    const tailSlots = textOf(msgs.slice(1))
+    expect(tailSlots).toContain('尾部系统槽位')
+    await ctx.fiber.dispose()
+  })
+
+  it('delivers regenerate and continue notes in a trailing user turn', async () => {
+    const swipeBoot = await boot('s-swipe-tail-role')
+    swipeBoot.session.append('tavern/card-bound', {
+      cardId: 'missing', cardName: 'Aria', greetings: ['开场'], initialGreetingIndex: 0,
+    })
+    swipeBoot.session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: '第一句' }],
+      source: { kind: 'user' },
+    }), { surfaceOp: 'append' })
+    const swipeFloor = swipeBoot.session.append('assistant/message', {
+      turn: 1,
+      step: 1,
+      message: createAssistantMessage({
+        content: [{ type: 'text', text: '回复正文' }],
+        source: { provider: 'm', model: 'm' },
+      }),
+      stream: [],
+    }, { surfaceOp: 'append' })
+    const swipeMsgs = await assembleTavernMessages({
+      session: swipeBoot.session,
+      baseMessages: [],
+      settlement: { kind: 'swipe', targetSeq: swipeFloor.seq, swipeIndex: 1, guidance: '更冷静' },
+      assetStore: swipeBoot.store,
+      config: DEFAULT_TAVERN_CONFIG,
+      scenario: null,
+    })
+    expect(swipeMsgs[swipeMsgs.length - 1]?.role).toBe('user')
+    expect(textOf([swipeMsgs[swipeMsgs.length - 1]!])).toContain('[Revision Guidance]')
+    await swipeBoot.ctx.fiber.dispose()
+
+    const continueBoot = await boot('s-continue-tail-role')
+    continueBoot.session.append('tavern/card-bound', {
+      cardId: 'missing', cardName: 'Aria', greetings: ['开场'], initialGreetingIndex: 0,
+    })
+    continueBoot.session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: '第一句' }],
+      source: { kind: 'user' },
+    }), { surfaceOp: 'append' })
+    const continueFloor = continueBoot.session.append('assistant/message', {
+      turn: 1,
+      step: 1,
+      message: createAssistantMessage({
+        content: [{ type: 'text', text: '回复正文' }],
+        source: { provider: 'm', model: 'm' },
+      }),
+      stream: [],
+    }, { surfaceOp: 'append' })
+    const continueMsgs = await assembleTavernMessages({
+      session: continueBoot.session,
+      baseMessages: [],
+      settlement: { kind: 'continue', targetSeq: continueFloor.seq },
+      assetStore: continueBoot.store,
+      config: DEFAULT_TAVERN_CONFIG,
+      scenario: null,
+    })
+    expect(continueMsgs[continueMsgs.length - 1]?.role).toBe('user')
+    expect(textOf([continueMsgs[continueMsgs.length - 1]!])).toContain('Continue seamlessly right after')
+    await continueBoot.ctx.fiber.dispose()
   })
 
   it('produces a side-effect-free outbound prompt preview', async () => {

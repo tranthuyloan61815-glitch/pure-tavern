@@ -149,6 +149,7 @@ export function PresetsTab({ presets, t, onReload, onStatus, onError }: PresetsT
   const [stop, setStop] = useState('')
   const [reasoningEffort, setReasoningEffort] = useState('')
   const [mergeSystemMessages, setMergeSystemMessages] = useState(false)
+  const [storyOutputToolCall, setStoryOutputToolCall] = useState(false)
   const [editing, setEditing] = useState<TavernPreset | null>(null)
   const [busy, setBusy] = useState(false)
 
@@ -165,6 +166,7 @@ export function PresetsTab({ presets, t, onReload, onStatus, onError }: PresetsT
     setStop(preset.sampling.stop?.join(', ') ?? '')
     setReasoningEffort(preset.sampling.reasoningEffort ?? '')
     setMergeSystemMessages(preset.mergeSystemMessages === true)
+    setStoryOutputToolCall(preset.storyOutputToolCall === true)
     setMainPrompt(mainContentOf(preset))
     setJailbreak(presetJailbreakOf(preset))
     setWiDepth(preset.wiDepth === undefined ? '' : String(preset.wiDepth))
@@ -185,6 +187,7 @@ export function PresetsTab({ presets, t, onReload, onStatus, onError }: PresetsT
     setStop('')
     setReasoningEffort('')
     setMergeSystemMessages(false)
+    setStoryOutputToolCall(false)
   }
 
   const handleSave = async () => {
@@ -219,6 +222,7 @@ export function PresetsTab({ presets, t, onReload, onStatus, onError }: PresetsT
         ...(wiScanDepth.trim() !== '' ? { wiScanDepth: Number(wiScanDepth) || 0 } : {}),
         ...(wiRecursive ? { wiRecursive: true } : {}),
         ...(editing !== null || mergeSystemMessages ? { mergeSystemMessages } : {}),
+        ...(editing !== null || storyOutputToolCall ? { storyOutputToolCall } : {}),
       })
       setEditing(null)
       setName('')
@@ -229,6 +233,7 @@ export function PresetsTab({ presets, t, onReload, onStatus, onError }: PresetsT
       setWiRecursive(false)
       setReasoningEffort('')
       setMergeSystemMessages(false)
+      setStoryOutputToolCall(false)
       onStatus(t('studio.presetSaved'))
       await onReload()
     } catch (error: unknown) {
@@ -326,6 +331,14 @@ export function PresetsTab({ presets, t, onReload, onStatus, onError }: PresetsT
               onChange={(e) => { setMergeSystemMessages(e.target.checked) }}
             />
             {t('presets.mergeSystemMessages')}
+          </label>
+          <label>
+            <input
+              type="checkbox"
+              checked={storyOutputToolCall}
+              onChange={(e) => { setStoryOutputToolCall(e.target.checked) }}
+            />
+            {t('presets.storyOutputToolCall')}
           </label>
         </div>
         <div className={css.row}>

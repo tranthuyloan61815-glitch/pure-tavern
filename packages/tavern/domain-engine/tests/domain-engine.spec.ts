@@ -521,8 +521,14 @@ describe('@deepseek-ai/dsh-tavern-domain-engine security & core domain', () => {
         .join('\n')
       expect(outboundSystem).toContain('Keeper of the Belltower.')
       expect(outboundSystem).toContain('brass key unlocks')
-      expect(outboundSystem).toContain('Emit _.add("gold"')
       expect(outboundSystem).not.toContain('DeepSeek Harness')
+      // The MVU protocol rules ride in the trailing user-role instruction so
+      // strict gateways never see a second system message.
+      const outboundTail = adapter.requests[0]!.messages
+        .filter(m => m.role === 'user')
+        .map(m => m.content.map(c => c.type === 'text' ? c.text : '').join(''))
+        .join('\n')
+      expect(outboundTail).toContain('Emit _.add("gold"')
 
       // Durable MVU snapshot committed automatically
       const committed = agent.session.snapshotEvents().filter(e => e.type === 'tavern/state-committed')

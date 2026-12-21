@@ -276,8 +276,13 @@ describe('Pure Tavern Scenario model & lifecycle', () => {
       expect(sys1).toContain('Clockmaker at Pale Manor.')
       expect(sys1).toContain('Storm clouds gather over the manor.')
       expect(sys1).toContain('clock tower conceals the hidden vault.')
-      expect(sys1).toContain('brass clock stops at midnight.')
       expect(sys1).toContain('Prefers atmospheric slow-burn mystery.')
+      // Script prompts ride in trailing user-role instructions after history.
+      const tail1 = adapter.requests[0]!.messages
+        .filter(m => m.role === 'user')
+        .map(m => m.content.map(c => c.type === 'text' ? c.text : '').join(''))
+        .join('\n')
+      expect(tail1).toContain('brass clock stops at midnight.')
 
       // 创建无角色卡的纯剧本会话并确认一样参与动态组装
       const cardlessRes = await callHttp('POST', '/api/tavern/scenarios', {
@@ -309,7 +314,11 @@ describe('Pure Tavern Scenario model & lifecycle', () => {
         .map(m => m.content.map(c => c.type === 'text' ? c.text : '').join(''))
         .join('\n')
       expect(sys2).toContain('Cardless freeform detective chronicle.')
-      expect(sys2).toContain('Neon rain floods the alley.')
+      const tail2 = req2.messages
+        .filter(m => m.role === 'user')
+        .map(m => m.content.map(c => c.type === 'text' ? c.text : '').join(''))
+        .join('\n')
+      expect(tail2).toContain('Neon rain floods the alley.')
 
       // 更新剧本标题联动重命名 Workspace
       const updRes = await callHttp('POST', `/api/tavern/scenarios/${wsInfo.workspaceId}`, {

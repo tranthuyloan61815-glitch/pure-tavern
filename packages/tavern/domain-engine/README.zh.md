@@ -69,7 +69,7 @@ kind: "package-reference"
 
 ### 提示词结构
 
-`assembleTavernMessages` 依次构建三个区域。稳定前缀承载冻结的玩家档案与 `before_char` 世界书。历史是折叠后的表面 transcript，其中助手轮次的 MVU 协议块已被剥离，并应用了宏与正则改写。尾部增量承载指引、姿势、剧本块、记忆、演员表、MVU 变量与叙事阻尼。
+`assembleTavernMessages` 依次构建三个区域。稳定前缀承载冻结的玩家档案与 `before_char` 世界书。历史是折叠后的表面 transcript，其中助手轮次的 MVU 协议块已被剥离，并应用了宏与正则改写。尾部增量承载指引、姿势、剧本块、记忆、演员表、MVU 变量与叙事阻尼。历史之后的剧情指令（历史后预设槽位、角色卡后置指令、叙事阻尼，以及重生成或续写提示）以尾随 `user` 角色轮次投递，而不是在对话之后再发送 system 消息：WorkBuddy/腾讯等严格网关只接受一条位于开头的 system 消息，会把之后任何 system 指令当作上游内容拦截。同理，`at_depth` 世界书条目保留其请求的插入深度，但声明了 `role: 'system'` 的条目会以 `user` 角色指令投递，而不是往历史中间再插入一条 system 消息。
 
 `buildSlicedTranscript` 处理三种结算类型：swipe 取目标楼层之前的事件，continue 取到目标楼层为止的事件，普通步骤取整个折叠表面。每个分支都通过 `resolveFoldedFloorMessage` 解析楼层，它优先取投影消息而非原始事件。当结果只含系统消息时，组装会追加一条用户触发消息，使提供方永远不会收到没有消息的请求。
 
@@ -84,7 +84,7 @@ kind: "package-reference"
 
 #### 模型看到什么
 
-每个已启用预设 slot 一条系统消息、冻结的玩家档案、按 `before_char`/`after_char`/`before_an`/`after_an`/`at_depth` 分桶的已激活世界书条目、已移除 MVU 协议块的对话历史，以及承载持续指引、人物姿势、剧本梗概、最重要的记忆与演员档案、当前 MVU 变量摘要与叙事阻尼指令的尾部。在 `full` 与 `high-freedom` 下还包含角色卡的 `system_prompt`，并始终包含其他插件提交进日志的系统与 developer 消息。以用户消息形式注入的主机运行时快照（`runtime-context` 与 `time-context`）在角色扮演历史中会被跳过：它们保留在持久会话日志里，但不会作为剧情轮次到达角色扮演模型。Web bundle 同时禁用了编码文件引用指引（`deliverable-file-references`），因此角色扮演请求里不再残留任何 harness 生成的系统提示段。
+一条位于开头的 system 消息（预设启用合并 system 槽位时为一条结构化消息），承载已启用预设 slot、冻结的玩家档案、按 `before_char`/`after_char`/`before_an`/`after_an`/`at_depth` 分桶的已激活世界书条目，以及已移除 MVU 协议块的对话历史。历史之后是尾随的 user 角色指令，承载历史后预设槽位、角色卡后置指令、持续指引、人物姿势、剧本梗概、最重要的记忆与演员档案、当前 MVU 变量摘要与叙事阻尼指令。在 `full` 与 `high-freedom` 下开头的 system 消息还包含角色卡的 `system_prompt`，并始终包含其他插件提交进日志的系统与 developer 消息。以用户消息形式注入的主机运行时快照（`runtime-context` 与 `time-context`）在角色扮演历史中会被跳过：它们保留在持久会话日志里，但不会作为剧情轮次到达角色扮演模型。Web bundle 同时禁用了编码文件引用指引（`deliverable-file-references`），因此角色扮演请求里不再残留任何 harness 生成的系统提示段。
 
 ##### 尾部增量
 
