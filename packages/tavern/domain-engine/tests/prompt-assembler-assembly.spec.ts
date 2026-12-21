@@ -1165,7 +1165,37 @@ describe('assembleTavernMessages: tail blocks', () => {
     expect(preview.activatedWorldInfoIds).toContain('w1')
     expect(preview.breakdown.userProfileChars).toBe(0)
     expect(preview.breakdown.worldInfoChars).toBeGreaterThan(0)
+    expect(preview.trailingSystemCount).toBe(0)
+    expect(preview.damperTriggered).toBe(true)
     expect(preview.totalChars).toBeGreaterThan(0)
+    await ctx.fiber.dispose()
+  })
+
+  it('simulates a short draft user message in inspectTavernPromptAssembly and reports damperTriggered with zero trailing systems', async () => {
+    const { ctx, session, store } = await boot('s-preview-draft')
+    const card = await store.importCardBuffer(Buffer.from(JSON.stringify({
+      name: 'Lin',
+      description: '设定描述',
+      first_mes: '开场',
+    })))
+    const preset = await store.upsertPreset({
+      name: 'Non-Merged Preset',
+      mergeSystemMessages: false,
+      sampling: { temperature: 0.7, maxTokens: 4096 },
+    })
+    session.append('tavern/card-bound', {
+      cardId: card.cardId, cardName: card.name, cardRevisionId: card.cardRevisionId,
+      greetings: [...card.greetings], initialGreetingIndex: 0, presetId: preset.id,
+    })
+
+    const preview = await inspectTavernPromptAssembly({
+      session,
+      assetStore: store,
+      config: DEFAULT_TAVERN_CONFIG,
+      draftUserMessage: '你好',
+    })
+    expect(preview.trailingSystemCount).toBe(0)
+    expect(preview.damperTriggered).toBe(true)
     await ctx.fiber.dispose()
   })
 })

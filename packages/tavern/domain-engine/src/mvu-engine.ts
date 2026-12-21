@@ -121,6 +121,22 @@ function removeByPath(obj: Record<string, unknown>, rawPath: string): boolean {
  * @param entries - Merged global and card-bound World Info entries.
  * @returns Initial variable object or null when none present.
  */
+function isPlainObject(value: unknown): value is Record<string, TavernJsonValue> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function deepMergeVarMap(base: TavernVarMap, patch: TavernVarMap): TavernVarMap {
+  const out: Record<string, TavernJsonValue> = { ...base }
+  for (const [key, value] of Object.entries(patch)) {
+    if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue
+    const prev = Object.hasOwn(out, key) ? out[key] : undefined
+    out[key] = isPlainObject(prev) && isPlainObject(value)
+      ? deepMergeVarMap(prev, value)
+      : value
+  }
+  return out
+}
+
 export function extractInitVar(entries: readonly TavernWorldInfoEntry[] = []): TavernVarMap | null {
   let merged: TavernVarMap | null = null
   for (const entry of entries) {
@@ -133,7 +149,7 @@ export function extractInitVar(entries: readonly TavernWorldInfoEntry[] = []): T
       if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
         const cleanParsed = toTavernVarMap(parsed)
         const base: TavernVarMap = merged ?? {}
-        merged = { ...base, ...cleanParsed }
+        merged = deepMergeVarMap(base, cleanParsed)
       }
     } catch {
       // Skip malformed initvar entry cleanly.

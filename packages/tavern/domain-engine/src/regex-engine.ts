@@ -31,29 +31,51 @@ export function escapeRegExpLiteral(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
 }
 
+const MAX_REGEX_CACHE_SIZE = 256
+const parsedRegexCache = new Map<string, { readonly source: string; readonly flags: string } | null>()
+const backtrackingCache = new Map<string, boolean>()
+
+function cacheSet<T>(cache: Map<string, T>, key: string, value: T): T {
+  if (cache.size >= MAX_REGEX_CACHE_SIZE) {
+    const oldest = cache.keys().next().value
+    if (oldest !== undefined) cache.delete(oldest)
+  }
+  cache.set(key, value)
+  return value
+}
+
 function parseRegexString(raw: string): RegExp | null {
   if (!raw) return null
+  if (parsedRegexCache.has(raw)) {
+    const spec = parsedRegexCache.get(raw)
+    return spec ? new RegExp(spec.source, spec.flags) : null
+  }
   const trimmed = raw.trim()
+  let compiled: RegExp | null = null
   if (trimmed.startsWith('/')) {
     const lastSlash = trimmed.lastIndexOf('/')
     if (lastSlash > 0) {
       const pattern = trimmed.slice(1, lastSlash)
       const flags = trimmed.slice(lastSlash + 1).replace(/[^dgimsuvy]/gu, '')
       try {
-        return new RegExp(pattern, flags)
+        compiled = new RegExp(pattern, flags)
       } catch {
         // An unparsable find pattern means the rule cannot run; the caller skips
         // it rather than failing the whole pass.
-        return null
+        compiled = null
       }
     }
   }
-  try {
-    return new RegExp(trimmed, 'gu')
-  } catch {
-    // Same as above: a bare pattern that does not compile disables its rule.
-    return null
+  if (compiled === null && !(trimmed.startsWith('/') && trimmed.lastIndexOf('/') > 0)) {
+    try {
+      compiled = new RegExp(trimmed, 'gu')
+    } catch {
+      // Same as above: a bare pattern that does not compile disables its rule.
+      compiled = null
+    }
   }
+  cacheSet(parsedRegexCache, raw, compiled ? { source: compiled.source, flags: compiled.flags } : null)
+  return compiled
 }
 
 function interpolateFindPattern(
@@ -123,6 +145,8 @@ function containsUnboundedQuantifier(pattern: string, from: number, to: number):
  * @returns Whether a group with an unbounded outer quantifier holds an unbounded one.
  */
 export function hasCatastrophicBacktracking(pattern: string): boolean {
+  const cached = backtrackingCache.get(pattern)
+  if (cached !== undefined) return cached
   const stack: number[] = []
   const groups: { start: number; end: number; outerUnbounded: boolean }[] = []
   let inClass = false
@@ -158,7 +182,8 @@ export function hasCatastrophicBacktracking(pattern: string): boolean {
     }
     i++
   }
-  return groups.some(g => g.outerUnbounded && containsUnboundedQuantifier(pattern, g.start + 1, g.end))
+  const result = groups.some(g => g.outerUnbounded && containsUnboundedQuantifier(pattern, g.start + 1, g.end))
+  return cacheSet(backtrackingCache, pattern, result)
 }
 
 /**

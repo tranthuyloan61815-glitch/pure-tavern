@@ -79,6 +79,7 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, listBack
   const [slashInput, setSlashInput] = useState('')
   const [slashOutput, setSlashOutput] = useState<string | null>(null)
   const [promptPreview, setPromptPreview] = useState<TavernPromptPreview | null>(null)
+  const [previewDraft, setPreviewDraft] = useState('')
   const [loading, setLoading] = useState(false)
   const [errorText, setErrorText] = useState<string | null>(null)
   const reloadSeq = useRef(0)
@@ -563,12 +564,20 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, listBack
           <div className={css.section}>
             <div className={css.sectionTitle}>{t('status.promptPreviewTitle')}</div>
             <div className={css.row}>
+              <input
+                type="text"
+                className={css.input}
+                value={previewDraft}
+                onChange={(e) => { setPreviewDraft(e.target.value) }}
+                aria-label={t('status.promptPreviewDraftPlaceholder')}
+                placeholder={t('status.promptPreviewDraftPlaceholder')}
+              />
               <button
                 type="button"
                 className={css.btn}
                 disabled={loading}
                 onClick={() => {
-                  void tavernApi.getPromptPreview(activeSessionId)
+                  void tavernApi.getPromptPreview(activeSessionId, previewDraft)
                     .then((next) => { setPromptPreview(next) })
                     .catch((e: unknown) => { setErrorText(e instanceof Error ? e.message : String(e)) })
                 }}
@@ -578,7 +587,7 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, listBack
             </div>
             {promptPreview !== null && (
               <div className={css.statusLine}>
-                <div>{`${promptPreview.presetName} · mergeSystem=${String(promptPreview.mergeSystemMessages)} · mode=${promptPreview.promptMode}`}</div>
+                <div>{`${promptPreview.presetName} · mergeSystem=${String(promptPreview.mergeSystemMessages)} · mode=${promptPreview.promptMode} · trailingSys=${String(promptPreview.trailingSystemCount)} · damper=${String(promptPreview.damperTriggered)}`}</div>
                 <div>{`model=${promptPreview.provider ?? '-'}/${promptPreview.model ?? '-'} · chars=${String(promptPreview.totalChars)}`}</div>
                 <div>{`sampling=${JSON.stringify(promptPreview.sampling)}`}</div>
                 <div>{`WI(${String(promptPreview.activatedWorldInfoIds.length)}): ${promptPreview.activatedWorldInfoIds.join(', ') || '-'}`}</div>

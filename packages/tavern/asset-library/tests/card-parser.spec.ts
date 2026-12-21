@@ -6,7 +6,7 @@
  */
 import { crc32, deflateRawSync, deflateSync } from 'node:zlib'
 import { describe, expect, it } from 'vitest'
-import { isPngBuffer, normalizeWorldInfoEntry, parseCharacterCardBuffer } from '../src/card-parser.ts'
+import { isPngBuffer, MAX_CARD_JSON_BYTES, normalizeWorldInfoEntry, parseCharacterCardBuffer } from '../src/card-parser.ts'
 
 /**
  * Build one PNG chunk with a correct CRC.
@@ -985,5 +985,12 @@ describe('normalizeWorldInfoEntry', () => {
   it('reads comment from name when comment is absent', () => {
     expect(normalizeWorldInfoEntry({ name: 'Named', content: 'x' }).comment).toBe('Named')
     expect(normalizeWorldInfoEntry({ comment: 'C', name: 'Named', content: 'x' }).comment).toBe('C')
+  })
+
+  it('rejects a compressed PNG zTXt chunk that exceeds MAX_CARD_JSON_BYTES', () => {
+    const oversized = deflateSync(Buffer.alloc(MAX_CARD_JSON_BYTES + 1024, 0x41))
+    const payload = Buffer.concat([Buffer.from('chara', 'latin1'), Buffer.from([0, 0]), oversized])
+    const png = Buffer.concat([PNG_SIG, pngChunk('IHDR', IHDR), pngChunk('zTXt', payload), pngChunk('IEND', Buffer.alloc(0))])
+    expect(() => parseCharacterCardBuffer(png, 'bomb.png')).toThrow(/exceeds .* bytes limit/)
   })
 })

@@ -756,14 +756,24 @@ describe('hook edge branches', () => {
       greetings: [...card.greetings], initialGreetingIndex: 0, presetId: preset.id,
     })
 
-    rig.adapter.outputs = ['第一段正文', '第二段正文']
+    rig.adapter.outputs = ['第一段正文', '第二段正文', '第三段正文']
     await rig.runTurn('你好')
-    expect(rig.ctx.agents.get(SessionId(rig.sessionId))?.model.current()?.reasoningEffort).toBe('low')
+    const agent = rig.ctx.agents.get(SessionId(rig.sessionId))!
+    expect(agent.model.current()?.reasoningEffort).toBe('low')
     const selectionEvents = rig.events('model/selection')
     expect(selectionEvents.some(e => e.data.reasoningEffort === 'low')).toBe(true)
     await rig.runTurn('继续')
     const lastReq = rig.adapter.requests.at(-1)
     expect(lastReq?.maxTokens).toBe(4096)
+
+    // A manual switch by the user must not be overwritten back to the preset default.
+    const current = agent.model.current()!
+    agent.model.select({ provider: current.provider, model: current.model, reasoningEffort: 'high' as never })
+    await rig.runTurn('再继续')
+    expect(agent.model.current()?.reasoningEffort).toBe('high')
+
+    // Unchanged empty timed-state snapshots should not spam the session log.
+    expect(rig.events('tavern/world-timed-state').length).toBeLessThanOrEqual(1)
   })
 
   it('skips settlement and candidate generation when upstream gateway returns a sensitive-input block', async () => {

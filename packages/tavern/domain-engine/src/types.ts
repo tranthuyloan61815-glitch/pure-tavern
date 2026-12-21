@@ -160,6 +160,8 @@ export interface TavernPromptPreview {
   readonly presetName: string
   readonly mergeSystemMessages: boolean
   readonly promptMode: TavernPromptMode
+  readonly trailingSystemCount: number
+  readonly damperTriggered: boolean
   readonly provider?: string | undefined
   readonly model?: string | undefined
   readonly sampling: {

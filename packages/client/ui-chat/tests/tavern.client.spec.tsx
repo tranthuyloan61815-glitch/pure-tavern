@@ -434,4 +434,40 @@ describe('MVU status marker in display', () => {
     expect(rendered).toContain('第一段描写。')
     expect(rendered).toContain('第二段描写。')
   })
+
+  it('expands {{user}} and {{char}} in greeting display without altering raw edit template', () => {
+    const t = makeTranslate(zh)
+    const { host } = makeHost()
+    const base = makeGreetingNode()
+    const node: ChatNode<'tavern-greeting'> = {
+      ...base,
+      data: {
+        ...base.data,
+        blocks: [{ kind: 'text', text: '{{char}}只是站在那儿，等{{user}}先开口。' }],
+      },
+    }
+    const view = render(
+      <TavernGreetingNodeView
+        {...STANDARD_NODE_RUNTIME}
+        node={node}
+        t={t}
+        openFile={() => {}}
+        inspectCall={undefined}
+        forkAt={() => {}}
+        loadImage={dummyLoadImage}
+        renderFactorySlot={() => null}
+        useTurnData={DUMMY_USE_TURN_DATA}
+        useDisclosure={DUMMY_USE_DISCLOSURE}
+        useGroupAction={DUMMY_USE_GROUP_ACTION}
+        tavernHost={{ ...host, userName: '林见深' }}
+      />,
+    )
+    expect(view.container.textContent).toContain('Alice只是站在那儿，等林见深先开口。')
+    expect(view.container.textContent).not.toContain('{{user}}')
+    expect(view.container.textContent).not.toContain('{{char}}')
+
+    fireEvent.click(view.getByText('编辑'))
+    const box = view.container.querySelector('textarea') as HTMLTextAreaElement
+    expect(box.value).toBe('{{char}}只是站在那儿，等{{user}}先开口。')
+  })
 })

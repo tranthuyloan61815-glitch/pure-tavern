@@ -124,6 +124,15 @@ describe('extractInitVar', () => {
     expect(extractInitVar([entry('[initvar]', '{"a":1}'), entry('[initvar]', '{"a":2}')])).toEqual({ a: 2 })
   })
 
+  it('deep-merges nested objects and ignores prototype pollution keys', () => {
+    const merged = extractInitVar([
+      entry('[initvar]', '{"stats":{"hp":100,"mp":50}}'),
+      entry('[initvar]', '{"stats":{"mp":80,"gold":10},"__proto__":{"polluted":true}}'),
+    ])
+    expect(merged).toEqual({ stats: { hp: 100, mp: 80, gold: 10 } })
+    expect(({} as Record<string, unknown>)['polluted']).toBeUndefined()
+  })
+
   it('strips a JSON fence and skips blank, malformed, and non-object entries', () => {
     expect(extractInitVar([entry('[initvar]', '```json\n{"a":1}\n```')])).toEqual({ a: 1 })
     expect(extractInitVar([entry('[initvar]', '   ')])).toBeNull()

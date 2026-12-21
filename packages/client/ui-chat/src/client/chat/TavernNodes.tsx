@@ -33,6 +33,8 @@ export interface TavernFloorHost {
   readonly sessionId: SessionId
   readonly running: ObservableSnapshot<boolean>
   readonly actions: TavernClientActions | undefined
+  /** 当前会话玩家称呼（用于开场白展示层展开 `{{user}}`）。 */
+  readonly userName?: string | undefined
   openSession: (sessionId: SessionId) => void
   openMvu: (sessionId: SessionId) => void
   openStudio: (sessionId: SessionId) => void
@@ -475,6 +477,21 @@ export const TavernCardBannerView = memo(function TavernCardBannerView({
   )
 })
 
+/** 仅在展示层展开开场白里的 `{{char}}` 与 `{{user}}` 宏，不改写原始模板与会话日志。 */
+export function expandGreetingDisplayBlocks(
+  blocks: readonly AssistantBlock[],
+  charName: string,
+  userName: string,
+): readonly AssistantBlock[] {
+  return blocks.map((block) => {
+    if (block.kind !== 'text') return block
+    const nextText = block.text
+      .replaceAll('{{char}}', charName)
+      .replaceAll('{{user}}', userName)
+    return nextText === block.text ? block : { ...block, text: nextText }
+  })
+}
+
 const NOOP_RENDER_SLOT: PropsRenderSlots<'conversation.chat.reasoning.body' | 'conversation.chat.message.images'>['renderSlot'] = () => null
 
 /**
@@ -505,6 +522,8 @@ export const TavernGreetingNodeView = memo(function TavernGreetingNodeView({
   }
   const presentationHook: UsePresentation = usePresentation ?? (selector => selector(defaultPolicy))
   const plainText = blocksToEditableText(data.blocks)
+  const displayUserName = tavernHost?.userName?.trim() || '旅行者'
+  const displayBlocks = expandGreetingDisplayBlocks(data.blocks, data.cardName, displayUserName)
   return (
     <div className={css.greetingRoot} data-tavern-greeting={data.cardId}>
       <div className={css.greetingHeader}>
@@ -512,7 +531,7 @@ export const TavernGreetingNodeView = memo(function TavernGreetingNodeView({
         <span className={css.greetingKind}>{t('tavern.greetingLabel')}</span>
       </div>
       <AssistantMarkdown
-        blocks={data.blocks}
+        blocks={displayBlocks}
         streaming={false}
         textInteractionSource={false}
         loadImage={loadImage}

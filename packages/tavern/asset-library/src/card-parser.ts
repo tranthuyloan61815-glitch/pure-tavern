@@ -22,6 +22,27 @@ import {
 
 const PNG_SIGNATURE = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])
 
+/** Maximum allowed uncompressed size for character card metadata/JSON payloads (16 MiB). */
+export const MAX_CARD_JSON_BYTES = 16 * 1024 * 1024
+/** Maximum allowed uncompressed size for extracted CHARX avatar images (12 MiB). */
+export const MAX_CARD_AVATAR_BYTES = 12 * 1024 * 1024
+
+function safeInflate(data: Uint8Array, maxOutputLength: number, raw: boolean, label: string): Uint8Array {
+  try {
+    return raw
+      ? inflateRawSync(data, { maxOutputLength })
+      : inflateSync(data, { maxOutputLength })
+  } catch (error: unknown) {
+    const code = error !== null && typeof error === 'object' && 'code' in error
+      ? (error as { code?: unknown }).code
+      : undefined
+    if (code === 'ERR_BUFFER_TOO_LARGE') {
+      throw new Error(`card-parser: decompressed ${label} exceeds ${maxOutputLength} bytes limit`, { cause: error })
+    }
+    throw error
+  }
+}
+
 /**
  * Determine whether `buf` begins with the standard 8-byte PNG magic header.
  * @param buf - Candidate byte buffer.
@@ -116,7 +137,7 @@ function extractPngCharaText(buf: Uint8Array): string {
       if (zero > 0 && zero + 2 < chunk.length && chunk[zero + 1] === 0) {
         const keyword = Buffer.from(chunk.subarray(0, zero)).toString('latin1').toLowerCase()
         if (keyword === 'chara' || keyword === 'ccv3') {
-          candidates.set(keyword, inflateSync(chunk.subarray(zero + 2)).toString('utf8'))
+          candidates.set(keyword, Buffer.from(safeInflate(chunk.subarray(zero + 2), MAX_CARD_JSON_BYTES, false, 'PNG zTXt chunk')).toString('utf8'))
         }
       }
     } else if (type === 'iTXt') {
@@ -135,7 +156,7 @@ function extractPngCharaText(buf: Uint8Array): string {
             if (keyword === 'chara' || keyword === 'ccv3') {
               const rawBytes = chunk.subarray(cursor)
               const text = compFlag === 1 && compMethod === 0
-                ? inflateSync(rawBytes).toString('utf8')
+                ? Buffer.from(safeInflate(rawBytes, MAX_CARD_JSON_BYTES, false, 'PNG iTXt chunk')).toString('utf8')
                 : Buffer.from(rawBytes).toString('utf8')
               candidates.set(keyword, text)
             }
@@ -274,9 +295,14 @@ function extractCharxCardJson(buf: Uint8Array): { cardJson: string; avatarBytes?
     const payloadStart = localHeaderOffset + 30 + localNameLen + localExtraLen
     const compressed = buf.subarray(payloadStart, payloadStart + compSize)
     let raw: Uint8Array
-    if (method === 0) raw = compressed
-    else if (method === 8) raw = inflateRawSync(compressed)
-    else continue
+    if (method === 0) {
+      if (compressed.byteLength > MAX_CARD_JSON_BYTES) {
+        throw new Error(`card-parser: CHARX card.json exceeds ${MAX_CARD_JSON_BYTES} bytes limit`)
+      }
+      raw = compressed
+    } else if (method === 8) {
+      raw = safeInflate(compressed, MAX_CARD_JSON_BYTES, true, 'CHARX card.json')
+    } else continue
 
     if (cardJson === undefined) {
       cardJson = Buffer.from(raw).toString('utf8')
@@ -324,8 +350,14 @@ function extractCharxCardJson(buf: Uint8Array): { cardJson: string; avatarBytes?
     const localExtraLen = readUint16LE(buf, localHeaderOffset + 28)
     const payloadStart = localHeaderOffset + 30 + localNameLen + localExtraLen
     const compressed = buf.subarray(payloadStart, payloadStart + compSize)
-    if (method === 0) avatarBytes = compressed
-    else if (method === 8) avatarBytes = inflateRawSync(compressed)
+    if (method === 0) {
+      if (compressed.byteLength > MAX_CARD_AVATAR_BYTES) {
+        throw new Error(`card-parser: CHARX avatar exceeds ${MAX_CARD_AVATAR_BYTES} bytes limit`)
+      }
+      avatarBytes = compressed
+    } else if (method === 8) {
+      avatarBytes = safeInflate(compressed, MAX_CARD_AVATAR_BYTES, true, 'CHARX avatar')
+    }
     break
   }
 

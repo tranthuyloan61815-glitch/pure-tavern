@@ -10,7 +10,7 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { parseCharacterCardBuffer } from './card-parser.ts'
 import {
@@ -468,6 +468,7 @@ export class TavernAssetStore {
         if (card === null) continue
         await atomicWriteFile(origPath, JSON.stringify({ ...card, baselineKind: 'backfilled' }, null, 2))
       }
+      this.invalidateCache()
       this.initialized = true
     })()
     try {
@@ -494,15 +495,39 @@ export class TavernAssetStore {
    * @param dir - Directory to list.
    * @returns Each parsed value paired with its file stem.
    */
+  private readonly dirListCache = new Map<string, {
+    readonly mtimeMs: number
+    readonly items: readonly { readonly stem: string; readonly value: unknown }[]
+  }>()
+
+  /** Drop cached directory listings for one directory or the entire store. */
+  invalidateCache(dir?: string): void {
+    if (dir === undefined) {
+      this.dirListCache.clear()
+      return
+    }
+    this.dirListCache.delete(dir)
+  }
+
   private async listJsonDirWithStems(
     dir: string,
   ): Promise<readonly { readonly stem: string; readonly value: unknown }[]> {
+    let dirMtimeMs: number
+    try {
+      dirMtimeMs = (await stat(dir)).mtimeMs
+    } catch {
+      // A directory that does not exist yet lists as empty; ensureReady creates
+      // the ones this store owns before any listing runs.
+      this.dirListCache.delete(dir)
+      return []
+    }
+    const cached = this.dirListCache.get(dir)
+    if (cached !== undefined && cached.mtimeMs === dirMtimeMs) return cached.items
     let entries: string[]
     try {
       entries = await readdir(dir)
     } catch {
-      // A directory that does not exist yet lists as empty; ensureReady creates
-      // the ones this store owns before any listing runs.
+      this.dirListCache.delete(dir)
       return []
     }
     const items: { stem: string; value: unknown }[] = []
@@ -511,6 +536,7 @@ export class TavernAssetStore {
       const parsed = await readJsonListing<unknown>(join(dir, file))
       if (parsed !== null) items.push({ stem: file.slice(0, -'.json'.length), value: parsed })
     }
+    this.dirListCache.set(dir, { mtimeMs: dirMtimeMs, items })
     return items
   }
   private async listJsonDir<T>(dir: string): Promise<T[]> {
@@ -565,8 +591,10 @@ export class TavernAssetStore {
         await mkdir(join(this.rootDir, 'cards-original'), { recursive: true })
         const baselineKind: TavernCardBaselineKind = existing === null ? 'imported' : 'backfilled'
         await atomicWriteFile(origPath, JSON.stringify({ ...record, baselineKind }, null, 2))
+        this.invalidateCache(join(this.rootDir, 'cards-original'))
       }
       await atomicWriteFile(join(this.dirs.cards, `${cardId}.json`), JSON.stringify(record, null, 2))
+      this.invalidateCache(this.dirs.cards)
       return record
     })
   }
@@ -585,6 +613,7 @@ export class TavernAssetStore {
       if (orig === null) return null
       const restored: TavernCardRecord = { ...orig, cardId: stem, updatedAt: Date.now() }
       await atomicWriteFile(join(this.dirs.cards, `${stem}.json`), JSON.stringify(restored, null, 2))
+      this.invalidateCache(this.dirs.cards)
       return restored
     })
   }
@@ -651,6 +680,8 @@ export class TavernAssetStore {
         rm(join(this.dirs.avatars, `${id}.png`), { force: true }),
         rm(join(this.rootDir, 'cards-original', `${id}.json`), { force: true }),
       ])
+      this.invalidateCache(this.dirs.cards)
+      this.invalidateCache(join(this.rootDir, 'cards-original'))
       return existed
     })
   }
@@ -710,6 +741,7 @@ export class TavernAssetStore {
         updatedAt: Date.now(),
       }
       await atomicWriteFile(join(this.dirs.cards, `${id}.json`), JSON.stringify(next, null, 2))
+      this.invalidateCache(this.dirs.cards)
       return next
     })
   }
@@ -760,6 +792,7 @@ export class TavernAssetStore {
       updatedAt: now,
     }
     await atomicWriteFile(join(this.dirs.presets, `${id}.json`), JSON.stringify(next, null, 2))
+    this.invalidateCache(this.dirs.presets)
     return next
   }
 
@@ -769,6 +802,7 @@ export class TavernAssetStore {
     const id = safeId(presetId)
     const existed = (await readJsonSafe<TavernPreset>(join(this.dirs.presets, `${id}.json`))) !== null
     await rm(join(this.dirs.presets, `${id}.json`), { force: true })
+    this.invalidateCache(this.dirs.presets)
     return existed
   }
 
@@ -821,6 +855,7 @@ export class TavernAssetStore {
       updatedAt: now,
     }
     await atomicWriteFile(join(this.dirs.worldbooks, `${id}.json`), JSON.stringify(next, null, 2))
+    this.invalidateCache(this.dirs.worldbooks)
     return next
   }
 
@@ -830,6 +865,7 @@ export class TavernAssetStore {
     const id = safeId(bookId)
     const existed = (await readJsonSafe<TavernWorldInfoBook>(join(this.dirs.worldbooks, `${id}.json`))) !== null
     await rm(join(this.dirs.worldbooks, `${id}.json`), { force: true })
+    this.invalidateCache(this.dirs.worldbooks)
     return existed
   }
 
@@ -870,6 +906,7 @@ export class TavernAssetStore {
       ...(rule.cardId !== undefined ? { cardId: rule.cardId } : {}),
     }
     await atomicWriteFile(join(this.dirs.regex, `${id}.json`), JSON.stringify(next, null, 2))
+    this.invalidateCache(this.dirs.regex)
     return next
   }
 
@@ -879,6 +916,7 @@ export class TavernAssetStore {
     const id = safeId(ruleId)
     const existed = (await readJsonSafe<TavernRegexRule>(join(this.dirs.regex, `${id}.json`))) !== null
     await rm(join(this.dirs.regex, `${id}.json`), { force: true })
+    this.invalidateCache(this.dirs.regex)
     return existed
   }
 
@@ -916,6 +954,7 @@ export class TavernAssetStore {
       updatedAt: now,
     }
     await atomicWriteFile(join(this.dirs.themes, `${id}.json`), JSON.stringify(next, null, 2))
+    this.invalidateCache(this.dirs.themes)
     return next
   }
 
@@ -925,6 +964,7 @@ export class TavernAssetStore {
     const id = safeId(themeId)
     const existed = (await readJsonSafe<TavernThemeRecord>(join(this.dirs.themes, `${id}.json`))) !== null
     await rm(join(this.dirs.themes, `${id}.json`), { force: true })
+    this.invalidateCache(this.dirs.themes)
     return existed
   }
 
@@ -950,6 +990,7 @@ export class TavernAssetStore {
       order: qr.order ?? existing?.order ?? 100,
     }
     await atomicWriteFile(join(this.dirs.quickReplies, `${id}.json`), JSON.stringify(next, null, 2))
+    this.invalidateCache(this.dirs.quickReplies)
     return next
   }
 
@@ -959,6 +1000,7 @@ export class TavernAssetStore {
     const id = safeId(qrId)
     const existed = (await readJsonSafe<TavernQuickReply>(join(this.dirs.quickReplies, `${id}.json`))) !== null
     await rm(join(this.dirs.quickReplies, `${id}.json`), { force: true })
+    this.invalidateCache(this.dirs.quickReplies)
     return existed
   }
 
@@ -991,6 +1033,7 @@ export class TavernAssetStore {
       updatedAt: now,
     }
     await atomicWriteFile(join(this.dirs.scripts, `${id}.json`), JSON.stringify(record, null, 2))
+    this.invalidateCache(this.dirs.scripts)
     return record
   }
 
@@ -1035,6 +1078,7 @@ export class TavernAssetStore {
       delete (next as { boundCardId?: string }).boundCardId
     }
     await atomicWriteFile(join(this.dirs.scripts, `${existing.id}.json`), JSON.stringify(next, null, 2))
+    this.invalidateCache(this.dirs.scripts)
     return next
   }
 
@@ -1044,6 +1088,7 @@ export class TavernAssetStore {
     const path = join(this.dirs.scripts, `${safeId(scriptId)}.json`)
     const existed = (await readJsonSafe<TavernScriptRecord>(path)) !== null
     await rm(path, { force: true })
+    this.invalidateCache(this.dirs.scripts)
     return existed
   }
 
@@ -1357,6 +1402,7 @@ export class TavernAssetStore {
       join(this.dirs.scenarios, `${stem}.json`),
       JSON.stringify(next, null, 2),
     )
+    this.invalidateCache(this.dirs.scenarios)
     return next
   }
 
@@ -1367,6 +1413,7 @@ export class TavernAssetStore {
     const existing = await readJsonSafe<TavernScenarioProfile>(file)
     if (existing !== null && existing.workspaceId === workspaceId) {
       await rm(file, { force: true })
+      this.invalidateCache(this.dirs.scenarios)
       return true
     }
     return false

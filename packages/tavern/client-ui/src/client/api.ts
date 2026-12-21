@@ -5,7 +5,9 @@ import type {
   TavernCastMember,
   TavernMemoryEntry,
   TavernPreset,
+  TavernPresetSampling,
   TavernQuickReply,
+  TavernReasoningEffort,
   TavernRegexRule,
   TavernScenarioProfile,
   TavernScriptRecord,
@@ -199,7 +201,12 @@ export const tavernApi = {
 
   listPresets: async (): Promise<TavernPreset[]> =>
     (await apiRequest<{ presets: TavernPreset[] }>('api/tavern/presets')).presets,
-  upsertPreset: async (preset: Partial<TavernPreset> & { name: string }): Promise<TavernPreset> =>
+  upsertPreset: async (preset: Omit<Partial<TavernPreset>, 'sampling'> & {
+    name: string
+    sampling?: Omit<TavernPresetSampling, 'reasoningEffort'> & {
+      readonly reasoningEffort?: TavernReasoningEffort | null | undefined
+    }
+  }): Promise<TavernPreset> =>
     (await apiRequest<{ preset: TavernPreset }>('api/tavern/presets', { method: 'POST', body: JSON.stringify(preset) })).preset,
   deletePreset: async (presetId: string): Promise<boolean> =>
     (await apiRequest<{ deleted: boolean }>(`api/tavern/presets/${encodeURIComponent(presetId)}`, { method: 'DELETE' })).deleted,
@@ -309,8 +316,10 @@ export const tavernApi = {
     })).userName,
   getBackground: async (sessionId: string): Promise<TavernBackgroundView> =>
     apiRequest<TavernBackgroundView>(`api/tavern/sessions/${encodeURIComponent(sessionId)}/background`),
-  getPromptPreview: async (sessionId: string): Promise<TavernPromptPreview> =>
-    (await apiRequest<{ preview: TavernPromptPreview }>(`api/tavern/sessions/${encodeURIComponent(sessionId)}/prompt-preview`)).preview,
+  getPromptPreview: async (sessionId: string, draft?: string): Promise<TavernPromptPreview> => {
+    const query = draft !== undefined && draft.trim() !== '' ? `?draft=${encodeURIComponent(draft.trim())}` : ''
+    return (await apiRequest<{ preview: TavernPromptPreview }>(`api/tavern/sessions/${encodeURIComponent(sessionId)}/prompt-preview${query}`)).preview
+  },
   generateCandidates: async (sessionId: string, guidance?: string): Promise<TavernCandidateItem[]> =>
     (await apiRequest<{ candidates: TavernCandidateItem[] }>(`api/tavern/sessions/${encodeURIComponent(sessionId)}/candidates`, {
       method: 'POST',

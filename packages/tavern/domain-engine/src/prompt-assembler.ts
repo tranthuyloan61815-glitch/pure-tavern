@@ -522,6 +522,19 @@ export interface MacroVarOpsCommit {
   readonly charName: string
 }
 
+/** Diagnostic snapshot emitted by `assembleTavernMessages` without duplicating asset/WI resolution. */
+export interface TavernAssemblyDiagnostic {
+  readonly assets: ActiveTavernRuntimeAssets
+  readonly settings: TavernSessionSettings
+  readonly activatedWorldInfoIds: readonly string[]
+  readonly worldInfoChars: number
+  readonly userProfileChars: number
+  readonly cardSystemChars: number
+  readonly mesExampleChars: number
+  readonly postHistoryChars: number
+  readonly damperTriggered: boolean
+}
+
 /** Assemble full dynamic Pure Tavern messages for `agent/assemble-request`. */
 export async function assembleTavernMessages(opts: {
   readonly session: Session
@@ -536,7 +549,8 @@ export async function assembleTavernMessages(opts: {
    * commit without re-reading state that may have moved on.
    */
   readonly onVarOps?: ((commit: MacroVarOpsCommit) => void) | undefined
-  readonly onTimedState?: ((state: TavernWorldTimedState) => void) | undefined
+  readonly onTimedState?: ((state: TavernWorldTimedState, prevState?: TavernWorldTimedState) => void) | undefined
+  readonly onDiagnostic?: ((diag: TavernAssemblyDiagnostic) => void) | undefined
   readonly prescreenWorldInfo?: (
     entries: readonly TavernWorldInfoEntry[],
     recentTexts: readonly string[],
@@ -608,7 +622,7 @@ export async function assembleTavernMessages(opts: {
     turn: events.filter(e => e.type === 'assistant/message' && e.surfaceOp === 'append').length,
     config: opts.config,
   })
-  opts.onTimedState?.(wi.nextTimedState)
+  opts.onTimedState?.(wi.nextTimedState, prevTimed)
 
   const mvuProj = deriveSessionMvuProjection(events, mergedWorldEntries)
   const mvuRules = extractMvuUpdateRules(mergedWorldEntries)
@@ -687,21 +701,13 @@ export async function assembleTavernMessages(opts: {
     : { ...preset, prompts: preset.prompts.filter(p => p.marker === true) }
 
   const useStructuredSystem = preset.mergeSystemMessages === true
-  const useStoryOutputTool = !isMinimal && preset.storyOutputToolCall === true
-  const outputMethodBlock = useStoryOutputTool
-    ? [
-      '<output_method>',
-      '本轮写给玩家的全部内容通过 submit_story 提交：把完整输出放进 content 参数。content 之外的文字会被丢弃、玩家看不到，所以不在 content 外写摘要、说明或收尾语。',
-      '需要查资料时可以先调用已开放的其他工具，最后再调用 submit_story；每轮只提交一次。',
-      'content 就是玩家看到的最终版本：保留全部标签、格式和内容要求，写全，不用省略或占位符代替。',
-      '提交成功后本轮结束，不再输出消息。',
-      '</output_method>',
-      '',
-      '<output_method_reminder>',
-      '请通过 submit_story 提交本轮完整正文，将写给玩家的全部内容放进 content 参数。',
-      '</output_method_reminder>',
-    ].join('\n')
-    : ''
+
+  const expandWorldText = (raw: string): string =>
+    applyPromptRegex(expandDynamicMacros(raw, {
+      charName,
+      userName,
+      vars: mvuProj.variables,
+    }))
 
   const compiled = compilePresetSegments({
     preset: activePreset,
@@ -712,9 +718,9 @@ export async function assembleTavernMessages(opts: {
     scenario: scenarioText,
     personaDescription: stablePrefixBlocks.join('\n\n'),
     dialogueExamples: isMinimal ? '' : (card?.data.mes_example ?? ''),
-    worldInfoBefore: applyPromptRegex([...wi.beforeChar, ...wi.beforeAn].join('\n\n')),
-    worldInfoAfter: applyPromptRegex([...wi.afterChar, ...wi.afterAn].join('\n\n')),
-    postHistoryCardInstructions: isMinimal || useStoryOutputTool ? '' : (card?.data.post_history_instructions ?? ''),
+    worldInfoBefore: expandWorldText([...wi.beforeChar, ...wi.beforeAn].join('\n\n')),
+    worldInfoAfter: expandWorldText([...wi.afterChar, ...wi.afterAn].join('\n\n')),
+    postHistoryCardInstructions: isMinimal ? '' : (card?.data.post_history_instructions ?? ''),
     mvuSummary: [
       ...tailIncrementalBlocks,
       ...mvuContextLines,
@@ -768,7 +774,7 @@ export async function assembleTavernMessages(opts: {
   // requested depth, but never emit a system-role message after the leading one.
   for (const depthItem of wi.atDepth) {
     const insertAt = Math.max(0, historyOut.length - depthItem.depth)
-    const cleanText = applyPromptRegex(depthItem.content)
+    const cleanText = expandWorldText(depthItem.content)
     if (!cleanText) continue
     const msg: Message = depthItem.role === 'assistant'
       ? createAssistantMessage({ content: [{ type: 'text', text: cleanText }], source: { provider: 'tavern', model: 'world-info' } })
@@ -794,13 +800,6 @@ export async function assembleTavernMessages(opts: {
       useStructuredSystem ? `<card_system>\n${expandedCardSystem}\n</card_system>` : expandedCardSystem,
     ))
   }
-  if (useStoryOutputTool && card?.data.post_history_instructions?.trim()) {
-    out.push(createSystemMessage(expandDynamicMacros(card.data.post_history_instructions.trim(), {
-      charName,
-      userName,
-      vars: mvuProj.variables,
-    })))
-  }
   for (const pre of compiled.preHistory) {
     out.push(
       pre.role === 'user'
@@ -810,10 +809,7 @@ export async function assembleTavernMessages(opts: {
           : createSystemMessage(applyPromptRegex(pre.text)),
     )
   }
-  if (outputMethodBlock) {
-    out.push(createSystemMessage(outputMethodBlock))
-  }
-  const mergedOut: Message[] = useStructuredSystem ? [...mergeLeadingSystemMessages(out)] : out
+  const mergedOut: Message[] = [...ensureSingleLeadingSystem(out)]
   mergedOut.push(...historyOut)
   for (const post of compiled.postHistory) {
     const text = applyPromptRegex(post.text)
@@ -844,7 +840,45 @@ export async function assembleTavernMessages(opts: {
       charName,
     })
   }
+  opts.onDiagnostic?.({
+    assets,
+    settings: sessionSettings,
+    activatedWorldInfoIds: wi.activatedIds,
+    worldInfoChars: wi.combinedText.length,
+    userProfileChars: frozenProfile?.enabled && frozenProfile.frozenText ? frozenProfile.frozenText.length : 0,
+    cardSystemChars: !isMinimal ? (card?.data.system_prompt?.length ?? 0) : 0,
+    mesExampleChars: !isMinimal ? (card?.data.mes_example?.length ?? 0) : 0,
+    postHistoryChars: !isMinimal ? (card?.data.post_history_instructions?.length ?? 0) : 0,
+    damperTriggered: damper?.shouldInject === true,
+  })
   return mergedOut
+}
+
+/**
+ * Guarantee that no `system` message ever appears after a non-system message
+ * (gateways like WorkBuddy/Tencent reject trailing `system` turns). When
+ * `collapseLeading` is true, also fold consecutive leading `system` messages
+ * into a single structured message.
+ */
+export function ensureSingleLeadingSystem(
+  messages: readonly Message[],
+): readonly Message[] {
+  const leading = mergeLeadingSystemMessages(messages)
+  let seenNonSystem = false
+  let rewritten = false
+  const out: Message[] = []
+  for (const msg of leading) {
+    if (msg.role !== 'system') {
+      seenNonSystem = true
+      out.push(msg)
+    } else if (!seenNonSystem) {
+      out.push(msg)
+    } else {
+      rewritten = true
+      out.push(createStoryInstructionMessage(extractMessageText(msg)))
+    }
+  }
+  return rewritten ? out : leading
 }
 
 /**
@@ -877,6 +911,7 @@ export async function inspectTavernPromptAssembly(opts: {
   readonly assetStore: TavernAssetStore
   readonly config: ResolvedConfig
   readonly scenario?: TavernScenarioProfile | null | undefined
+  readonly draftUserMessage?: string | undefined
   readonly activeModel?: {
     readonly provider?: string | undefined
     readonly model?: string | undefined
@@ -885,43 +920,18 @@ export async function inspectTavernPromptAssembly(opts: {
 }): Promise<TavernPromptPreview> {
   // oxlint-disable-next-line typescript/no-deprecated -- 只读快照构造出站结构诊断
   const events = opts.session.snapshotEvents()
-  const assets = await resolveSessionTavernAssets(events, opts.assetStore, opts.scenario ?? null)
-  const settings = resolveSessionSettings(events)
   const folded = foldSurface(events, [...tavernMessageProjections])
   const baseMessages: Message[] = []
   for (const seq of folded.nodes) {
     const projected = resolveFoldedFloorMessage(events, folded, seq)
     if (projected !== undefined) baseMessages.push(projected)
   }
-
-  let activatedWorldInfoIds: readonly string[] = []
-  let worldInfoChars = 0
-  const rawTranscript = baseMessages.filter(isRoleplayTurn)
-  const isMinimal = settings.promptMode === 'minimal'
-  if (!isMinimal && settings.injectWorldInfo) {
-    const wi = evaluateWorldInfo({
-      entries: assets.mergedWorldEntries,
-      messages: rawTranscript.map(extractMessageText),
-      scanDepth: assets.preset.wiScanDepth ?? opts.config.defaultScanDepth,
-      recursive: assets.preset.wiRecursive ?? true,
-      charName: assets.card?.name ?? assets.boundEvent?.data.cardName ?? assets.scenario?.title ?? 'Character',
-      userName: assets.userName,
-      timedState: resolveWorldTimedState(events),
-      turn: events.filter(e => e.type === 'assistant/message' && e.surfaceOp === 'append').length,
-      config: opts.config,
-    })
-    activatedWorldInfoIds = wi.activatedIds
-    worldInfoChars = wi.combinedText.length
+  const draft = opts.draftUserMessage?.trim()
+  if (draft) {
+    baseMessages.push(createUserMessage({ content: [{ type: 'text', text: draft }], source: { kind: 'user' } }))
   }
 
-  const frozenProfile = !isMinimal ? await opts.assetStore.getSessionUserProfile(opts.session.id) : null
-  const userProfileChars = frozenProfile?.enabled && frozenProfile.frozenText
-    ? frozenProfile.frozenText.length
-    : 0
-  const cardSystemChars = !isMinimal ? (assets.card?.data.system_prompt?.length ?? 0) : 0
-  const mesExampleChars = !isMinimal ? (assets.card?.data.mes_example?.length ?? 0) : 0
-  const postHistoryChars = !isMinimal ? (assets.card?.data.post_history_instructions?.length ?? 0) : 0
-
+  let diag: TavernAssemblyDiagnostic | undefined
   // Intentionally omit onVarOps and onTimedState so inspection stays side-effect free.
   const assembled = await assembleTavernMessages({
     session: opts.session,
@@ -929,7 +939,12 @@ export async function inspectTavernPromptAssembly(opts: {
     assetStore: opts.assetStore,
     config: opts.config,
     scenario: opts.scenario,
+    onDiagnostic: (info) => { diag = info },
   })
+
+  // Fallback only when neither card nor scenario is bound and assembleTavernMessages returned early.
+  const assets = diag?.assets ?? await resolveSessionTavernAssets(events, opts.assetStore, opts.scenario ?? null)
+  const settings = diag?.settings ?? resolveSessionSettings(events)
 
   const messages: TavernPromptPreviewMessage[] = assembled.map((msg) => {
     const chars = extractMessageText(msg).length
@@ -941,6 +956,7 @@ export async function inspectTavernPromptAssembly(opts: {
     }
   })
 
+  const trailingSystemCount = messages.slice(1).filter(m => m.role === 'system').length
   const presetOverrides = extractPresetSamplingOverrides(assets.preset.sampling)
   const totalChars = messages.reduce((sum, m) => sum + m.chars, 0)
   return {
@@ -948,6 +964,8 @@ export async function inspectTavernPromptAssembly(opts: {
     presetName: assets.preset.name,
     mergeSystemMessages: assets.preset.mergeSystemMessages === true,
     promptMode: settings.promptMode,
+    trailingSystemCount,
+    damperTriggered: diag?.damperTriggered ?? false,
     ...(opts.activeModel?.provider !== undefined ? { provider: opts.activeModel.provider } : {}),
     ...(opts.activeModel?.model !== undefined ? { model: opts.activeModel.model } : {}),
     sampling: {
@@ -960,13 +978,13 @@ export async function inspectTavernPromptAssembly(opts: {
           ? { reasoningEffort: opts.activeModel.reasoningEffort }
           : {}),
     },
-    activatedWorldInfoIds,
+    activatedWorldInfoIds: diag?.activatedWorldInfoIds ?? [],
     breakdown: {
-      userProfileChars,
-      cardSystemChars,
-      mesExampleChars,
-      postHistoryChars,
-      worldInfoChars,
+      userProfileChars: diag?.userProfileChars ?? 0,
+      cardSystemChars: diag?.cardSystemChars ?? 0,
+      mesExampleChars: diag?.mesExampleChars ?? 0,
+      postHistoryChars: diag?.postHistoryChars ?? 0,
+      worldInfoChars: diag?.worldInfoChars ?? 0,
     },
     totalChars,
     messages,

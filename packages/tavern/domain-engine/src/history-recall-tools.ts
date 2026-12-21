@@ -103,35 +103,7 @@ export function buildTavernHistoryRecallTools(ctx: Context) {
     },
   })
 
-  const submitStoryTool = defineTool({
-    name: 'submit_story',
-    description: '提交本轮写给玩家的全部最终输出（content 之外的文字会被丢弃）。全部输出放入 content，不要省略；成功后结束本轮，不再补充回复。',
-    parameters: {
-      analysis: {
-        type: 'string',
-        description: '正式落笔前的剧情推演与构思草稿：围绕当前人物神态、场景细节、情节衔接与文风要求进行充分构思。',
-      },
-      content: {
-        type: 'string',
-        description: '完整最终输出：保留原有格式和标签，写全，不省略、不改写。',
-        required: true,
-      },
-    },
-    output: {
-      schema: { type: 'string' },
-      render: (_args, value) => [{ type: 'text', text: value }],
-    },
-    execute(args, runCtx) {
-      runCtx.signal.throwIfAborted()
-      const content = args.content
-      if (!content.trim()) {
-        return Promise.resolve('提交失败：content 不能为空，请重新调用 submit_story 并填入完整正文。')
-      }
-      return Promise.resolve('已成功提交本轮正文。提交成功后本轮结束，请不要再输出任何文字。')
-    },
-  })
-
-  return [searchHistoryTool, readFloorTool, submitStoryTool] as const
+  return [searchHistoryTool, readFloorTool] as const
 }
 
 export const name = 'tavern-history-recall-tools'

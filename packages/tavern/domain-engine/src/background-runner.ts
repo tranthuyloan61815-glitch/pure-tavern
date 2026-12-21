@@ -12,6 +12,7 @@ import { foldSurface, SessionSeq, tavernMessageProjections, type Session } from 
 import type { TavernAssetStore, TavernWorldInfoEntry } from '@deepseek-ai/dsh-tavern-asset-library'
 import { DEFAULT_TAVERN_CONFIG, type ResolvedConfig } from './config.ts'
 import { applyMvuCommands, extractMvuUpdateRules, parseInlineMvuCommands } from './mvu-engine.ts'
+import { classifyAssistantFloorResponse } from './response-classifier.ts'
 import {
   computeNextMvuCommit,
   findActiveCardBinding,
@@ -305,6 +306,10 @@ export class TavernBackgroundRunner {
         ].filter(Boolean).join('\n\n')
 
         const raw = await this.callBackgroundLlm(session, sysPrompt, userPrompt)
+        const candClass = classifyAssistantFloorResponse(raw)
+        if (candClass.kind === 'upstream_blocked') {
+          throw new Error(`UPSTREAM_CONTENT_BLOCKED: 上游模型渠道拦截了后台候选项请求（${candClass.reason ?? 'POLICY'}）`)
+        }
         const parsed = parseJsonObjectLoose(raw)
         const rawList = Array.isArray(parsed?.['candidates']) ? parsed['candidates'] : []
         const candidates: TavernCandidateItem[] = rawList
@@ -404,6 +409,10 @@ export class TavernBackgroundRunner {
 
         const userPrompt = `最新正文:\n${floor.text.slice(0, this.config.settlementFloorChars)}`
         const raw = await this.callBackgroundLlm(session, sysPrompt, userPrompt)
+        const settleClass = classifyAssistantFloorResponse(raw)
+        if (settleClass.kind === 'upstream_blocked') {
+          throw new Error(`UPSTREAM_CONTENT_BLOCKED: 上游模型渠道拦截了后台结算请求（${settleClass.reason ?? 'POLICY'}）`)
+        }
         if (!isFloorTargetStillCurrent(session, targetSeq, swipeIndex)) {
           session.append('tavern/background-status', {
             targetSeq,

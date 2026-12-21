@@ -1317,11 +1317,13 @@ export function registerTavernHttpRoutes(
             const scenario = await resolveScenarioForSession(ctx.get('workspaceRegistry')?.list(), session, assetStore)
             const activeAgentModel = ctx.get('agents')?.get(session.id)?.model.current()
               ?? ctx.get('agentDefaultModel')?.currentSelection()
+            const draftUserMessage = url.searchParams.get('draft') ?? undefined
             const preview = await inspectTavernPromptAssembly({
               session,
               assetStore,
               config,
               scenario,
+              ...(draftUserMessage !== undefined && draftUserMessage.trim() !== '' ? { draftUserMessage } : {}),
               ...(activeAgentModel !== undefined ? {
                 activeModel: {
                   provider: activeAgentModel.provider,

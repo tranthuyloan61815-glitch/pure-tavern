@@ -159,9 +159,16 @@ export class TavernDomainService extends Service {
             })),
           })
         },
-        onTimedState: (state) => {
-          // Log the sticky/cooldown windows this turn evaluated against, so the
-          // activated entries stay reconstructable from the session log.
+        onTimedState: (state, prevTimed) => {
+          // Only append when the turn or active timed windows actually changed,
+          // avoiding noisy empty/identical snapshots on every multi-step assemble.
+          if (
+            prevTimed !== undefined
+            && prevTimed.turn === state.turn
+            && JSON.stringify(prevTimed.entries) === JSON.stringify(state.entries)
+          ) {
+            return
+          }
           payload.session.append('tavern/world-timed-state', {
             turn: state.turn,
             entries: { ...state.entries },
@@ -188,7 +195,16 @@ export class TavernDomainService extends Service {
       const overrides = extractPresetSamplingOverrides(preset.sampling)
       // DSH agent-loop requires reasoningEffort changes to go through agent.model.select()
       // rather than mutating the in-flight agent/request config (which throws after step prep).
-      if (overrides.reasoningEffort !== undefined && overrides.reasoningEffort !== config.reasoningEffort) {
+      // Apply the preset default only once per card binding so manual user changes persist.
+      const boundSeq = bound?.seq ?? -1
+      const hasEffortSelection = events.some(
+        e => e.seq > boundSeq && e.type === 'model/selection' && e.data.reasoningEffort !== undefined,
+      )
+      if (
+        !hasEffortSelection
+        && overrides.reasoningEffort !== undefined
+        && overrides.reasoningEffort !== config.reasoningEffort
+      ) {
         payload.agent.model.select({
           provider: config.provider,
           model: config.model,

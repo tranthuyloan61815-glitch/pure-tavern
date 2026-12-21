@@ -106,6 +106,11 @@ function mainContentOf(preset: TavernPreset): string {
  * @param input - the form's raw text values.
  * @returns the sampling subset to send.
  */
+/** Sampling patch sent to the HTTP API where `null` explicitly clears `reasoningEffort`. */
+type TavernPresetSamplingPatch = Omit<TavernPresetSampling, 'reasoningEffort'> & {
+  readonly reasoningEffort?: TavernReasoningEffort | null | undefined
+}
+
 function buildSampling(input: {
   readonly temperature: string
   readonly topP: string
@@ -115,20 +120,20 @@ function buildSampling(input: {
   readonly stop: string
   readonly reasoningEffort: string
   readonly clearReasoningEffort: boolean
-}): TavernPresetSampling {
+}): TavernPresetSamplingPatch {
   const stop = input.stop.split(',').map(s => s.trim()).filter(Boolean)
   const effort = input.reasoningEffort.trim()
   return {
     temperature: Number(input.temperature) || 0.8,
     topP: Number(input.topP) || 0.95,
-    maxTokens: Math.max(64, Math.floor(Number(input.maxTokens) || 2048)),
+    maxTokens: Math.max(64, Math.floor(Number(input.maxTokens) || 4096)),
     ...(input.presencePenalty.trim() !== '' ? { presencePenalty: Number(input.presencePenalty) || 0 } : {}),
     ...(input.frequencyPenalty.trim() !== '' ? { frequencyPenalty: Number(input.frequencyPenalty) || 0 } : {}),
     ...(stop.length > 0 ? { stop } : {}),
     ...(effort !== ''
       ? { reasoningEffort: effort as TavernReasoningEffort }
       : input.clearReasoningEffort
-        ? { reasoningEffort: null as unknown as undefined }
+        ? { reasoningEffort: null }
         : {}),
   }
 }
@@ -138,7 +143,7 @@ export function PresetsTab({ presets, t, onReload, onStatus, onError }: PresetsT
   const [name, setName] = useState('')
   const [temperature, setTemperature] = useState('0.8')
   const [topP, setTopP] = useState('0.95')
-  const [maxTokens, setMaxTokens] = useState('2048')
+  const [maxTokens, setMaxTokens] = useState('4096')
   const [mainPrompt, setMainPrompt] = useState('')
   const [jailbreak, setJailbreak] = useState('')
   const [wiDepth, setWiDepth] = useState('')
@@ -149,7 +154,6 @@ export function PresetsTab({ presets, t, onReload, onStatus, onError }: PresetsT
   const [stop, setStop] = useState('')
   const [reasoningEffort, setReasoningEffort] = useState('')
   const [mergeSystemMessages, setMergeSystemMessages] = useState(false)
-  const [storyOutputToolCall, setStoryOutputToolCall] = useState(false)
   const [editing, setEditing] = useState<TavernPreset | null>(null)
   const [busy, setBusy] = useState(false)
 
@@ -160,13 +164,12 @@ export function PresetsTab({ presets, t, onReload, onStatus, onError }: PresetsT
     setName(preset.name)
     setTemperature(String(preset.sampling.temperature ?? '0.8'))
     setTopP(String(preset.sampling.topP ?? '0.95'))
-    setMaxTokens(String(preset.sampling.maxTokens ?? '2048'))
+    setMaxTokens(String(preset.sampling.maxTokens ?? '4096'))
     setPresencePenalty(preset.sampling.presencePenalty === undefined ? '' : String(preset.sampling.presencePenalty))
     setFrequencyPenalty(preset.sampling.frequencyPenalty === undefined ? '' : String(preset.sampling.frequencyPenalty))
     setStop(preset.sampling.stop?.join(', ') ?? '')
     setReasoningEffort(preset.sampling.reasoningEffort ?? '')
     setMergeSystemMessages(preset.mergeSystemMessages === true)
-    setStoryOutputToolCall(preset.storyOutputToolCall === true)
     setMainPrompt(mainContentOf(preset))
     setJailbreak(presetJailbreakOf(preset))
     setWiDepth(preset.wiDepth === undefined ? '' : String(preset.wiDepth))
@@ -187,7 +190,6 @@ export function PresetsTab({ presets, t, onReload, onStatus, onError }: PresetsT
     setStop('')
     setReasoningEffort('')
     setMergeSystemMessages(false)
-    setStoryOutputToolCall(false)
   }
 
   const handleSave = async () => {
@@ -222,7 +224,6 @@ export function PresetsTab({ presets, t, onReload, onStatus, onError }: PresetsT
         ...(wiScanDepth.trim() !== '' ? { wiScanDepth: Number(wiScanDepth) || 0 } : {}),
         ...(wiRecursive ? { wiRecursive: true } : {}),
         ...(editing !== null || mergeSystemMessages ? { mergeSystemMessages } : {}),
-        ...(editing !== null || storyOutputToolCall ? { storyOutputToolCall } : {}),
       })
       setEditing(null)
       setName('')
@@ -233,7 +234,6 @@ export function PresetsTab({ presets, t, onReload, onStatus, onError }: PresetsT
       setWiRecursive(false)
       setReasoningEffort('')
       setMergeSystemMessages(false)
-      setStoryOutputToolCall(false)
       onStatus(t('studio.presetSaved'))
       await onReload()
     } catch (error: unknown) {
@@ -332,14 +332,6 @@ export function PresetsTab({ presets, t, onReload, onStatus, onError }: PresetsT
             />
             {t('presets.mergeSystemMessages')}
           </label>
-          <label>
-            <input
-              type="checkbox"
-              checked={storyOutputToolCall}
-              onChange={(e) => { setStoryOutputToolCall(e.target.checked) }}
-            />
-            {t('presets.storyOutputToolCall')}
-          </label>
         </div>
         <div className={css.row}>
           <button type="button" className={`${css.btn} ${css.btnPrimary}`} disabled={busy} onClick={() => { void handleSave() }}>
@@ -358,11 +350,15 @@ export function PresetsTab({ presets, t, onReload, onStatus, onError }: PresetsT
           <div className={css.cardInfo}>
             <div className={css.cardName}>{preset.name}{preset.isDefault ? ` ${t('presets.defaultTag')}` : ''}</div>
             <div className={css.cardPreview}>
-              {t('presets.summaryLine', {
-                temp: String(preset.sampling.temperature ?? '-'),
-                topP: String(preset.sampling.topP ?? '-'),
-                max: String(preset.sampling.maxTokens ?? '-'),
-              })}
+              {[
+                t('presets.summaryLine', {
+                  temp: String(preset.sampling.temperature ?? '-'),
+                  topP: String(preset.sampling.topP ?? '-'),
+                  max: String(preset.sampling.maxTokens ?? '-'),
+                }),
+                ...(preset.mergeSystemMessages === true ? [t('presets.badgeSingleSystem')] : []),
+                ...(preset.sampling.reasoningEffort !== undefined ? [preset.sampling.reasoningEffort] : []),
+              ].join(' · ')}
             </div>
           </div>
           <button
