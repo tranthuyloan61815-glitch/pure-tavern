@@ -1352,6 +1352,53 @@
   box-sizing: border-box;
 }
 
+.suggestionChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border: 0.5px solid color-mix(in srgb, var(--tavern-accent, var(--dsw-alias-state-business-primary)) 38%, var(--dsw-alias-border-l2));
+  border-radius: var(--dsw-radius-sm);
+  background: color-mix(in srgb, var(--tavern-accent, var(--dsw-alias-state-business-primary)) 10%, transparent);
+  color: var(--dsw-alias-label-primary);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 20px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.suggestionChip:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--tavern-accent, var(--dsw-alias-state-business-primary)) 18%, transparent);
+  border-color: var(--tavern-accent, var(--dsw-alias-state-business-primary));
+}
+
+.suggestionChip:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.suggestionChipActive {
+  background: color-mix(in srgb, var(--tavern-accent, var(--dsw-alias-state-business-primary)) 20%, transparent);
+  border-color: var(--tavern-accent, var(--dsw-alias-state-business-primary));
+}
+
+.suggestionCount {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--tavern-accent, var(--dsw-alias-state-business-primary)) 20%, transparent);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+}
+
 .candidatesPanelHeader {
   display: flex;
   align-items: center;

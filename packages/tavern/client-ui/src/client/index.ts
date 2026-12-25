@@ -24,7 +24,7 @@ import type {
 import { applyTavernThemeToDocument, tavernApi } from './api.ts'
 import { en, TAVERN_UI_NS, zh } from './locales.ts'
 import { TavernBrandMark, TavernMvuTitle, TavernSidebarBrandName, TavernStudioTitle } from './TavernBrandMark.tsx'
-import { TavernComposerDock, TavernHeroOptions, type TavernDockInjected } from './TavernDockControls.tsx'
+import { TavernComposerDock, TavernHeroOptions, TavernNextStepSuggestions, type TavernDockInjected } from './TavernDockControls.tsx'
 import { TavernMvuPanel, type TavernBackgroundModelOption, type TavernMvuInjected } from './TavernMvuPanel.tsx'
 import {
   TavernScenarioCreateModal,
@@ -428,6 +428,19 @@ export function apply(ctx: ClientContext): void {
       editScenario,
     }),
   }, TavernComposerDock)), 'tavern-client-ui: composer dock')
+
+  // 「下一步推荐」（行动候选项）放在原编码权限下拉框的输入栏工具位：priority -10 接管该单槽位，
+  // 不触发 CSS 硬隐藏冲突，也不影响设置页权限默认值与 /permission 命令。
+  ctx.effect(() => ctx.slots.inject('conversation.input.permission', () => ctx.slots.register({
+    name: 'conversation.input.permission',
+    priority: -10,
+    locale: TAVERN_UI_NS,
+    inject: (sessionId) => ({
+      sessionId,
+      sessions: ctx.sessions,
+      fillDraft,
+    }),
+  }, TavernNextStepSuggestions)), 'tavern-client-ui: composer next-step suggestions')
 
   // 占位全仓三个目录流程槽位：所有添加剧本入口均直接发起 AI「制作剧本会话」
   const scenarioFlowHoles: readonly DirectoryFlowSlotName[] = [

@@ -22,6 +22,7 @@ import type {
 import {
   TavernComposerDock,
   TavernHeroOptions,
+  TavernNextStepSuggestions,
 } from '../src/client/TavernDockControls.tsx'
 import { zh } from '../src/client/locales.ts'
 
@@ -441,68 +442,70 @@ describe('composer dock content', () => {
   })
 })
 
-describe('candidate panel', () => {
-  /** The dock element under a given running state. */
-  function dockElement(options: {
+describe('candidate panel (TavernNextStepSuggestions in composer toolbar)', () => {
+  const dockElement = (options: {
+    readonly preset?: string
     readonly running?: boolean
     readonly fillDraft?: (id: SessionId, text: string) => boolean
     readonly prompt?: (content: unknown, mode: string) => Promise<{ ok: true; value: { accepted: true } }>
-  } = {}) {
-    return (
-      <TavernComposerDock
-        {...standardSession}
-        useSessions={sessionsSeat(undefined, options.running)}
-        sessionId={'sess-dock' as SessionId}
-        sessions={{ binding: () => (options.prompt === undefined ? undefined : { session: { prompt: options.prompt } }) }}
-        useQuickReplies={bindSnapshotSelector(createSnapshotStore([]))}
-        useScenarios={bindSnapshotSelector(createSnapshotStore([]))}
-        openStudio={vi.fn()}
-        openMvu={vi.fn()}
-        {...(options.fillDraft === undefined ? {} : { fillDraft: options.fillDraft })}
-        t={t}
-      />
-    )
-  }
+  } = {}) => (
+    <TavernNextStepSuggestions
+      {...standardSession}
+      useSessions={sessionsSeat(options.preset, options.running)}
+      locked={false}
+      sessionId={'sess-dock' as SessionId}
+      sessions={{ binding: () => (options.prompt === undefined ? undefined : { session: { prompt: options.prompt } }) }}
+      {...(options.fillDraft === undefined ? {} : { fillDraft: options.fillDraft })}
+      t={t}
+    />
+  )
 
-  /** Render the dock with one candidate loaded. */
-  function renderWithCandidates(options: {
-    readonly running?: boolean
-    readonly fillDraft?: (id: SessionId, text: string) => boolean
-    readonly prompt?: (content: unknown, mode: string) => Promise<{ ok: true; value: { accepted: true } }>
-  } = {}) {
-    return render(dockElement(options))
-  }
+  const renderWithCandidates = (options: Parameters<typeof dockElement>[0] = {}) => render(dockElement(options))
 
   const candidates = [
     { id: 'cand-1', kind: 'action', text: '推开门' },
     { id: 'cand-2', kind: 'scene', text: '灯灭了' },
   ]
 
-  it('loads the candidates and toggles the panel', async () => {
-    stubFetch(() => Promise.resolve(backgroundResponse({ candidates })))
-    const view = renderWithCandidates()
-    await waitFor(() => { expect(view.container.textContent).toContain('✨ 行动候选项 (2)') })
+  const chipButton = (): HTMLButtonElement => {
+    const found = Array.from(document.querySelectorAll('button')).find(b => b.getAttribute('aria-haspopup') === 'dialog')
+    if (!found) throw new Error('next-step trigger chip not found')
+    return found
+  }
 
-    const toggle = view.getByText('✨ 行动候选项 (2)')
+  it('renders nothing and fetches nothing when there are no candidates', async () => {
+    const fetchMock = stubFetch(() => Promise.resolve(backgroundResponse({ candidates: [] })))
+    renderWithCandidates()
+    await waitFor(() => { expect(fetchMock).toHaveBeenCalled() })
+    expect(document.querySelector('[aria-haspopup="dialog"]')).toBeNull()
+  })
+
+  it('loads the candidates and toggles the portal panel open and closed', async () => {
+    stubFetch(() => Promise.resolve(backgroundResponse({ candidates })))
+    renderWithCandidates()
+    await waitFor(() => { expect(document.querySelector('[aria-haspopup="dialog"]')).not.toBeNull() })
+
+    const toggle = chipButton()
+    expect(toggle.textContent).toContain('下一步推荐')
     expect(toggle.getAttribute('aria-expanded')).toBe('false')
     await act(async () => { fireEvent.click(toggle) })
-    expect(view.container.textContent).toContain('推开门')
-    expect(view.container.textContent).toContain('场景')
+    expect(document.body.textContent).toContain('推开门')
+    expect(document.body.textContent).toContain('场景')
 
     await act(async () => { fireEvent.click(toggle) })
-    expect(view.container.textContent).not.toContain('推开门')
+    expect(document.body.textContent).not.toContain('推开门')
   })
 
   it('polls again while the background task is running', async () => {
     vi.useFakeTimers()
     try {
       const fetchMock = stubFetch(() => Promise.resolve(backgroundResponse({ candidates, candidatesRunning: true })))
-      const view = renderWithCandidates()
+      renderWithCandidates()
       await vi.waitFor(() => { expect(fetchMock).toHaveBeenCalled() })
       const before = fetchMock.mock.calls.length
       await act(async () => { await vi.advanceTimersByTimeAsync(1600) })
       expect(fetchMock.mock.calls.length).toBeGreaterThan(before)
-      expect(view.container.textContent).toContain('行动候选项')
+      expect(document.querySelector('[aria-haspopup="dialog"]')).not.toBeNull()
     } finally {
       vi.useRealTimers()
     }
@@ -516,7 +519,6 @@ describe('candidate panel', () => {
       await vi.waitFor(() => { expect(fetchMock).toHaveBeenCalled() })
       const settled = fetchMock.mock.calls.length
       await act(async () => { await vi.advanceTimersByTimeAsync(3200) })
-      // Nothing is running, so the chain ends after the first load.
       expect(fetchMock.mock.calls.length).toBe(settled)
     } finally {
       vi.useRealTimers()
@@ -527,20 +529,15 @@ describe('candidate panel', () => {
     vi.useFakeTimers()
     try {
       const fetchMock = stubFetch(() => Promise.resolve(backgroundResponse({ candidates })))
-      // A running turn, then the same dock with the turn finished: the
-      // settlement hand-off window keeps polling.
       const view = renderWithCandidates({ running: true })
       await vi.waitFor(() => { expect(fetchMock).toHaveBeenCalled() })
       const before = fetchMock.mock.calls.length
 
-      await act(async () => {
-        view.rerender(dockElement({ running: false }))
-      })
+      await act(async () => { view.rerender(dockElement({ running: false })) })
       await act(async () => { await vi.advanceTimersByTimeAsync(1600) })
 
-      // The follow-up rounds run even though nothing is running.
       expect(fetchMock.mock.calls.length).toBeGreaterThan(before)
-      expect(view.container.textContent).toContain('行动候选项')
+      expect(document.querySelector('[aria-haspopup="dialog"]')).not.toBeNull()
     } finally {
       vi.useRealTimers()
     }
@@ -552,10 +549,7 @@ describe('candidate panel', () => {
       const fetchMock = stubFetch(() => Promise.resolve(backgroundResponse({ candidates })))
       const view = renderWithCandidates({ running: true })
       await vi.waitFor(() => { expect(fetchMock).toHaveBeenCalled() })
-      await act(async () => {
-        view.rerender(dockElement({ running: false }))
-      })
-      // Three follow-up rounds at 1.5s each, then the chain ends.
+      await act(async () => { view.rerender(dockElement({ running: false })) })
       for (let round = 0; round < 4; round += 1) {
         await act(async () => { await vi.advanceTimersByTimeAsync(1500) })
       }
@@ -573,7 +567,6 @@ describe('candidate panel', () => {
     const view = renderWithCandidates()
     view.unmount()
 
-    // The response lands after the panel is gone and must not touch state.
     await act(async () => {
       resolveFirst(backgroundResponse({ candidates }))
       await Promise.resolve()
@@ -587,19 +580,17 @@ describe('candidate panel', () => {
       let call = 0
       stubFetch(() => {
         call += 1
-        // The first poll reports a running task, so a second poll follows and fails.
         return call === 1
           ? Promise.resolve(backgroundResponse({ candidates, candidatesRunning: true }))
           : Promise.reject(new Error('轮询失败'))
       })
-      const view = renderWithCandidates()
-      await vi.waitFor(() => { expect(view.container.textContent).toContain('行动候选项 (2)') })
+      renderWithCandidates()
+      await vi.waitFor(() => { expect(document.querySelector('[aria-haspopup="dialog"]')?.textContent).toContain('2') })
       await act(async () => { await vi.advanceTimersByTimeAsync(1600) })
 
-      // The failed poll leaves the loaded list in place.
-      expect(view.container.textContent).toContain('行动候选项 (2)')
-      await act(async () => { fireEvent.click(view.getByText('✨ 行动候选项 (2)')) })
-      expect(view.container.textContent).toContain('推开门')
+      expect(chipButton().textContent).toContain('2')
+      await act(async () => { fireEvent.click(chipButton()) })
+      expect(document.body.textContent).toContain('推开门')
     } finally {
       vi.useRealTimers()
     }
@@ -607,48 +598,32 @@ describe('candidate panel', () => {
 
   it('loads nothing in creator mode', async () => {
     const fetchMock = stubFetch(() => Promise.resolve(backgroundResponse({ candidates })))
-    render(
-      <TavernComposerDock
-        {...standardSession}
-        useSessions={sessionsSeat('scenario-creator')}
-        sessionId={'sess-dock' as SessionId}
-        sessions={{ binding: () => undefined }}
-        useQuickReplies={bindSnapshotSelector(createSnapshotStore([]))}
-        useScenarios={bindSnapshotSelector(createSnapshotStore([]))}
-        openStudio={vi.fn()}
-        openMvu={vi.fn()}
-        t={t}
-      />,
-    )
+    render(dockElement({ preset: 'scenario-creator' }))
     await waitFor(() => { expect(fetchMock).not.toHaveBeenCalled() })
+    expect(document.querySelector('[aria-haspopup="dialog"]')).toBeNull()
   })
 
   it('regenerates the candidates and closes the guidance row', async () => {
     const fetchMock = stubFetch(url => url.includes('/candidates')
       ? Promise.resolve(new Response(JSON.stringify({ candidates: [{ id: 'c2', kind: 'action', text: '新的候选' }] }), { status: 200 }))
       : Promise.resolve(backgroundResponse({ candidates })))
-    const view = renderWithCandidates()
-    await waitFor(() => { expect(view.container.textContent).toContain('✨ 行动候选项 (2)') })
+    renderWithCandidates()
+    await waitFor(() => { expect(document.querySelector('[aria-haspopup="dialog"]')).not.toBeNull() })
 
-    await act(async () => { fireEvent.click(view.getByText('✨ 行动候选项 (2)')) })
-    await act(async () => {
-      fireEvent.click(view.getByText('按意见重生成'))
-    })
-    expect(view.container.querySelector('input[aria-label="输入对候选项的方向要求…"]')).not.toBeNull()
+    await act(async () => { fireEvent.click(chipButton()) })
+    await act(async () => { fireEvent.click(Array.from(document.querySelectorAll('button')).find(b => b.textContent === '按意见重生成')!) })
+    expect(document.querySelector('input[aria-label="输入对候选项的方向要求…"]')).not.toBeNull()
 
-    // The panel header's own refresh button regenerates without guidance; the
-    // guidance row's button with the same label is disabled while it is blank.
-    const refreshes = Array.from(view.container.querySelectorAll('button'))
-      .filter(b => b.textContent?.includes('换一批候选'))
+    const refreshes = Array.from(document.querySelectorAll('button'))
+      .filter(b => b.textContent === '换一批候选')
     expect(refreshes).toHaveLength(2)
     expect(refreshes[1]!.disabled).toBe(true)
     await act(async () => {
       fireEvent.click(refreshes[0]!)
       await Promise.resolve()
     })
-    await waitFor(() => { expect(view.container.textContent).toContain('新的候选') })
-    // The guidance row closes with the regeneration.
-    expect(view.container.querySelector('input[aria-label="输入对候选项的方向要求…"]')).toBeNull()
+    await waitFor(() => { expect(document.body.textContent).toContain('新的候选') })
+    expect(document.querySelector('input[aria-label="输入对候选项的方向要求…"]')).toBeNull()
     expect(fetchMock.mock.calls.some(c => String(c[0]).includes('/candidates'))).toBe(true)
   })
 
@@ -656,16 +631,16 @@ describe('candidate panel', () => {
     const fetchMock = stubFetch(url => url.includes('/candidates')
       ? Promise.resolve(new Response(JSON.stringify({ candidates: [] }), { status: 200 }))
       : Promise.resolve(backgroundResponse({ candidates })))
-    const view = renderWithCandidates()
-    await waitFor(() => { expect(view.container.textContent).toContain('✨ 行动候选项 (2)') })
+    renderWithCandidates()
+    await waitFor(() => { expect(document.querySelector('[aria-haspopup="dialog"]')).not.toBeNull() })
 
-    await act(async () => { fireEvent.click(view.getByText('✨ 行动候选项 (2)')) })
-    await act(async () => { fireEvent.click(view.getByText('按意见重生成')) })
-    const guidance = view.container.querySelector('input[aria-label="输入对候选项的方向要求…"]') as HTMLInputElement
+    await act(async () => { fireEvent.click(chipButton()) })
+    await act(async () => { fireEvent.click(Array.from(document.querySelectorAll('button')).find(b => b.textContent === '按意见重生成')!) })
+    const guidance = document.querySelector('input[aria-label="输入对候选项的方向要求…"]') as HTMLInputElement
     fireEvent.change(guidance, { target: { value: '  更冒险  ' } })
 
-    const guided = Array.from(view.container.querySelectorAll('button'))
-      .filter(b => b.textContent?.includes('换一批候选')).at(-1)!
+    const guided = Array.from(document.querySelectorAll('button'))
+      .filter(b => b.textContent === '换一批候选').at(-1)!
     await act(async () => {
       fireEvent.click(guided)
       await Promise.resolve()
@@ -679,14 +654,14 @@ describe('candidate panel', () => {
     stubFetch(url => url.includes('/candidates')
       ? Promise.resolve(new Response('{"error":"生成失败"}', { status: 500 }))
       : Promise.resolve(backgroundResponse({ candidates })))
-    const view = renderWithCandidates()
-    await waitFor(() => { expect(view.container.textContent).toContain('✨ 行动候选项 (2)') })
-    await act(async () => { fireEvent.click(view.getByText('✨ 行动候选项 (2)')) })
+    renderWithCandidates()
+    await waitFor(() => { expect(document.querySelector('[aria-haspopup="dialog"]')).not.toBeNull() })
+    await act(async () => { fireEvent.click(chipButton()) })
     await act(async () => {
-      fireEvent.click(view.getByText('换一批候选'))
+      fireEvent.click(Array.from(document.querySelectorAll('button')).find(b => b.textContent === '换一批候选')!)
       await Promise.resolve()
     })
-    await waitFor(() => { expect(view.container.textContent).toContain('生成失败') })
+    await waitFor(() => { expect(document.body.textContent).toContain('生成失败') })
   })
 
   it('reports a regeneration rejection that is not an Error', async () => {
@@ -694,57 +669,62 @@ describe('candidate panel', () => {
       // oxlint-disable-next-line typescript/prefer-promise-reject-errors -- the component's `String(error)` arm needs a non-Error rejection
       ? Promise.reject('裸生成错误')
       : Promise.resolve(backgroundResponse({ candidates })))
-    const view = renderWithCandidates()
-    await waitFor(() => { expect(view.container.textContent).toContain('✨ 行动候选项 (2)') })
-    await act(async () => { fireEvent.click(view.getByText('✨ 行动候选项 (2)')) })
+    renderWithCandidates()
+    await waitFor(() => { expect(document.querySelector('[aria-haspopup="dialog"]')).not.toBeNull() })
+    await act(async () => { fireEvent.click(chipButton()) })
     await act(async () => {
-      fireEvent.click(view.getByText('换一批候选'))
+      fireEvent.click(Array.from(document.querySelectorAll('button')).find(b => b.textContent === '换一批候选')!)
       await Promise.resolve()
     })
-    await waitFor(() => { expect(view.container.textContent).toContain('裸生成错误') })
+    await waitFor(() => { expect(document.body.textContent).toContain('裸生成错误') })
   })
 
-  it('closes the panel from its close button', async () => {
+  it('closes the panel from its close button or an outside click', async () => {
     stubFetch(() => Promise.resolve(backgroundResponse({ candidates })))
-    const view = renderWithCandidates()
-    await waitFor(() => { expect(view.container.textContent).toContain('✨ 行动候选项 (2)') })
-    await act(async () => { fireEvent.click(view.getByText('✨ 行动候选项 (2)')) })
+    renderWithCandidates()
+    await waitFor(() => { expect(document.querySelector('[aria-haspopup="dialog"]')).not.toBeNull() })
+    await act(async () => { fireEvent.click(chipButton()) })
     await act(async () => {
-      fireEvent.click(view.container.querySelector('[aria-label="关闭"]')!)
+      fireEvent.click(document.querySelector('[aria-label="关闭"]')!)
     })
-    expect(view.container.textContent).not.toContain('推开门')
+    expect(document.body.textContent).not.toContain('推开门')
+
+    await act(async () => { fireEvent.click(chipButton()) })
+    expect(document.body.textContent).toContain('推开门')
+    await act(async () => { fireEvent.mouseDown(document.body) })
+    expect(document.body.textContent).not.toContain('推开门')
   })
 
   it('fills the draft with the candidate the user picks', async () => {
     stubFetch(() => Promise.resolve(backgroundResponse({ candidates })))
     const fillDraft = vi.fn(() => true)
-    const view = renderWithCandidates({ fillDraft })
-    await waitFor(() => { expect(view.container.textContent).toContain('✨ 行动候选项 (2)') })
-    await act(async () => { fireEvent.click(view.getByText('✨ 行动候选项 (2)')) })
-    await act(async () => { fireEvent.click(view.getByText('推开门')) })
+    renderWithCandidates({ fillDraft })
+    await waitFor(() => { expect(document.querySelector('[aria-haspopup="dialog"]')).not.toBeNull() })
+    await act(async () => { fireEvent.click(chipButton()) })
+    await act(async () => { fireEvent.click(Array.from(document.querySelectorAll('button')).find(b => b.textContent === '推开门')!) })
 
     expect(fillDraft).toHaveBeenCalledWith('sess-dock', '推开门')
-    expect(view.container.textContent).not.toContain('推开门')
+    expect(document.body.textContent).not.toContain('推开门')
   })
 
   it('keeps the panel open when the composer blocks the draft', async () => {
     stubFetch(() => Promise.resolve(backgroundResponse({ candidates })))
-    const view = renderWithCandidates({ fillDraft: () => false })
-    await waitFor(() => { expect(view.container.textContent).toContain('✨ 行动候选项 (2)') })
-    await act(async () => { fireEvent.click(view.getByText('✨ 行动候选项 (2)')) })
-    await act(async () => { fireEvent.click(view.getByText('推开门')) })
+    renderWithCandidates({ fillDraft: () => false })
+    await waitFor(() => { expect(document.querySelector('[aria-haspopup="dialog"]')).not.toBeNull() })
+    await act(async () => { fireEvent.click(chipButton()) })
+    await act(async () => { fireEvent.click(Array.from(document.querySelectorAll('button')).find(b => b.textContent === '推开门')!) })
 
-    expect(view.container.textContent).toContain('正在发送上一条消息')
-    expect(view.container.textContent).toContain('推开门')
+    expect(document.body.textContent).toContain('正在发送上一条消息')
+    expect(document.body.textContent).toContain('推开门')
   })
 
   it('prompts the session when no draft filler is injected', async () => {
     stubFetch(() => Promise.resolve(backgroundResponse({ candidates })))
     const prompt = vi.fn((_content: unknown, _mode: string) => Promise.resolve({ ok: true as const, value: { accepted: true as const } }))
-    const view = renderWithCandidates({ prompt })
-    await waitFor(() => { expect(view.container.textContent).toContain('✨ 行动候选项 (2)') })
-    await act(async () => { fireEvent.click(view.getByText('✨ 行动候选项 (2)')) })
-    await act(async () => { fireEvent.click(view.getByText('推开门')) })
+    renderWithCandidates({ prompt })
+    await waitFor(() => { expect(document.querySelector('[aria-haspopup="dialog"]')).not.toBeNull() })
+    await act(async () => { fireEvent.click(chipButton()) })
+    await act(async () => { fireEvent.click(Array.from(document.querySelectorAll('button')).find(b => b.textContent === '推开门')!) })
 
     await waitFor(() => { expect(prompt).toHaveBeenCalled() })
     expect((prompt.mock.calls[0]![0] as { text: string }[])[0]!.text).toBe('推开门')
@@ -752,35 +732,35 @@ describe('candidate panel', () => {
 
   it('reports a blocked candidate when no session is bound', async () => {
     stubFetch(() => Promise.resolve(backgroundResponse({ candidates })))
-    const view = renderWithCandidates()
-    await waitFor(() => { expect(view.container.textContent).toContain('✨ 行动候选项 (2)') })
-    await act(async () => { fireEvent.click(view.getByText('✨ 行动候选项 (2)')) })
-    await act(async () => { fireEvent.click(view.getByText('推开门')) })
+    renderWithCandidates()
+    await waitFor(() => { expect(document.querySelector('[aria-haspopup="dialog"]')).not.toBeNull() })
+    await act(async () => { fireEvent.click(chipButton()) })
+    await act(async () => { fireEvent.click(Array.from(document.querySelectorAll('button')).find(b => b.textContent === '推开门')!) })
 
-    expect(view.container.textContent).toContain('正在发送上一条消息')
+    expect(document.body.textContent).toContain('正在发送上一条消息')
   })
 
   it('reports a refused candidate prompt', async () => {
     stubFetch(() => Promise.resolve(backgroundResponse({ candidates })))
-    const view = renderWithCandidates({ prompt: (_content: unknown, _mode: string) => Promise.reject(new Error('发送被拒')) })
-    await waitFor(() => { expect(view.container.textContent).toContain('✨ 行动候选项 (2)') })
-    await act(async () => { fireEvent.click(view.getByText('✨ 行动候选项 (2)')) })
-    await act(async () => { fireEvent.click(view.getByText('推开门')) })
+    renderWithCandidates({ prompt: (_content: unknown, _mode: string) => Promise.reject(new Error('发送被拒')) })
+    await waitFor(() => { expect(document.querySelector('[aria-haspopup="dialog"]')).not.toBeNull() })
+    await act(async () => { fireEvent.click(chipButton()) })
+    await act(async () => { fireEvent.click(Array.from(document.querySelectorAll('button')).find(b => b.textContent === '推开门')!) })
 
-    await waitFor(() => { expect(view.container.textContent).toContain('发送被拒') })
+    await waitFor(() => { expect(document.body.textContent).toContain('发送被拒') })
   })
 
   it('reports a candidate prompt rejection that is not an Error', async () => {
     stubFetch(() => Promise.resolve(backgroundResponse({ candidates })))
-    const view = renderWithCandidates({
+    renderWithCandidates({
       // oxlint-disable-next-line typescript/prefer-promise-reject-errors -- the component's `String(error)` arm needs a non-Error rejection
       prompt: (_content: unknown, _mode: string) => Promise.reject('裸发送错误'),
     })
-    await waitFor(() => { expect(view.container.textContent).toContain('✨ 行动候选项 (2)') })
-    await act(async () => { fireEvent.click(view.getByText('✨ 行动候选项 (2)')) })
-    await act(async () => { fireEvent.click(view.getByText('推开门')) })
+    await waitFor(() => { expect(document.querySelector('[aria-haspopup="dialog"]')).not.toBeNull() })
+    await act(async () => { fireEvent.click(chipButton()) })
+    await act(async () => { fireEvent.click(Array.from(document.querySelectorAll('button')).find(b => b.textContent === '推开门')!) })
 
-    await waitFor(() => { expect(view.container.textContent).toContain('裸发送错误') })
+    await waitFor(() => { expect(document.body.textContent).toContain('裸发送错误') })
   })
 })
 

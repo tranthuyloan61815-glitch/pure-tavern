@@ -208,6 +208,5 @@ html body [data-tavern-greeting] {
 
 /* Pure Tavern composer: hide the coding-sandbox permission chip ("工作区内修改"),
  * while keeping /permission commands and Settings > General defaults intact. */
-html body [data-slot='conversation.input.permission'] {
-  display: none !important;
-}
+/* Note: `conversation.input.permission` is now occupied by TavernNextStepSuggestions
+ * (priority -10 shadows PermissionSelect at priority 0), so it must NOT be hidden. */

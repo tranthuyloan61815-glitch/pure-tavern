@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, type ChangeEvent, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type CSSProperties, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import type { ISession, ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { HostObservable, InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
@@ -177,39 +178,50 @@ export function TavernHeroOptions({
   )
 }
 
-/** 对话输入区底部酒馆 Quick Replies / 工作室、MVU 与制作剧本快捷启动条 (`conversation.composer.dock`)。 */
-export function TavernComposerDock({
+/** Injected face for the composer-integrated next-step suggestion control. */
+export interface TavernNextStepInjected {
+  readonly sessionId: SessionId
+  readonly sessions: {
+    readonly binding: (id: SessionId) => { readonly session: Pick<ISession, 'prompt'> } | undefined
+  }
+  readonly fillDraft?: ((sessionId: SessionId, text: string) => boolean) | undefined
+}
+
+/** Props for the composer-integrated next-step suggestion control. */
+export type TavernNextStepProps = PropsRuntime<'conversation.input.permission'>
+  & InjectFace<TavernNextStepInjected>
+  & PropsLocale<typeof TAVERN_UI_NS>
+
+/**
+ * 「下一步推荐」（行动候选项）下拉按钮，占用输入栏工具行中的 `conversation.input.permission` 位置。
+ * 面板通过 Portal 挂到 `document.body` 向上展开，避免被输入栏卡片 overflow 裁剪或遮挡文本。
+ */
+export function TavernNextStepSuggestions({
   sessionId,
   sessions,
   useSessions,
-  useQuickReplies,
-  useScenarios,
+  locked,
   fillDraft,
-  playScenario,
-  editScenario,
   t,
-}: PropsRuntime<'conversation.composer.dock'>
-  & InjectFace<TavernDockInjected>
-  & PropsLocale<typeof TAVERN_UI_NS>): ReactNode {
-  // The host owns the subscription; the component only selects from it.
-  const items = useQuickReplies(list => list)
-  const allScenarios = useScenarios(list => list)
+}: TavernNextStepProps): ReactNode {
   const agentPreset = useSessions(s => s.byId[sessionId]?.projectionValues?.agentPreset)
   const sessionRunning = useSessions(s => s.byId[sessionId]?.running === true)
   const isCreatorMode = agentPreset === 'scenario-creator'
-  const publishedHere = allScenarios.filter(s => s.creatorSessionId === sessionId)
-  const [slashFeedback, setSlashFeedback] = useState<string | null>(null)
   const [candidates, setCandidates] = useState<readonly TavernCandidateItem[]>([])
   const [candBusy, setCandBusy] = useState(false)
   const [candOpen, setCandOpen] = useState(false)
   const [candGuideOpen, setCandGuideOpen] = useState(false)
   const [candGuidance, setCandGuidance] = useState('')
   const [candFeedback, setCandFeedback] = useState<string | null>(null)
+  const [panelStyle, setPanelStyle] = useState<CSSProperties | null>(null)
   const prevRunningRef = useRef(false)
+  const triggerRef = useRef<HTMLButtonElement | null>(null)
+  const panelRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
     if (isCreatorMode) {
       setCandidates([])
+      setCandOpen(false)
       return
     }
     let cancelled = false
@@ -225,14 +237,11 @@ export function TavernComposerDock({
           setCandidates(Array.isArray(bg.candidates) ? bg.candidates : [])
           const bgRunning = bg.statuses.candidates?.status === 'running'
             || bg.statuses.settlement?.status === 'running'
-          // 刚结束回合的前 3 次（~4.5s）持续跟进，防止 settlement 与 candidates 交接间隙提前中止轮询。
           if ((bgRunning || (forceKeepPolling && attempts < 3)) && attempts < 20) {
             attempts += 1
             timer = setTimeout(() => { load(forceKeepPolling) }, 1500)
           }
         })
-        // A failed poll leaves the candidate list where it was and the poll chain
-        // ends; the next turn's own poll restarts it.
         .catch(() => {})
     }
 
@@ -243,19 +252,225 @@ export function TavernComposerDock({
     }
   }, [isCreatorMode, sessionId, sessionRunning])
 
+  useLayoutEffect(() => {
+    if (!candOpen) {
+      setPanelStyle(null)
+      return
+    }
+    const updatePosition = () => {
+      const btn = triggerRef.current
+      if (btn === null) return
+      const rect = btn.getBoundingClientRect()
+      // Walk up to the composer card box (the positioned ancestor that directly
+      // owns the text area and the tool row, rather than wider layout wrappers).
+      let composerCard: HTMLElement | null = null
+      let cur: HTMLElement | null = btn.parentElement
+      for (let depth = 0; cur !== null && depth < 6; depth += 1, cur = cur.parentElement) {
+        const r = cur.getBoundingClientRect()
+        const style = getComputedStyle(cur)
+        if (style.position === 'relative' && r.width > rect.width + 100) {
+          composerCard = cur
+          break
+        }
+      }
+      const anchorRect = composerCard?.getBoundingClientRect()
+      const width = Math.min(
+        anchorRect !== undefined && anchorRect.width > 0 ? anchorRect.width : Math.min(640, window.innerWidth - 24),
+        window.innerWidth - 24,
+      )
+      const left = Math.max(12, Math.min(anchorRect?.left ?? rect.left, window.innerWidth - width - 12))
+      setPanelStyle({
+        position: 'fixed',
+        left: `${String(Math.round(left))}px`,
+        width: `${String(Math.round(width))}px`,
+        bottom: `${String(Math.round(window.innerHeight - rect.top + 8))}px`,
+        zIndex: 1200,
+      })
+    }
+    updatePosition()
+    window.addEventListener('resize', updatePosition)
+    window.addEventListener('scroll', updatePosition, true)
+    return () => {
+      window.removeEventListener('resize', updatePosition)
+      window.removeEventListener('scroll', updatePosition, true)
+    }
+  }, [candOpen, candGuideOpen])
+
+  useEffect(() => {
+    if (!candOpen) return
+    const onPointerDown = (event: MouseEvent) => {
+      const target = event.target
+      if (!(target instanceof Node)) return
+      if (triggerRef.current?.contains(target) === true || panelRef.current?.contains(target) === true) return
+      setCandOpen(false)
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setCandOpen(false)
+    }
+    document.addEventListener('mousedown', onPointerDown)
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown)
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [candOpen])
+
   const regenerateCandidates = async (guidance?: string) => {
     setCandBusy(true)
-    setSlashFeedback(null)
+    setCandFeedback(null)
     try {
       const next = await tavernApi.generateCandidates(sessionId, guidance)
       setCandidates(next)
       setCandGuideOpen(false)
     } catch (error: unknown) {
-      setSlashFeedback(error instanceof Error ? error.message : String(error))
+      setCandFeedback(error instanceof Error ? error.message : String(error))
     } finally {
       setCandBusy(false)
     }
   }
+
+  const pickCandidate = (text: string): void => {
+    if (fillDraft !== undefined) {
+      if (!fillDraft(sessionId, text)) {
+        setCandFeedback(t('candidates.draftBlocked'))
+        return
+      }
+      setCandFeedback(null)
+      setCandOpen(false)
+      return
+    }
+    const session = sessions.binding(sessionId)?.session
+    if (session === undefined) {
+      setCandFeedback(t('candidates.draftBlocked'))
+      return
+    }
+    void session.prompt([{ type: 'text', text }], 'queue')
+      .then(() => {
+        setCandFeedback(null)
+        setCandOpen(false)
+      })
+      .catch((error: unknown) => {
+        setCandFeedback(error instanceof Error ? error.message : String(error))
+      })
+  }
+
+  if (isCreatorMode || candidates.length === 0) return null
+
+  const panel = candOpen && panelStyle !== null && typeof document !== 'undefined'
+    ? createPortal(
+      <div ref={panelRef} className={css.candidatesPanel} style={panelStyle} role="dialog" aria-label={t('candidates.title')}>
+        <div className={css.candidatesPanelHeader}>
+          <span className={css.candidatesPanelTitle}>{t('candidates.sparkle')} {t('candidates.title')}</span>
+          {candFeedback !== null && (
+            <span className={css.statusLine} role="status">{candFeedback}</span>
+          )}
+          <div className={css.candidatesPanelActions}>
+            <button
+              type="button"
+              className={css.dockPill}
+              disabled={candBusy}
+              onClick={() => { void regenerateCandidates() }}
+            >
+              {t('candidates.refresh')}
+            </button>
+            <button
+              type="button"
+              className={css.dockPill}
+              disabled={candBusy}
+              onClick={() => { setCandGuideOpen(prev => !prev) }}
+            >
+              {t('candidates.guidedRefresh')}
+            </button>
+            <button
+              type="button"
+              className={css.dockPill}
+              onClick={() => { setCandOpen(false) }}
+              aria-label={t('status.close')}
+            >
+              {t('common.removeGlyph')}
+            </button>
+          </div>
+        </div>
+        {candGuideOpen && (
+          <div className={css.row} style={{ width: '100%' }}>
+            <input
+              type="text"
+              className={css.input}
+              value={candGuidance}
+              onChange={(e) => { setCandGuidance(e.target.value) }}
+              aria-label={t('candidates.guidancePlaceholder')}
+              placeholder={t('candidates.guidancePlaceholder')}
+              disabled={candBusy}
+            />
+            <button
+              type="button"
+              className={`${css.btn} ${css.btnPrimary}`}
+              disabled={candBusy || !candGuidance.trim()}
+              onClick={() => { void regenerateCandidates(candGuidance.trim()) }}
+            >
+              {t('candidates.refresh')}
+            </button>
+          </div>
+        )}
+        <div className={css.candidatesList}>
+          {candidates.map(cand => (
+            <button
+              key={cand.id}
+              type="button"
+              className={`${css.candidateCard} ${cand.kind === 'scene' ? css.candidateScene : ''}`}
+              onClick={() => { pickCandidate(cand.text) }}
+            >
+              {cand.kind === 'scene' && <span className={css.candidateTag}>{t('candidates.sceneTag')}</span>}
+              <span>{cand.text}</span>
+            </button>
+          ))}
+        </div>
+      </div>,
+      document.body,
+    )
+    : null
+
+  return (
+    <>
+      <button
+        ref={triggerRef}
+        type="button"
+        className={`${css.suggestionChip} ${candOpen ? css.suggestionChipActive : ''}`}
+        aria-expanded={candOpen}
+        aria-haspopup="dialog"
+        disabled={locked}
+        onClick={() => { setCandOpen(prev => !prev) }}
+      >
+        <svg width={13} height={13} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <path d="M8.6 1.4L3.2 8.8H7.4L7 14.6L12.8 7.2H8.5L8.6 1.4Z" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
+        </svg>
+        <span>{t('candidates.title')}</span>
+        <span className={css.suggestionCount}>{candidates.length}</span>
+      </button>
+      {panel}
+    </>
+  )
+}
+
+/** 对话输入框下方酒馆 Quick Replies 与剧本发布操作条 (`conversation.composer.dock`)。 */
+export function TavernComposerDock({
+  sessionId,
+  sessions,
+  useSessions,
+  useQuickReplies,
+  useScenarios,
+  playScenario,
+  editScenario,
+  t,
+}: PropsRuntime<'conversation.composer.dock'>
+  & InjectFace<TavernDockInjected>
+  & PropsLocale<typeof TAVERN_UI_NS>): ReactNode {
+  const items = useQuickReplies(list => list)
+  const allScenarios = useScenarios(list => list)
+  const agentPreset = useSessions(s => s.byId[sessionId]?.projectionValues?.agentPreset)
+  const isCreatorMode = agentPreset === 'scenario-creator'
+  const publishedHere = allScenarios.filter(s => s.creatorSessionId === sessionId)
+  const [slashFeedback, setSlashFeedback] = useState<string | null>(null)
 
   const runQuickReply = async (qr: TavernQuickReply) => {
     setSlashFeedback(null)
@@ -279,7 +494,7 @@ export function TavernComposerDock({
   }
 
   const hasDockContent = publishedHere.length > 0
-    || (!isCreatorMode && (candidates.length > 0 || items.length > 0))
+    || (!isCreatorMode && items.length > 0)
     || slashFeedback !== null
   if (!hasDockContent) return null
 
@@ -307,16 +522,6 @@ export function TavernComposerDock({
           )}
         </span>
       ))}
-      {!isCreatorMode && candidates.length > 0 && (
-        <button
-          type="button"
-          className={`${css.dockPill} ${candOpen ? css.dockPillAccent : ''}`}
-          aria-expanded={candOpen}
-          onClick={() => { setCandOpen(prev => !prev) }}
-        >
-          {`${t('candidates.sparkle')} ${t('candidates.title')} (${candidates.length})`}
-        </button>
-      )}
       {!isCreatorMode && items.map(qr => (
         <button
           key={qr.id}
@@ -329,104 +534,6 @@ export function TavernComposerDock({
         </button>
       ))}
       {slashFeedback !== null && <span className={css.statusLine}>{slashFeedback}</span>}
-      {!isCreatorMode && candOpen && candidates.length > 0 && (
-        <div className={css.candidatesPanel}>
-          <div className={css.candidatesPanelHeader}>
-            <span className={css.candidatesPanelTitle}>{t('candidates.sparkle')} {t('candidates.title')}</span>
-            {candFeedback !== null && (
-              <span className={css.statusLine} role="status">{candFeedback}</span>
-            )}
-            <div className={css.candidatesPanelActions}>
-              <button
-                type="button"
-                className={css.dockPill}
-                disabled={candBusy}
-                onClick={() => { void regenerateCandidates() }}
-              >
-                {t('candidates.refresh')}
-              </button>
-              <button
-                type="button"
-                className={css.dockPill}
-                disabled={candBusy}
-                onClick={() => { setCandGuideOpen(prev => !prev) }}
-              >
-                {t('candidates.guidedRefresh')}
-              </button>
-              <button
-                type="button"
-                className={css.dockPill}
-                onClick={() => { setCandOpen(false) }}
-                aria-label={t('status.close')}
-              >
-                {t('common.removeGlyph')}
-              </button>
-            </div>
-          </div>
-          {candGuideOpen && (
-            <div className={css.row} style={{ width: '100%' }}>
-              <input
-                type="text"
-                className={css.input}
-                value={candGuidance}
-                onChange={(e) => { setCandGuidance(e.target.value) }}
-                aria-label={t('candidates.guidancePlaceholder')}
-                placeholder={t('candidates.guidancePlaceholder')}
-                disabled={candBusy}
-              />
-              <button
-                type="button"
-                className={`${css.btn} ${css.btnPrimary}`}
-                disabled={candBusy || !candGuidance.trim()}
-                onClick={() => { void regenerateCandidates(candGuidance.trim()) }}
-              >
-                {t('candidates.refresh')}
-              </button>
-            </div>
-          )}
-          <div className={css.candidatesList}>
-            {candidates.map(cand => (
-              <button
-                key={cand.id}
-                type="button"
-                className={`${css.candidateCard} ${cand.kind === 'scene' ? css.candidateScene : ''}`}
-                onClick={() => {
-                  if (fillDraft !== undefined) {
-                    // A blocked composer would otherwise close the panel as if the
-                    // candidate had been accepted.
-                    if (!fillDraft(sessionId, cand.text)) {
-                      setCandFeedback(t('candidates.draftBlocked'))
-                      return
-                    }
-                  } else {
-                    const session = sessions.binding(sessionId)?.session
-                    if (session === undefined) {
-                      setCandFeedback(t('candidates.draftBlocked'))
-                      return
-                    }
-                    // A refused prompt keeps the panel open with the reason, as a
-                    // blocked composer does above; closing first would discard it.
-                    void session.prompt([{ type: 'text', text: cand.text }], 'queue')
-                      .then(() => {
-                        setCandFeedback(null)
-                        setCandOpen(false)
-                      })
-                      .catch((error: unknown) => {
-                        setCandFeedback(error instanceof Error ? error.message : String(error))
-                      })
-                    return
-                  }
-                  setCandFeedback(null)
-                  setCandOpen(false)
-                }}
-              >
-                {cand.kind === 'scene' && <span className={css.candidateTag}>{t('candidates.sceneTag')}</span>}
-                <span>{cand.text}</span>
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
     </div>
   )
 }

@@ -209,9 +209,12 @@ it('publishes the quick replies, scenarios, cards, and presets it reads at boot'
 
   const hero = injected(client, 'conversation.hero.options', { id: 'tavern-hero-actions' }) as TavernDockInjected
   const dock = injected(client, 'conversation.composer.dock', { id: 'tavern-quick-dock' }) as TavernDockInjected
+  const nextStepEntry = entriesOf(client, 'conversation.input.permission')
+    .find(row => row.options.priority === -10)
   const page = injected(client, 'main', { key: SCENARIOS_PANEL_ID }) as TavernScenariosInjected
   expect(hero.hooks.quickReplies).toBe(dock.hooks.quickReplies)
   expect(hero.hooks.scenarios).toBe(dock.hooks.scenarios)
+  expect(nextStepEntry?.options.priority).toBe(-10)
   expect(page.hooks.scenarios).toBe(hero.hooks.scenarios)
 
   await vi.waitFor(() => { expect(hero.hooks.quickReplies.getSnapshot()).toHaveLength(1) })
