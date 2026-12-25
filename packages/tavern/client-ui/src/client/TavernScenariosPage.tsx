@@ -7,7 +7,6 @@ import type { WorkspaceView } from '@deepseek-ai/dsh-api-workspace-controller/ty
 import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
 import {
   Button,
-  IconBookOutlineRegular,
   IconCloseOutlineRegular,
   IconPlayOutlineRegular,
   IconPlusOutlineRegular,
