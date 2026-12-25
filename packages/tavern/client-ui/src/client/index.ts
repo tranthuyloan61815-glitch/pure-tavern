@@ -16,6 +16,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-slots'
 import type { DirectoryFlowSlotName } from '@deepseek-ai/dsh-client-ui-workspace/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type {
+  TavernCardRecord,
   TavernCardSummary,
   TavernPreset,
   TavernQuickReply,
@@ -33,6 +34,7 @@ import {
   type TavernScenarioEditTarget,
 } from './TavernScenarioModal.tsx'
 import { TavernQuickStartOverlay, type TavernQuickStartTarget } from './TavernQuickStartModal.tsx'
+import { TavernNewGameButton, TavernNewGameOverlay } from './TavernNewGameModal.tsx'
 import {
   SCENARIOS_PANEL_ID,
   TavernScenariosNavIcon,
@@ -163,6 +165,7 @@ export function apply(ctx: ClientContext): void {
   const presetsStore = createSnapshotStore<readonly TavernPreset[]>([])
   const scenarioEditTarget = createSnapshotStore<TavernScenarioEditTarget | null>(null)
   const quickStartTarget = createSnapshotStore<TavernQuickStartTarget | null>(null)
+  const newGameOpen = createSnapshotStore<boolean>(false)
 
   let refreshSeq = 0
   const refreshScenarioMetadata = async (): Promise<void> => {
@@ -356,15 +359,74 @@ export function apply(ctx: ClientContext): void {
     quickStartTarget.set({ sessionId })
   }
 
-  const playScenario = (workspaceId: string): void => {
-    const target = ctx.workspaces.list.getSnapshot().items.find(w => w.workspaceId === workspaceId)
-    if (target !== undefined) {
-      ctx.uiWorkspace.startSession(target.workspaceId, {
-        agentPreset: 'standard',
-        clearPreviousDraft: false,
-      })
-    }
+  /** 在指定剧本工作区强制新建一条全新会话（不复用空白会话），由后端自动绑默认卡/世界书/预设。 */
+  const startFreshScenarioSession = async (workspaceId: string): Promise<void> => {
+    const ws = ctx.workspaces.list.getSnapshot().items.find(w => String(w.workspaceId) === workspaceId)
+    if (ws === undefined) throw new Error('所选剧本工作区不存在')
+    const sessionId = await ctx.sessions.create({ workspaceId: ws.workspaceId, agentPreset: 'standard' })
+    ctx.uiWorkspace.openSession(sessionId)
   }
+
+  const playScenario = (workspaceId: string): void => {
+    void startFreshScenarioSession(workspaceId).catch((err: unknown) => {
+      console.warn('start scenario failed:', err)
+    })
+  }
+
+  const startFreshCardSession = async (
+    card: TavernCardRecord,
+    greetingIndex: number,
+    userName: string,
+  ): Promise<void> => {
+    const items = ctx.workspaces.list.getSnapshot().items
+    const target = items.find(w => isDefaultWorkshopPath(w.path)) ?? await ctx.workspaces.initializeDefault()
+    if (target === undefined) throw new Error('默认自由工坊不可用')
+    // Note: if a scenario profile with defaultCardId somehow points at the workshop directory,
+    // we create with cwd instead of workspaceId to skip scenario auto-bind? Better: bindCard handles override.
+    const api = ctx.sessions.tavern
+    if (api === undefined) throw new Error('tavern API unavailable')
+    const sessionId = await ctx.sessions.create({ workspaceId: target.workspaceId, agentPreset: 'standard' })
+    const res = await api.bindCard({
+      sessionId,
+      cardId: card.cardId,
+      cardName: card.name,
+      cardRevisionId: card.cardRevisionId,
+      greetings: [...card.greetings],
+      initialGreetingIndex: greetingIndex,
+      userName,
+      rebindGreeting: true,
+    })
+    if (!res.ok) throw new Error(res.error.message)
+    ctx.uiWorkspace.openSession(sessionId)
+  }
+
+  // 左侧栏顶部「新会话」替换为「新开局」（走酒馆开局弹窗，不再创建无剧本无卡的裸会话）
+  ctx.effect(() => ctx.slots.inject('sidebar.session.action', () => ctx.slots.register({
+    name: 'sidebar.session.action',
+    id: 'tavern.new-game',
+    locale: TAVERN_UI_NS,
+    inject: () => ({
+      onOpenNewGame: () => {
+        void refreshScenarioMetadata()
+        newGameOpen.set(true)
+      },
+    }),
+  }, TavernNewGameButton)), 'tavern-client-ui: sidebar new-game button')
+
+  ctx.effect(() => ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+    name: 'shell.overlay',
+    id: 'tavern.new-game',
+    locale: TAVERN_UI_NS,
+    inject: () => ({
+      hooks: { open: newGameOpen, scenarios: scenariosStore, cards: cardsStore },
+      sessions: ctx.sessions,
+      onClose: () => { newGameOpen.set(false) },
+      onStartScenario: startFreshScenarioSession,
+      onStartCard: startFreshCardSession,
+      onOpenLibrary: () => { ctx.layout.selectPanel(SCENARIOS_PANEL_ID) },
+      onCardsChanged: refreshScenarioMetadata,
+    }),
+  }, TavernNewGameOverlay)), 'tavern-client-ui: new-game modal')
   const editScenario = (workspaceId: string, displayTitle: string): void => {
     scenarioEditTarget.set({ workspaceId, displayTitle })
   }
@@ -435,7 +497,7 @@ export function apply(ctx: ClientContext): void {
     name: 'conversation.input.permission',
     priority: -10,
     locale: TAVERN_UI_NS,
-    inject: (sessionId) => ({
+    inject: sessionId => ({
       sessionId,
       sessions: ctx.sessions,
       fillDraft,

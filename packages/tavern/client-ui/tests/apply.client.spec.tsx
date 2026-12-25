@@ -607,13 +607,17 @@ it('plays the scenario whose workspace the list holds', async ({ start }) => {
   const client = await start()
   installView(client, view())
   const page = injected(client, 'main', { key: SCENARIOS_PANEL_ID }) as TavernScenariosInjected
-  const startSession = spyStartSession(client)
+  const createdId = 'sess-new-game' as SessionId
+  const createSpy = vi.spyOn(client.ctx.sessions, 'create').mockResolvedValue(createdId)
+  const openSpy = vi.spyOn(client.ctx.uiWorkspace, 'openSession').mockImplementation(() => undefined)
 
   page.onPlayScenario('ws-absent')
-  expect(startSession).not.toHaveBeenCalled()
+  await settle()
+  expect(createSpy).not.toHaveBeenCalled()
 
   page.onPlayScenario('ws-1')
-  expect(startSession).toHaveBeenCalledWith('ws-1', { agentPreset: 'standard', clearPreviousDraft: false })
+  await vi.waitFor(() => { expect(openSpy).toHaveBeenCalledWith(createdId) })
+  expect(createSpy).toHaveBeenCalledWith({ workspaceId: workspaceId, agentPreset: 'standard' })
 }, COLD_BOOT_TIMEOUT_MS)
 
 it('deletes a scenario through the page face and refreshes the metadata', async ({ start }) => {

@@ -1,0 +1,130 @@
+// @vitest-environment jsdom
+/**
+ * Sidebar New-Run replacement button and the two-mode New Run modal
+ * (scenario default-card run vs explicit character-card run).
+ */
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+import { allowAllAccess, bindSnapshotSelector, contextMenuHook, makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
+import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
+import type { TavernCardRecord, TavernCardSummary, TavernScenarioProfile } from '@deepseek-ai/dsh-tavern-asset-library/types'
+import { TavernNewGameButton, TavernNewGameOverlay } from '../src/client/TavernNewGameModal.tsx'
+import { zh } from '../src/client/locales.ts'
+
+afterEach(() => {
+  cleanup()
+  vi.restoreAllMocks()
+})
+
+const t = makeTranslate(zh)
+
+const unusedHook = (): never => { throw new Error('unused slot hook') }
+const standardProps = {
+  ...allowAllAccess,
+  useContextMenu: contextMenuHook(),
+  useSession: unusedHook, useProjection: unusedHook, useConversation: unusedHook, useInput: unusedHook,
+  useChat: unusedHook, useTrajectory: unusedHook, usePanelInfo: unusedHook, useSessionStatus: unusedHook,
+  useSessionRetainInfo: unusedHook, useResource: unusedHook, useWorkspaces: unusedHook,
+  useSessions: ((selector: (s: unknown) => unknown) => selector({ ids: [], byId: {}, phase: 'ready' })) as never,
+}
+
+function summary(overrides: Partial<TavernCardSummary> & Pick<TavernCardSummary, 'cardId' | 'name'>): TavernCardSummary {
+  return {
+    cardRevisionId: 'r1', creator: '', tags: [], greetingCount: 1, firstGreetingPreview: '',
+    createdAt: 0, updatedAt: 0, hasAvatar: false, worldInfoCount: 0, regexCount: 0, ...overrides,
+  }
+}
+
+function fullCard(overrides: Partial<TavernCardRecord> & Pick<TavernCardRecord, 'cardId' | 'name'>): TavernCardRecord {
+  return {
+    cardRevisionId: 'r1', creator: '', tags: [], greetings: ['开场一', '开场二'],
+    worldInfoEntries: [], embeddedRegex: [], hasAvatar: false, createdAt: 0, updatedAt: 0,
+    data: {
+      name: overrides.name, description: '', personality: '', scenario: '', first_mes: '开场一', mes_example: '',
+      creator_notes: '', system_prompt: '', post_history_instructions: '', alternate_greetings: ['开场二'],
+      tags: [], creator: '', character_version: '', extensions: {},
+    },
+    ...overrides,
+  }
+}
+
+function scenario(overrides: Partial<TavernScenarioProfile> & Pick<TavernScenarioProfile, 'workspaceId' | 'title'>): TavernScenarioProfile {
+  return { synopsis: '', directory: '/tmp/' + overrides.workspaceId, worldInfoIds: [], regexIds: [], createdAt: 0, updatedAt: 1, ...overrides }
+}
+
+describe('TavernNewGameButton and TavernNewGameOverlay', () => {
+  it('renders the wide and rail buttons and invokes onOpenNewGame on click', () => {
+    const onOpenNewGame = vi.fn()
+    const wide = render(<TavernNewGameButton {...standardProps} wide onOpenNewGame={onOpenNewGame} t={t} />)
+    expect(wide.getByText('新开局')).toBeDefined()
+    fireEvent.click(wide.getByLabelText('新开局'))
+    expect(onOpenNewGame).toHaveBeenCalledTimes(1)
+    wide.unmount()
+
+    const rail = render(<TavernNewGameButton {...standardProps} wide={false} onOpenNewGame={onOpenNewGame} t={t} />)
+    expect(rail.queryByText('新开局')).toBeNull()
+    expect(rail.getByLabelText('新开局')).toBeDefined()
+  })
+
+  it('starts a fresh scenario run from the default scenario tab', async () => {
+    const scenarios = [
+      scenario({ workspaceId: 'ws-1', title: '雨夜庄园', defaultCardId: 'c1', updatedAt: 2 }),
+      scenario({ workspaceId: 'ws-2', title: '森林小屋', defaultCardId: 'c2', updatedAt: 3 }),
+    ]
+    const onStartScenario = vi.fn(async () => {})
+    const onClose = vi.fn()
+    render(
+      <TavernNewGameOverlay
+        useOpen={bindSnapshotSelector(createSnapshotStore(true))}
+        useScenarios={bindSnapshotSelector(createSnapshotStore(scenarios))}
+        useCards={bindSnapshotSelector(createSnapshotStore([summary({ cardId: 'c1', name: '伊丽丝' })]))}
+        sessions={{}}
+        onClose={onClose}
+        onStartScenario={onStartScenario}
+        onStartCard={vi.fn(async () => {})}
+        onOpenLibrary={vi.fn()}
+        onCardsChanged={vi.fn(async () => {})}
+        t={t}
+      />,
+    )
+    // Most recently updated non-default scenario is preselected.
+    await waitFor(() => { expect(document.body.textContent).toContain('森林小屋') })
+    fireEvent.click(Array.from(document.querySelectorAll('button')).find(b => b.textContent?.startsWith('雨夜庄园'))!)
+    await act(async () => {
+      fireEvent.click(Array.from(document.querySelectorAll('button')).find(b => b.textContent?.includes('以此剧本开始新局'))!)
+      await Promise.resolve()
+    })
+    expect(onStartScenario).toHaveBeenCalledWith('ws-1')
+    expect(onClose).toHaveBeenCalled()
+  })
+
+  it('starts a card run with the chosen greeting index and player name', async () => {
+    const card = fullCard({ cardId: 'c1', name: '伊丽丝' })
+    vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response(JSON.stringify({ card }), { status: 200 }))))
+    const onStartCard = vi.fn(async () => {})
+    render(
+      <TavernNewGameOverlay
+        useOpen={bindSnapshotSelector(createSnapshotStore(true))}
+        useScenarios={bindSnapshotSelector(createSnapshotStore([]))}
+        useCards={bindSnapshotSelector(createSnapshotStore([summary({ cardId: 'c1', name: '伊丽丝' })]))}
+        sessions={{ tavern: { bindCard: vi.fn() } as never }}
+        onClose={vi.fn()}
+        onStartScenario={vi.fn(async () => {})}
+        onStartCard={onStartCard}
+        onOpenLibrary={vi.fn()}
+        onCardsChanged={vi.fn(async () => {})}
+        t={t}
+      />,
+    )
+    await waitFor(() => { expect(document.body.textContent).toContain('开场白预览 (1 / 2)') })
+    fireEvent.click(Array.from(document.querySelectorAll('button')).find(b => b.textContent === '›')!)
+    await waitFor(() => { expect(document.body.textContent).toContain('开场白预览 (2 / 2)') })
+
+    fireEvent.change(document.querySelector('input[aria-label="如：Traveler / 林见深"]')!, { target: { value: '阿星' } })
+    await act(async () => {
+      fireEvent.click(Array.from(document.querySelectorAll('button')).find(b => b.textContent?.includes('以所选角色卡开始新局'))!)
+      await Promise.resolve()
+    })
+    expect(onStartCard).toHaveBeenCalledWith(expect.objectContaining({ cardId: 'c1' }), 1, '阿星')
+  })
+})

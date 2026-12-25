@@ -1265,6 +1265,17 @@
   padding-right: 4px;
 }
 
+.quickStartScenarioList {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+  gap: 10px;
+  height: 380px;
+  max-height: 56vh;
+  overflow-y: auto;
+  align-content: start;
+  padding-right: 4px;
+}
+
 .quickStartCardItem {
   display: flex;
   flex-shrink: 0;
@@ -1397,6 +1408,33 @@
   font-size: 11px;
   font-weight: 600;
   line-height: 1;
+}
+
+.newGameSidebarBtn {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 38px;
+  padding: 8px 12px;
+  margin: 0;
+  box-sizing: border-box;
+  border: 0.5px solid color-mix(in srgb, var(--tavern-accent, var(--dsw-alias-state-business-primary)) 36%, var(--dsw-alias-border-l2));
+  border-radius: var(--dsw-radius-md);
+  background: color-mix(in srgb, var(--tavern-accent, var(--dsw-alias-state-business-primary)) 10%, var(--dsw-alias-button-elevated-fill));
+  color: var(--dsw-alias-label-primary);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 22px;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.newGameSidebarBtn:hover {
+  border-color: var(--tavern-accent, var(--dsw-alias-state-business-primary));
+  background: color-mix(in srgb, var(--tavern-accent, var(--dsw-alias-state-business-primary)) 18%, var(--dsw-alias-button-elevated-fill));
 }
 
 .candidatesPanelHeader {
