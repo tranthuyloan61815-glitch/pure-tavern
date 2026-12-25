@@ -438,9 +438,13 @@
       name: '@deepseek-ai/dsh-client-ui-jobs'
 
     # Task management and Session reminder catalog over the Host Schedule
-    # service mounted above.
+    # service mounted above. Hidden in Pure Tavern (same as ui-goal): roleplay
+    # presets mount no schedule tools, so the sidebar Automation Tasks row and
+    # reminder surfaces stay out of the way. The `schedule` Host service above
+    # stays enabled.
     - id: ui-schedule
       name: '@deepseek-ai/dsh-client-ui-schedule'
+      disabled: true
 
     # Goal surface: disabled in Pure Tavern runtime.
     - id: ui-goal
