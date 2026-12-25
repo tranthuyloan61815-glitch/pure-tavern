@@ -205,3 +205,9 @@ html body [data-tavern-card],
 html body [data-tavern-greeting] {
   border-radius: var(--tavern-bubble-radius, var(--dsw-radius-xl));
 }
+
+/* Pure Tavern composer: hide the coding-sandbox permission chip ("工作区内修改"),
+ * while keeping /permission commands and Settings > General defaults intact. */
+html body [data-slot='conversation.input.permission'] {
+  display: none !important;
+}
