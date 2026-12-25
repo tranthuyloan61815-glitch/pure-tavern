@@ -149,7 +149,21 @@ function matchesScenarioQuery(entry: ScenarioEntry, query: string): boolean {
  * @returns 书本线性图标元素。
  */
 export function TavernScenariosNavIcon({ size }: PropsRuntime<'sidebar.panellist'>): ReactNode {
-  return <IconBookOutlineRegular size={size} />
+  return (
+    <svg data-tavern-scenario-icon="" width={size} height={size} viewBox="0 0 20 20" fill="none" aria-hidden="true">
+      <path
+        d="M3.5 4.5C3.5 3.67 4.17 3 5 3H9.5C10.05 3 10.5 3.45 10.5 4V16.5C10.5 16.22 10.28 16 10 16H5C4.17 16 3.5 15.33 3.5 14.5V4.5Z"
+        stroke="currentColor" strokeWidth="1.45" strokeLinejoin="round"
+      />
+      <path
+        d="M16.5 4.5C16.5 3.67 15.83 3 15 3H10.5"
+        stroke="currentColor" strokeWidth="1.45" strokeLinecap="round"
+      />
+      <path d="M16.5 4V14.5C16.5 15.33 15.83 16 15 16H10.5" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" />
+      <path d="M5.5 6.5H8M5.5 9H8" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" />
+      <path d="M13 9.2L13.7 11.3L15.8 12L13.7 12.7L13 14.8L12.3 12.7L10.2 12L12.3 11.3L13 9.2Z" fill="currentColor" />
+    </svg>
+  )
 }
 
 /**

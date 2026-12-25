@@ -210,3 +210,74 @@ html body [data-tavern-greeting] {
  * while keeping /permission commands and Settings > General defaults intact. */
 /* Note: `conversation.input.permission` is now occupied by TavernNextStepSuggestions
  * (priority -10 shadows PermissionSelect at priority 0), so it must NOT be hidden. */
+
+/* Promote the Scenario Library row above the generic plugin rows into a primary
+ * hero entry with accent fill, larger icon/title and a trailing "打开" affordance. */
+html body nav [class*='panelList']:has([data-tavern-scenario-icon]) {
+  row-gap: 8px;
+}
+
+html body nav [class*='panelEntry']:has([data-tavern-scenario-icon]) {
+  order: -10;
+  margin-bottom: 6px;
+  position: relative;
+}
+
+html body nav [class*='panelEntry']:has([data-tavern-scenario-icon]) [class*='panelUnpin'] {
+  display: none !important;
+}
+
+html body nav [class*='panelEntry']:has([data-tavern-scenario-icon]) > button:first-child {
+  flex: 1 1 100% !important;
+  width: 100% !important;
+  min-height: 46px;
+  padding: 10px 14px !important;
+  border: 1px solid color-mix(in srgb, var(--tavern-accent, #dfa85b) 58%, transparent) !important;
+  border-radius: 12px !important;
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--tavern-accent, #dfa85b) 24%, var(--dsw-alias-bg-layer-2)) 0%,
+    color-mix(in srgb, var(--tavern-accent, #dfa85b) 10%, var(--dsw-alias-bg-layer-2)) 100%
+  ) !important;
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--tavern-accent, #dfa85b) 14%, transparent);
+  transition: transform 140ms ease, box-shadow 140ms ease, border-color 140ms ease;
+}
+
+html body nav [class*='panelEntry']:has([data-tavern-scenario-icon]) > button:first-child:hover {
+  transform: translateY(-1px);
+  border-color: var(--tavern-accent, #dfa85b) !important;
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--tavern-accent, #dfa85b) 34%, var(--dsw-alias-bg-layer-2)) 0%,
+    color-mix(in srgb, var(--tavern-accent, #dfa85b) 16%, var(--dsw-alias-bg-layer-2)) 100%
+  ) !important;
+}
+
+html body nav [class*='panelEntry']:has([data-tavern-scenario-icon]) [class*='panelGlyph'] {
+  color: var(--tavern-accent, #dfa85b);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transform: scale(1.18);
+}
+
+html body nav [class*='panelEntry']:has([data-tavern-scenario-icon]) [class*='panelTitle'] {
+  font-size: 15px !important;
+  font-weight: 700 !important;
+  letter-spacing: 0.03em;
+  color: var(--dsw-alias-label-primary) !important;
+  margin-left: 6px;
+}
+
+/* On narrow/collapsed rail, keep the icon clean without full-width label block */
+html body nav [class*='panelEntry']:not(:has([class*='panelTitle'])):has([data-tavern-scenario-icon]) {
+  margin-bottom: 8px;
+}
+
+html body nav [class*='panelEntry']:not(:has([class*='panelTitle'])):has([data-tavern-scenario-icon]) > button:first-child {
+  flex: none !important;
+  min-height: 38px !important;
+  height: 38px !important;
+  padding: 0 !important;
+  width: 38px !important;
+}
