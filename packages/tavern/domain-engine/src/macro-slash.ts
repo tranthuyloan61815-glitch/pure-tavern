@@ -8,6 +8,7 @@
  * @module @deepseek-ai/dsh-tavern-domain-engine/macro-slash
  */
 
+import { indexOfTagClose as findTagClose } from '@deepseek-ai/dsh-tavern-asset-library/types'
 import { getByPath } from './mvu-engine.ts'
 import { escapeRegExpLiteral } from './regex-engine.ts'
 import {
@@ -117,33 +118,6 @@ function findTag(text: string, pattern: RegExp, from: number): TagHit | null {
  * @param text - Template text to scan.
  * @returns The innermost blocks, ordered by their position.
  */
-/**
- * Find the index of the `}}` that closes a macro opened at `from`.
- *
- * A condition may nest macros — `{{if {{getvar::x}}}}` — so a plain
- * `indexOf('}}')` would stop at the inner macro's closing braces.
- * @param text - Text being scanned.
- * @param from - Index just past the opening tag's name.
- * @returns Index of the matching `}}`, or `-1` when the tag never closes.
- */
-function findTagClose(text: string, from: number): number {
-  let depth = 1
-  let cursor = from
-  for (;;) {
-    const nextOpen = text.indexOf('{{', cursor)
-    const nextClose = text.indexOf('}}', cursor)
-    if (nextClose < 0) return -1
-    if (nextOpen >= 0 && nextOpen < nextClose) {
-      depth += 1
-      cursor = nextOpen + 2
-      continue
-    }
-    depth -= 1
-    if (depth === 0) return nextClose
-    cursor = nextClose + 2
-  }
-}
-
 /**
  * Build the `{{if}}` block tree in one forward scan.
  *

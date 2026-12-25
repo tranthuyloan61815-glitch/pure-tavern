@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ChangeEvent, type ReactNode } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-locale/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type {
@@ -16,15 +16,52 @@ export interface ProfileThemeTabProps {
   readonly themes: readonly TavernThemeRecord[]
   readonly quickReplies: readonly TavernQuickReply[]
   readonly t: TranslateNS<typeof TAVERN_UI_NS>
+  /** Switch the app-wide base palette (`ctx.theme.setTheme`) to match a theme's `light`/`dark` mode. */
+  readonly onThemeModeChange?: (mode: 'dark' | 'light') => void
   readonly onReload: () => Promise<void>
   readonly onStatus: (msg: string) => void
   readonly onError: (msg: string) => void
 }
 
-/** 三态用户偏好档案（草稿/确认/会话冻结）、视觉主题及 Quick Replies 管理页签。 */
+interface VisualAtmospherePreset {
+  readonly id: string
+  readonly name: string
+  readonly mode: 'dark' | 'light'
+  readonly accent: string
+  readonly quoteColor: string
+  readonly font: 'sans' | 'serif'
+  readonly radius: number
+}
+
+const ATMOSPHERE_PRESETS: readonly VisualAtmospherePreset[] = [
+  { id: 'atelier', name: '暖羊皮纸琥珀', mode: 'light', accent: '#a46226', quoteColor: '#8b4513', font: 'serif', radius: 14 },
+  { id: 'obsidian', name: '暗夜墨玉鎏金', mode: 'dark', accent: '#dfa85b', quoteColor: '#f0c47a', font: 'serif', radius: 14 },
+  { id: 'gothic', name: '绯红哥特玫瑰', mode: 'dark', accent: '#c94c6d', quoteColor: '#eb8ba5', font: 'serif', radius: 12 },
+  { id: 'emerald', name: '翡翠森林星夜', mode: 'dark', accent: '#4ca882', quoteColor: '#80d4b0', font: 'sans', radius: 16 },
+  { id: 'cyber', name: '深海赛博青蓝', mode: 'dark', accent: '#3b9eff', quoteColor: '#7ec4ff', font: 'sans', radius: 10 },
+]
+
+const FONT_SERIF_STACK = '"Noto Serif SC", "Songti SC", "STSong", Georgia, serif'
+const FONT_SANS_STACK = 'inherit'
+
+/** Read a File into a data URL for local theater backdrop storage. */
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => {
+      if (typeof reader.result === 'string') resolve(reader.result)
+      else reject(new Error('Failed to read image file'))
+    }
+    reader.onerror = () => { reject(new Error('Failed to read image file')) }
+    reader.readAsDataURL(file)
+  })
+}
+
+/** 三态用户偏好档案（草稿/确认/会话冻结）、可视化视觉主题工坊及 Quick Replies 管理页签。 */
 export function ProfileThemeTab({
-  sessionId, profile, themes, quickReplies, t, onReload, onStatus, onError,
+  sessionId, profile, themes, quickReplies, t, onThemeModeChange, onReload, onStatus, onError,
 }: ProfileThemeTabProps): ReactNode {
+  const backdropInputRef = useRef<HTMLInputElement | null>(null)
   const [draftText, setDraftText] = useState(profile?.draftText ?? '')
   const [confirmedText, setConfirmedText] = useState(profile?.confirmedText ?? '')
   const [defaultEnabled, setDefaultEnabled] = useState(profile?.defaultEnabledNewGames ?? false)
@@ -37,6 +74,18 @@ export function ProfileThemeTab({
   const [themeCss, setThemeCss] = useState('')
   const [busy, setBusy] = useState(false)
 
+  // Visual Theme & Theater Workshop state
+  const activeTheme = themes.find(th => th.active === true) ?? null
+  const [visualPresetName, setVisualPresetName] = useState('暗夜墨玉鎏金')
+  const [visualMode, setVisualMode] = useState<'dark' | 'light'>('dark')
+  const [accentColor, setAccentColor] = useState('#dfa85b')
+  const [quoteColor, setQuoteColor] = useState('#f0c47a')
+  const [narrativeFont, setNarrativeFont] = useState<'sans' | 'serif'>('serif')
+  const [bubbleRadius, setBubbleRadius] = useState(14)
+  const [backdropUrl, setBackdropUrl] = useState('')
+  const [backdropBlur, setBackdropBlur] = useState(12)
+  const [backdropOpacity, setBackdropOpacity] = useState(28)
+
   useEffect(() => {
     if (profile !== null) {
       setDraftText(profile.draftText)
@@ -44,6 +93,34 @@ export function ProfileThemeTab({
       setDefaultEnabled(profile.defaultEnabledNewGames)
     }
   }, [profile])
+
+  useEffect(() => {
+    if (activeTheme === null) return
+    const vars = activeTheme.variables
+    if (vars['--tavern-accent']?.startsWith('#')) setAccentColor(vars['--tavern-accent'])
+    if (vars['--tavern-quote-color']?.startsWith('#')) setQuoteColor(vars['--tavern-quote-color'])
+    if (vars['--tavern-narrative-font']) {
+      setNarrativeFont(vars['--tavern-narrative-font'].toLowerCase().includes('serif') ? 'serif' : 'sans')
+    }
+    if (vars['--tavern-bubble-radius']) {
+      const parsed = Number.parseInt(vars['--tavern-bubble-radius'], 10)
+      if (Number.isFinite(parsed) && parsed >= 4 && parsed <= 28) setBubbleRadius(parsed)
+    }
+    if (vars['--tavern-bg-image']?.startsWith('url(')) {
+      const inner = vars['--tavern-bg-image'].slice(4, -1).replace(/^["']|["']$/gu, '')
+      setBackdropUrl(inner)
+    }
+    if (vars['--tavern-bg-blur']) {
+      const parsed = Number.parseInt(vars['--tavern-bg-blur'], 10)
+      if (Number.isFinite(parsed)) setBackdropBlur(parsed)
+    }
+    if (vars['--tavern-bg-opacity']) {
+      const parsed = Number.parseFloat(vars['--tavern-bg-opacity'])
+      if (Number.isFinite(parsed)) setBackdropOpacity(Math.round(parsed * 100))
+    }
+    setVisualMode(activeTheme.mode)
+    setVisualPresetName(activeTheme.name)
+  }, [activeTheme])
 
   const saveProfile = async () => {
     setBusy(true)
@@ -79,6 +156,64 @@ export function ProfileThemeTab({
     try {
       const updated = await tavernApi.upsertTheme({ ...theme, active: true })
       applyTavernThemeToDocument(updated)
+      onThemeModeChange?.(updated.mode)
+      onStatus(t('studio.themeApplied', { name: updated.name }))
+      await onReload()
+    } catch (error: unknown) {
+      onError(error instanceof Error ? error.message : String(error))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const selectAtmospherePreset = (preset: VisualAtmospherePreset) => {
+    setVisualPresetName(preset.name)
+    setVisualMode(preset.mode)
+    setAccentColor(preset.accent)
+    setQuoteColor(preset.quoteColor)
+    setNarrativeFont(preset.font)
+    setBubbleRadius(preset.radius)
+  }
+
+  const handleBackdropUpload = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (file === undefined) return
+    try {
+      const dataUrl = await readFileAsDataUrl(file)
+      setBackdropUrl(dataUrl)
+    } catch (error: unknown) {
+      onError(error instanceof Error ? error.message : String(error))
+    }
+  }
+
+  const saveAndApplyVisualTheme = async () => {
+    setBusy(true)
+    try {
+      const variables: Record<string, string> = {
+        ...(activeTheme?.variables ?? {}),
+        '--tavern-accent': accentColor,
+        '--tavern-quote-color': quoteColor,
+        '--tavern-narrative-font': narrativeFont === 'serif' ? FONT_SERIF_STACK : FONT_SANS_STACK,
+        '--tavern-bubble-radius': `${bubbleRadius}px`,
+        '--tavern-bg-blur': `${backdropBlur}px`,
+        '--tavern-bg-opacity': backdropUrl !== '' ? (backdropOpacity / 100).toFixed(2) : '0',
+      }
+      if (backdropUrl !== '') {
+        variables['--tavern-bg-image'] = `url("${backdropUrl}")`
+      } else {
+        delete variables['--tavern-bg-image']
+      }
+      const updated = await tavernApi.upsertTheme({
+        ...(activeTheme !== null ? { id: activeTheme.id } : {}),
+        name: visualPresetName.trim() || 'Pure Tavern Custom',
+        mode: visualMode,
+        variables,
+        ...(activeTheme?.customCss !== undefined ? { customCss: activeTheme.customCss } : {}),
+        active: true,
+      })
+      applyTavernThemeToDocument(updated)
+      onThemeModeChange?.(updated.mode)
       onStatus(t('studio.themeApplied', { name: updated.name }))
       await onReload()
     } catch (error: unknown) {
@@ -135,7 +270,10 @@ export function ProfileThemeTab({
         variables,
         customCss: themeCss,
       })
-      if (updated.active === true) applyTavernThemeToDocument(updated)
+      if (updated.active === true) {
+        applyTavernThemeToDocument(updated)
+        onThemeModeChange?.(updated.mode)
+      }
       cancelEditTheme()
       onStatus(t('themes.saved'))
       await onReload()
@@ -183,6 +321,13 @@ export function ProfileThemeTab({
 
   return (
     <>
+      <input
+        ref={backdropInputRef}
+        type="file"
+        accept="image/png,image/jpeg,image/webp"
+        className={css.hiddenInput}
+        onChange={(e) => { void handleBackdropUpload(e) }}
+      />
       <div className={css.section}>
         <div className={css.sectionTitle}>{t('profile.title')}</div>
         <label>
@@ -207,6 +352,142 @@ export function ProfileThemeTab({
           </button>
           <button type="button" className={css.btn} disabled={busy} onClick={() => { void freezeProfile() }}>
             {t('profile.freezeSession')}
+          </button>
+        </div>
+      </div>
+
+      <div className={css.section}>
+        <div className={css.sectionTitle}>{t('themes.visualTitle')}</div>
+        <div className={css.statusLine}>{t('themes.quickPresets')}</div>
+        <div className={css.tagFilterRow}>
+          {ATMOSPHERE_PRESETS.map(preset => (
+            <button
+              key={preset.id}
+              type="button"
+              className={visualPresetName === preset.name ? `${css.tagFilterBtn} ${css.tagFilterBtnActive}` : css.tagFilterBtn}
+              onClick={() => { selectAtmospherePreset(preset) }}
+            >
+              {preset.name}
+            </button>
+          ))}
+        </div>
+        <div className={css.colorSwatchRow}>
+          <label>
+            {t('themes.accentColor')}
+            {' '}
+            <input
+              type="color"
+              className={css.colorInput}
+              value={accentColor}
+              onChange={(e) => { setAccentColor(e.target.value) }}
+            />
+          </label>
+          <label>
+            {t('themes.quoteColor')}
+            {' '}
+            <input
+              type="color"
+              className={css.colorInput}
+              value={quoteColor}
+              onChange={(e) => { setQuoteColor(e.target.value) }}
+            />
+          </label>
+          <label>
+            {t('themes.fontFamily')}
+            {' '}
+            <select
+              className={css.input}
+              value={narrativeFont}
+              onChange={(e) => { setNarrativeFont(e.target.value === 'serif' ? 'serif' : 'sans') }}
+            >
+              <option value="sans">{t('themes.fontSans')}</option>
+              <option value="serif">{t('themes.fontSerif')}</option>
+            </select>
+          </label>
+          <label>
+            {t('themes.visualMode')}
+            {' '}
+            <select
+              className={css.input}
+              aria-label={t('themes.visualMode')}
+              value={visualMode}
+              onChange={(e) => { setVisualMode(e.target.value === 'light' ? 'light' : 'dark') }}
+            >
+              <option value="dark">{t('themes.modeDark')}</option>
+              <option value="light">{t('themes.modeLight')}</option>
+            </select>
+          </label>
+        </div>
+        <div className={css.rangeRow}>
+          <span>{t('themes.bubbleRadiusValue', { value: String(bubbleRadius) })}</span>
+          <input
+            type="range"
+            min={6}
+            max={24}
+            value={bubbleRadius}
+            className={css.rangeInput}
+            onChange={(e) => { setBubbleRadius(Number(e.target.value)) }}
+          />
+        </div>
+        <div className={css.row}>
+          <span className={css.statusLine}>{t('themes.backdropImage')}</span>
+          <button type="button" className={css.btn} disabled={busy} onClick={() => { backdropInputRef.current?.click() }}>
+            {t('themes.uploadBackdrop')}
+          </button>
+          {backdropUrl !== '' && (
+            <button type="button" className={css.btn} disabled={busy} onClick={() => { setBackdropUrl('') }}>
+              {t('themes.clearBackdrop')}
+            </button>
+          )}
+        </div>
+        {backdropUrl !== '' && (
+          <>
+            <div className={css.rangeRow}>
+              <span>{t('themes.backdropBlurValue', { value: String(backdropBlur) })}</span>
+              <input
+                type="range"
+                min={0}
+                max={24}
+                value={backdropBlur}
+                className={css.rangeInput}
+                onChange={(e) => { setBackdropBlur(Number(e.target.value)) }}
+              />
+            </div>
+            <div className={css.rangeRow}>
+              <span>{t('themes.backdropOpacityValue', { value: String(backdropOpacity) })}</span>
+              <input
+                type="range"
+                min={5}
+                max={75}
+                value={backdropOpacity}
+                className={css.rangeInput}
+                onChange={(e) => { setBackdropOpacity(Number(e.target.value)) }}
+              />
+            </div>
+          </>
+        )}
+        <div
+          className={css.themePreviewCard}
+          style={{
+            borderRadius: `${bubbleRadius}px`,
+            fontFamily: narrativeFont === 'serif' ? FONT_SERIF_STACK : FONT_SANS_STACK,
+            borderColor: accentColor,
+          }}
+        >
+          <div style={{ color: accentColor, fontWeight: 600 }}>{visualPresetName}</div>
+          <div>
+            {t('themes.previewNarration')}
+            <span style={{ color: quoteColor }}>{t('themes.previewQuote')}</span>
+          </div>
+        </div>
+        <div className={css.row}>
+          <button
+            type="button"
+            className={`${css.btn} ${css.btnPrimary}`}
+            disabled={busy}
+            onClick={() => { void saveAndApplyVisualTheme() }}
+          >
+            {t('themes.applyVisual')}
           </button>
         </div>
       </div>

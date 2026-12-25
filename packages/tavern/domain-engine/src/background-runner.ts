@@ -11,12 +11,13 @@ import { createSystemMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { foldSurface, SessionSeq, tavernMessageProjections, type Session } from '@deepseek-ai/dsh-session'
 import type { TavernAssetStore, TavernWorldInfoEntry } from '@deepseek-ai/dsh-tavern-asset-library'
 import { DEFAULT_TAVERN_CONFIG, type ResolvedConfig } from './config.ts'
-import { applyMvuCommands, extractMvuUpdateRules, parseInlineMvuCommands } from './mvu-engine.ts'
+import { applyMvuCommands, extractMvuUpdateRules, formatMvuChangesForEvent, parseInlineMvuCommands } from './mvu-engine.ts'
 import { classifyAssistantFloorResponse } from './response-classifier.ts'
 import {
   computeNextMvuCommit,
   findActiveCardBinding,
   findLatestAssistantFloor,
+  indexEventsBySeq,
   resolveFoldedFloorMessage,
   resolveScenarioForSession,
   resolveSessionGuides,
@@ -26,7 +27,6 @@ import {
 } from './prompt-assembler.ts'
 import type {
   TavernCandidateItem,
-  TavernJsonValue,
   TavernPostureCharacter,
 } from './types.ts'
 
@@ -99,11 +99,12 @@ async function runBackgroundLlm(
 function buildRecentTranscriptSnippet(session: Session, config: ResolvedConfig): string {
   // oxlint-disable-next-line typescript/no-deprecated -- 提取最近几轮正文供后台任务参考
   const events = session.snapshotEvents()
+  const eventBySeq = indexEventsBySeq(events)
   const folded = foldSurface(events, [...tavernMessageProjections])
   const recentSeqs = folded.nodes.slice(-config.backgroundRecentMessages)
   const lines: string[] = []
   for (const seq of recentSeqs) {
-    const msg = resolveFoldedFloorMessage(events, folded, seq)
+    const msg = resolveFoldedFloorMessage(events, folded, seq, eventBySeq)
     if (msg === undefined || (msg.role !== 'user' && msg.role !== 'assistant')) continue
     const txt = extractMessageText(msg.content).trim()
     if (!txt) continue
@@ -484,12 +485,7 @@ export class TavernBackgroundRunner {
                 swipeIndex: commit.swipeIndex,
                 variables: commit.nextVariables,
                 summary: commit.summary,
-                changes: commit.changes.map(c => ({
-                  kind: c.kind,
-                  path: c.path,
-                  ...(c.before !== undefined ? { before: c.before as TavernJsonValue } : {}),
-                  ...(c.after !== undefined ? { after: c.after as TavernJsonValue } : {}),
-                })),
+                changes: formatMvuChangesForEvent(commit.changes),
               })
               if (commit.rejected.length > 0) {
                 this.ctx.logger('tavern').warn(

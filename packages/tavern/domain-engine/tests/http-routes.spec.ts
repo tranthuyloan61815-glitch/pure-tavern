@@ -127,13 +127,17 @@ async function boot(options: {
   const port = ctx.webServer.port!
   const call = (method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<Res> =>
     new Promise<Res>((resolve, reject) => {
-      const serialized = body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body)
+      const serialized: string | Uint8Array | undefined = body === undefined
+        ? undefined
+        : typeof body === 'string' || body instanceof Uint8Array
+          ? body
+          : JSON.stringify(body)
       const h: Record<string, string> = { host: `127.0.0.1:${port}`, ...headers }
       if (serialized !== undefined) {
         h['content-type'] = h['content-type'] ?? 'application/json'
         // An explicit header wins, so a test can declare a length the body does
         // not carry.
-        h['content-length'] = h['content-length'] || String(Buffer.byteLength(serialized))
+        h['content-length'] = h['content-length'] || String(typeof serialized === 'string' ? Buffer.byteLength(serialized) : serialized.byteLength)
       }
       const req = http.request({ hostname: '127.0.0.1', port, path, method, headers: h }, (res) => {
         const chunks: Buffer[] = []
@@ -575,10 +579,17 @@ describe('session resources', () => {
     expect(settings['promptMode']).toBe('minimal')
     expect(settings['backgroundModel']).toEqual({ provider: 'p', model: 'm' })
 
-    // A null background model clears it, and an out-of-union mode is ignored.
-    const cleared = await call('PUT', `/api/tavern/sessions/${sessionId}/settings`, {
+    // Out-of-union mode values are rejected with 400 without mutating stored settings.
+    const invalidModes = await call('PUT', `/api/tavern/sessions/${sessionId}/settings`, {
       backgroundModel: null, promptMode: 'other', mvuInjectMode: 'other',
     })
+    expect(invalidModes.status).toBe(400)
+
+    // A null background model clears it cleanly while preserving other fields.
+    const cleared = await call('PUT', `/api/tavern/sessions/${sessionId}/settings`, {
+      backgroundModel: null,
+    })
+    expect(cleared.status).toBe(200)
     const next = cleared.json['settings'] as Record<string, unknown>
     expect(next['backgroundModel']).toBeNull()
     expect(next['promptMode']).toBe('minimal')
@@ -673,5 +684,59 @@ describe('slash and AI assist', () => {
     const ran = await rig.call('POST', '/api/tavern/ai/assist', { task: 'cast', input: '正文' })
     expect(ran.status).toBe(200)
     expect(ran.json['text']).toBe('生成文本')
+  })
+})
+
+describe('extended card, script chunk, and history search routes', () => {
+  it('creates a card from scratch, uploads avatar, and exports SillyTavern V2 JSON', async () => {
+    const { call } = await boot()
+    const created = await call('POST', '/api/tavern/cards', {
+      name: '星辰守望者',
+      creator: 'Tester',
+      tags: ['奇幻', '悬疑'],
+      greetings: ['夜色微凉，欢迎来到天文台。'],
+      description: '守望星海的记录者',
+    })
+    expect(created.status).toBe(200)
+    const card = created.json['card'] as { cardId: string; name: string; hasAvatar: boolean }
+    expect(card.name).toBe('星辰守望者')
+    expect(card.hasAvatar).toBe(false)
+
+    const invalidAvatar = await call('POST', `/api/tavern/cards/${card.cardId}/avatar`, Buffer.from('not-an-image'), { 'content-type': 'application/octet-stream' })
+    expect(invalidAvatar.status).toBe(400)
+    const avatarBytes = new Uint8Array([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52])
+    const uploaded = await call('POST', `/api/tavern/cards/${card.cardId}/avatar`, avatarBytes, { 'content-type': 'application/octet-stream' })
+    expect(uploaded.status).toBe(200)
+    expect((uploaded.json['card'] as { hasAvatar: boolean }).hasAvatar).toBe(true)
+
+    const exported = await call('GET', `/api/tavern/cards/${card.cardId}/export`)
+    expect(exported.status).toBe(200)
+    expect(String(exported.json['filename'])).toContain('.card.json')
+    const exportedCard = exported.json['card'] as { spec: string; data: { name: string } }
+    expect(exportedCard.spec).toBe('chara_card_v2')
+    expect(exportedCard.data.name).toBe('星辰守望者')
+  })
+
+  it('updates script chunks via PATCH and searches session history floors', async () => {
+    const { call, sessionId } = await boot()
+    const imported = await call('POST', '/api/tavern/scripts', {
+      title: '测试剧本',
+      rawText: '第一段剧情内容\n\n第二段剧情内容',
+    })
+    const scriptId = (imported.json['script'] as { id: string }).id
+    const patched = await call('PATCH', `/api/tavern/scripts/${scriptId}`, {
+      chunks: [
+        { index: 0, title: '第一幕：起雾', text: '浓雾笼罩了古老码头。' },
+        { index: 1, title: '第二幕：钟声', text: '午夜钟声响起。' },
+      ],
+    })
+    expect(patched.status).toBe(200)
+    const updatedScript = patched.json['script'] as { chunkCount: number; chunks: Array<{ title: string }> }
+    expect(updatedScript.chunkCount).toBe(2)
+    expect(updatedScript.chunks[0]?.title).toBe('第一幕：起雾')
+
+    const emptySearch = await call('GET', `/api/tavern/sessions/${sessionId}/history-search?q=${encodeURIComponent('不存在')}`)
+    expect(emptySearch.status).toBe(200)
+    expect(Array.isArray(emptySearch.json['matches'])).toBe(true)
   })
 })

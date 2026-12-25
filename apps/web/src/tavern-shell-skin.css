@@ -1,0 +1,207 @@
+/*
+ * Pure Tavern Full-Shell Theme Skin for Native Client Mode.
+ * Enhances the entire DSH three-column shell (Left Sidebar, Center Conversation/Hero,
+ * Right Sidebar, Modals, Menus, and all Cordis Plugins) via `--dsw-alias-*` and
+ * `--dsw-specific-*` semantic tokens while preserving 100% plugin compatibility.
+ *
+ * Specificity note:
+ * - `html body` overrides `design-platform.css`'s `body` defaults cleanly even when
+ *   plugin stylesheets load asynchronously after boot.
+ * - `--tavern-accent` is seeded on `:root` so user-activated custom Tavern Themes
+ *   (which write inline CSS variables to `document.documentElement`) always win.
+ */
+
+/* ================================================================
+   LIGHT MODE — Warm Literary Atelier (暖羊皮纸文学工坊)
+   ================================================================ */
+html body {
+  --tavern-accent-default: #a46226;
+
+  --dsw-alias-bg-base: #f8f4ec;
+  --dsw-alias-bg-layer-1: #f3ede2;
+  --dsw-alias-bg-layer-2: #fcf9f2;
+  --dsw-alias-bg-layer-3: #ebe3d5;
+  --dsw-alias-bg-module-platform: #f2ece0;
+  --dsw-alias-bg-multi-select: #efe8da;
+  --dsw-alias-bg-overlay: #e8dfd0;
+  --dsw-alias-bg-document-preview: #efe9dd;
+
+  --dsw-alias-border-l1: rgba(94, 70, 42, 0.06);
+  --dsw-alias-border-l2: rgba(94, 70, 42, 0.13);
+  --dsw-alias-border-l2-darkmode-thin: rgba(94, 70, 42, 0.13);
+  --dsw-alias-border-l3: rgba(94, 70, 42, 0.18);
+  --dsw-alias-border-l4: rgba(94, 70, 42, 0.25);
+  --dsw-alias-border-selected: rgba(164, 98, 38, 0.48);
+
+  --dsw-alias-label-primary: #251f18;
+  --dsw-alias-label-primary-dimmed: #322a21;
+  --dsw-alias-label-secondary: #5e5143;
+  --dsw-alias-label-tertiary: #887968;
+  --dsw-alias-label-caption: #9b8c7a;
+
+  --dsw-alias-brand-primary: #2e2318;
+  --dsw-alias-brand-text: #2e2318;
+  --dsw-alias-button-primary-fill: #2e2318;
+  --dsw-alias-button-primary-hover: #493725;
+  --dsw-alias-button-elevated-fill: #fffdf9;
+  --dsw-alias-button-floating-fill: #fffdf9;
+  --dsw-alias-button-floating-hover: #f3ece0;
+
+  --dsw-alias-card-fill: #fcf9f2;
+  --dsw-alias-card-fill-hover: #f5efe3;
+  --dsw-alias-interactive-bg-hover: rgba(112, 78, 42, 0.065);
+  --dsw-alias-interactive-bg-hover-solid: #efe8db;
+  --dsw-alias-interactive-bg-active: rgba(164, 98, 38, 0.12);
+  --dsw-alias-interactive-bg-hover-accent: rgba(164, 98, 38, 0.16);
+
+  --dsw-alias-state-business-primary: var(--tavern-accent, var(--tavern-accent-default));
+  --dsw-alias-state-business-tertiary: rgba(164, 98, 38, 0.12);
+  --dsw-alias-link: var(--tavern-accent, var(--tavern-accent-default));
+  --dsw-alias-markdown-code-block: #f2ece0;
+  --dsw-alias-markdown-code-block-banner: #eae2d3;
+  --dsw-alias-markdown-inline-code: #efe7d8;
+
+  --dsw-specific-sidebar-fill: #efe9dd;
+  --dsw-specific-sidebar-nav-item-active: rgba(164, 98, 38, 0.12);
+  --dsw-specific-sidebar-nav-item-active-accent: rgba(164, 98, 38, 0.18);
+  --dsw-specific-input-major: #fffdf9;
+  --dsw-specific-bubble: #efe5d4;
+  --dsw-specific-bubble-highlight: #e5d4bb;
+  --dsw-specific-selector: #f2ece0;
+  --dsw-specific-tip: #f2ece0;
+  --dsw-menu-surface-fill: rgba(252, 249, 242, 0.88);
+  --dsw-alias-menu-group-header-fill: rgba(245, 239, 228, 0.96);
+  --dsw-specific-menu: var(--dsw-menu-surface-fill);
+
+  --dsw-alias-scrollbar-bg-l1: rgba(122, 98, 70, 0.22);
+  --dsw-alias-scrollbar-bg-l2: rgba(122, 98, 70, 0.26);
+  --dsw-alias-scrollbar-hover-l1: rgba(164, 98, 38, 0.45);
+  --dsw-alias-scrollbar-hover-l2: rgba(164, 98, 38, 0.48);
+}
+
+/* ================================================================
+   DARK MODE — Nocturne Obsidian Tavern (暗夜墨玉酒馆)
+   ================================================================ */
+html body[data-ds-dark-theme] {
+  --tavern-accent-default: #dfa85b;
+
+  --dsw-alias-bg-base: #0e1218;
+  --dsw-alias-bg-layer-1: #131922;
+  --dsw-alias-bg-layer-2: #18202c;
+  --dsw-alias-bg-layer-3: #202a39;
+  --dsw-alias-bg-module-platform: #161d27;
+  --dsw-alias-bg-multi-select: #19212d;
+  --dsw-alias-bg-overlay: #222d3d;
+  --dsw-alias-bg-document-preview: #0d1117;
+
+  --dsw-alias-border-l1: rgba(226, 198, 152, 0.06);
+  --dsw-alias-border-l2: rgba(226, 198, 152, 0.13);
+  --dsw-alias-border-l2-darkmode-thin: rgba(226, 198, 152, 0.08);
+  --dsw-alias-border-l3: rgba(226, 198, 152, 0.18);
+  --dsw-alias-border-l4: rgba(226, 198, 152, 0.26);
+  --dsw-alias-border-selected: rgba(223, 168, 91, 0.52);
+
+  --dsw-alias-label-primary: #f2ece2;
+  --dsw-alias-label-primary-dimmed: #e3dbce;
+  --dsw-alias-label-secondary: #b5becc;
+  --dsw-alias-label-tertiary: #8490a3;
+  --dsw-alias-label-caption: #6c7789;
+  --dsw-alias-label-primary-inverted: #14100a;
+  --dsw-alias-label-primary-foreground: #14100a;
+
+  --dsw-alias-brand-primary: #dfa85b;
+  --dsw-alias-brand-text: #f2ece2;
+  --dsw-alias-button-primary-fill: #dfa85b;
+  --dsw-alias-button-primary-hover: #eab971;
+  --dsw-alias-button-elevated-fill: #1b2432;
+  --dsw-alias-button-floating-fill: #171f2b;
+  --dsw-alias-button-floating-hover: #212c3c;
+
+  --dsw-alias-card-fill: #151c27;
+  --dsw-alias-card-fill-hover: #1c2635;
+  --dsw-alias-interactive-bg-hover: rgba(226, 198, 152, 0.075);
+  --dsw-alias-interactive-bg-hover-solid: #1c2533;
+  --dsw-alias-interactive-bg-active: rgba(223, 168, 91, 0.15);
+  --dsw-alias-interactive-bg-hover-accent: rgba(223, 168, 91, 0.22);
+
+  --dsw-alias-state-business-primary: var(--tavern-accent, var(--tavern-accent-default));
+  --dsw-alias-state-business-tertiary: rgba(223, 168, 91, 0.16);
+  --dsw-alias-link: var(--tavern-accent, var(--tavern-accent-default));
+  --dsw-alias-markdown-code-block: #11161e;
+  --dsw-alias-markdown-code-block-banner: #18202c;
+  --dsw-alias-markdown-inline-code: #1c2533;
+
+  --dsw-specific-sidebar-fill: #0a0d12;
+  --dsw-specific-sidebar-nav-item-active: rgba(223, 168, 91, 0.15);
+  --dsw-specific-sidebar-nav-item-active-accent: rgba(223, 168, 91, 0.22);
+  --dsw-specific-input-major: #141b26;
+  --dsw-specific-bubble: #1b2433;
+  --dsw-specific-bubble-highlight: #253145;
+  --dsw-specific-selector: #192230;
+  --dsw-specific-tip: #192230;
+  --dsw-menu-surface-fill: rgba(20, 27, 38, 0.86);
+  --dsw-alias-menu-group-header-fill: rgba(24, 32, 44, 0.96);
+  --dsw-specific-menu: var(--dsw-menu-surface-fill);
+
+  --dsw-alias-scrollbar-bg-l1: rgba(164, 154, 138, 0.22);
+  --dsw-alias-scrollbar-bg-l2: rgba(164, 154, 138, 0.30);
+  --dsw-alias-scrollbar-hover-l1: rgba(223, 168, 91, 0.46);
+  --dsw-alias-scrollbar-hover-l2: rgba(223, 168, 91, 0.54);
+}
+
+/* ================================================================
+   ATMOSPHERIC SURFACE POLISH & THEATER BACKDROP (Plugin-safe)
+   ================================================================ */
+html body [data-slot='main'] {
+  position: relative;
+  isolation: isolate;
+  background:
+    radial-gradient(ellipse 68% 36% at 50% 0%, color-mix(in srgb, var(--tavern-accent, #a46226) 8%, transparent) 0%, transparent 72%),
+    var(--dsw-alias-bg-base);
+}
+
+html body[data-ds-dark-theme] [data-slot='main'] {
+  background:
+    radial-gradient(ellipse 64% 34% at 50% 0%, color-mix(in srgb, var(--tavern-accent, #dfa85b) 10%, transparent) 0%, transparent 70%),
+    var(--dsw-alias-bg-base);
+}
+
+/* Live custom theater backdrop image uploaded in Visual Theme Workshop */
+html body [data-slot='main']::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background-image: var(--tavern-bg-image, none);
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+  filter: blur(var(--tavern-bg-blur, 12px));
+  opacity: var(--tavern-bg-opacity, 0);
+  transform: scale(1.04);
+  transition: opacity 220ms ease, filter 220ms ease;
+}
+
+/* Narrative typography: `article` covers rich HTML segments; `[data-chat-flow]` covers
+ * CSS-Modules MarkdownText blocks (which have no global `.ds-markdown` class). */
+html body [data-slot='main'] article,
+html body [data-slot='main'] [data-chat-flow] {
+  font-family: var(--tavern-narrative-font, inherit);
+}
+
+/* Dialogue quote highlight: emphasis (`*…*`/`_…_`) and blockquotes in CSS-Modules
+ * MarkdownText blocks (`[data-chat-flow]`) and rich HTML segments (`article`). */
+html body [data-slot='main'] [data-chat-flow] :is(em, blockquote),
+html body [data-slot='main'] article :is(em, blockquote) {
+  color: var(--tavern-quote-color, inherit);
+}
+
+/* Bubble radius preference from Visual Theme Workshop: applies to user message bubbles
+ * and tavern card/greeting surfaces (CSS Modules resolve `[class*='bubble']` against the
+ * hashed `UserMessageBubble` class). */
+html body [class*='bubble'],
+html body [data-tavern-card],
+html body [data-tavern-greeting] {
+  border-radius: var(--tavern-bubble-radius, var(--dsw-radius-xl));
+}

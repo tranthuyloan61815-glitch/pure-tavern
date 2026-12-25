@@ -27,7 +27,7 @@ import { SessionSeq, type Session } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-tavern-asset-library'
 import type {} from '@deepseek-ai/dsh-workspace'
 import { registerTavernHttpRoutes } from './http-routes.ts'
-import { parseInlineMvuCommands } from './mvu-engine.ts'
+import { formatMvuChangesForEvent, parseInlineMvuCommands } from './mvu-engine.ts'
 import { extractPresetSamplingOverrides } from './preset-engine.ts'
 import { classifyAssistantFloorResponse } from './response-classifier.ts'
 import {
@@ -43,7 +43,6 @@ import {
 import { TavernBackgroundRunner } from './background-runner.ts'
 import { ConfigSchema, type Config } from './config.ts'
 import { ROLEPLAY_AGENT_PRESET_ID, SCENARIO_CREATOR_PRESET_ID } from './preset-ids.ts'
-import type { TavernJsonValue } from './types.ts'
 
 export type * from './types.ts'
 
@@ -151,12 +150,7 @@ export class TavernDomainService extends Service {
             ...(floor !== null ? { swipeIndex: commit.swipeIndex } : {}),
             variables: commit.nextVariables,
             summary: `Macro assignment: ${commit.summary}`,
-            changes: commit.changes.map(c => ({
-              kind: c.kind,
-              path: c.path,
-              ...(c.before !== undefined ? { before: c.before as TavernJsonValue } : {}),
-              ...(c.after !== undefined ? { after: c.after as TavernJsonValue } : {}),
-            })),
+            changes: formatMvuChangesForEvent(commit.changes),
           })
         },
         onTimedState: (state, prevTimed) => {
@@ -264,12 +258,7 @@ export class TavernDomainService extends Service {
             swipeIndex: commit.swipeIndex,
             variables: commit.nextVariables,
             summary: commit.summary,
-            changes: commit.changes.map(c => ({
-              kind: c.kind,
-              path: c.path,
-              ...(c.before !== undefined ? { before: c.before as TavernJsonValue } : {}),
-              ...(c.after !== undefined ? { after: c.after as TavernJsonValue } : {}),
-            })),
+            changes: formatMvuChangesForEvent(commit.changes),
           })
           if (commit.rejected.length > 0) {
             ctx.logger('tavern').warn(

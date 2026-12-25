@@ -1198,4 +1198,34 @@ describe('assembleTavernMessages: tail blocks', () => {
     expect(preview.damperTriggered).toBe(true)
     await ctx.fiber.dispose()
   })
+  it('includes preview text with configurable previewLimit truncation', async () => {
+    const { ctx, session, store } = await boot('s-preview-text')
+    const longText = '长设定段落。'.repeat(5000)
+    const card = await store.importCardBuffer(Buffer.from(JSON.stringify({
+      name: 'Lin', description: longText, first_mes: '开场',
+    })))
+    const preset = await store.upsertPreset({ name: 'Preview Text Preset', mergeSystemMessages: false })
+    session.append('tavern/card-bound', {
+      cardId: card.cardId, cardName: card.name, cardRevisionId: card.cardRevisionId,
+      greetings: [...card.greetings], initialGreetingIndex: 0, presetId: preset.id,
+    })
+
+    const defaultPreview = await inspectTavernPromptAssembly({
+      session, assetStore: store, config: DEFAULT_TAVERN_CONFIG,
+    })
+    const described = defaultPreview.messages.find(m => m.preview?.includes('长设定段落'))
+    expect(described?.preview?.length).toBe(20_000)
+    expect(described?.chars).toBeGreaterThan(20_000)
+
+    const fullPreview = await inspectTavernPromptAssembly({
+      session, assetStore: store, config: DEFAULT_TAVERN_CONFIG, previewLimit: 0,
+    })
+    expect(fullPreview.messages.some(m => (m.preview?.length ?? 0) > 20_000)).toBe(true)
+
+    const tinyPreview = await inspectTavernPromptAssembly({
+      session, assetStore: store, config: DEFAULT_TAVERN_CONFIG, previewLimit: 50,
+    })
+    expect(tinyPreview.messages.every(m => (m.preview?.length ?? 0) <= 50)).toBe(true)
+    await ctx.fiber.dispose()
+  })
 })

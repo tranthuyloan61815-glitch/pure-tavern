@@ -35,6 +35,7 @@ import { applyMvuCommands, parseInlineMvuCommands, stripMvuProtocolBlocks, toTav
 import {
   deriveSessionMvuProjection,
   findLatestAssistantFloor,
+  indexEventsBySeq,
   inspectTavernPromptAssembly,
   resolveFoldedFloorMessage,
   resolveLatestBackgroundStatus,
@@ -162,6 +163,11 @@ function asOptionalNumber(v: unknown): number | undefined {
 /** Read an optional boolean field, rejecting anything else. */
 function asOptionalBoolean(v: unknown): boolean | undefined {
   return typeof v === 'boolean' ? v : undefined
+}
+
+/** Validate the PNG signature (`avatars/<id>.png` and `GET .../avatar` serve `image/png`). */
+function isSupportedAvatarImage(raw: Buffer): boolean {
+  return raw.length >= 8 && raw.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]))
 }
 
 /** Read an optional string field, rejecting anything else. */
@@ -728,6 +734,44 @@ export function registerTavernHttpRoutes(
             sendJson(res, 200, { card })
             return
           }
+          if (method === 'POST' && segs.length === 1) {
+            const body = await readBoundedJson(req, res)
+            if (body === null) return
+            const name = asOptionalString(body['name'])?.trim()
+            if (name === undefined || name === '') {
+              sendJson(res, 400, { code: 'BAD_REQUEST', error: 'name required' })
+              return
+            }
+            const greetings = asOptionalStringArray(body['greetings'])?.filter(g => g.trim() !== '') ?? []
+            const firstMes = greetings[0] ?? asString(body['first_mes'], '')
+            const altGreetings = greetings.length > 1 ? greetings.slice(1) : []
+            const v2Payload = {
+              spec: 'chara_card_v2',
+              spec_version: '2.0',
+              data: {
+                name,
+                description: asString(body['description'], ''),
+                personality: asString(body['personality'], ''),
+                scenario: asString(body['scenario'], ''),
+                first_mes: firstMes,
+                mes_example: asString(body['mes_example'], ''),
+                creator_notes: asString(body['creator_notes'], ''),
+                system_prompt: asString(body['system_prompt'], ''),
+                post_history_instructions: asString(body['post_history_instructions'], ''),
+                alternate_greetings: altGreetings,
+                tags: asOptionalStringArray(body['tags']) ?? [],
+                creator: asString(body['creator'], ''),
+                character_version: '1.0',
+                extensions: {},
+              },
+            }
+            const card = await assetStore.importCardBuffer(
+              Buffer.from(JSON.stringify(v2Payload), 'utf8'),
+              `${name}.json`,
+            )
+            sendJson(res, 200, { card })
+            return
+          }
           if (method === 'GET' && segs.length === 3 && seg2 === 'avatar') {
             const png = await assetStore.getCardAvatar(seg1)
             if (png === null) { res.statusCode = 404; res.end(); return }
@@ -735,6 +779,49 @@ export function registerTavernHttpRoutes(
             res.setHeader('content-type', 'image/png')
             res.setHeader('cache-control', 'private, max-age=300')
             res.end(png)
+            return
+          }
+          if (method === 'POST' && segs.length === 3 && seg2 === 'avatar') {
+            let raw: Buffer
+            try { raw = await readBoundedBody(req) }
+            catch (err: unknown) {
+              /* v8 ignore start -- the bounded reader raises only its cap error */
+              if (err instanceof BodyTooLargeError) { sendJson(res, 413, { code: 'PAYLOAD_TOO_LARGE', error: err.message }); return }
+              sendJson(res, 400, { error: 'INVALID_BODY' }); return
+              /* v8 ignore stop */
+            }
+            if (raw.byteLength === 0) {
+              sendJson(res, 400, { code: 'BAD_REQUEST', error: 'Empty avatar image' })
+              return
+            }
+            if (!isSupportedAvatarImage(raw)) {
+              sendJson(res, 400, { code: 'BAD_REQUEST', error: 'Avatar must be a PNG image (JPEG/WebP are converted in the browser)' })
+              return
+            }
+            const card = await assetStore.setCardAvatar(seg1, raw)
+            if (card === null) { sendJson(res, 404, { error: 'CARD_NOT_FOUND' }); return }
+            sendJson(res, 200, { card })
+            return
+          }
+          if (method === 'GET' && segs.length === 3 && seg2 === 'export') {
+            const card = await assetStore.getCard(seg1)
+            if (card === null) { sendJson(res, 404, { error: 'CARD_NOT_FOUND' }); return }
+            const exported = {
+              spec: 'chara_card_v2',
+              spec_version: '2.0',
+              data: {
+                ...card.data,
+                name: card.name,
+                creator: card.creator,
+                tags: [...card.tags],
+                first_mes: card.greetings[0] ?? card.data.first_mes,
+                alternate_greetings: card.greetings.slice(1),
+              },
+            }
+            sendJson(res, 200, {
+              filename: `${card.name.replace(/[^\p{L}\p{N}_-]+/gu, '_') || card.cardId}.card.json`,
+              card: exported,
+            })
             return
           }
           if (method === 'POST' && segs.length === 2 && seg1 === 'import') {
@@ -1053,11 +1140,40 @@ export function registerTavernHttpRoutes(
             const body = await readBoundedJson(req, res)
             if (body === null) return
             const title = asOptionalString(body['title'])
-            if (title === undefined || title.trim() === '') {
-              sendJson(res, 400, { code: 'BAD_REQUEST', error: 'title required' })
+            const rawChunks = body['chunks']
+            let chunks: Array<{ readonly index: number; readonly title: string; readonly text: string }> | undefined
+            if (rawChunks !== undefined) {
+              if (!Array.isArray(rawChunks) || rawChunks.length === 0) {
+                sendJson(res, 400, { code: 'BAD_REQUEST', error: 'chunks must be a non-empty array' })
+                return
+              }
+              chunks = []
+              for (let i = 0; i < rawChunks.length; i += 1) {
+                const entry: unknown = rawChunks[i]
+                if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) {
+                  sendJson(res, 400, { code: 'BAD_REQUEST', error: 'Invalid chunk object' })
+                  return
+                }
+                const rec = entry as Record<string, unknown>
+                if (typeof rec['text'] !== 'string') {
+                  sendJson(res, 400, { code: 'BAD_REQUEST', error: 'chunk text must be a string' })
+                  return
+                }
+                chunks.push({
+                  index: i,
+                  title: typeof rec['title'] === 'string' && rec['title'].trim() !== '' ? rec['title'].trim() : `Part ${String(i + 1)}`,
+                  text: rec['text'],
+                })
+              }
+            }
+            if ((title === undefined || title.trim() === '') && chunks === undefined) {
+              sendJson(res, 400, { code: 'BAD_REQUEST', error: 'title or chunks required' })
               return
             }
-            const script = await assetStore.updateScript(seg1, { title })
+            const script = await assetStore.updateScript(seg1, {
+              ...(title !== undefined && title.trim() !== '' ? { title } : {}),
+              ...(chunks !== undefined ? { chunks } : {}),
+            })
             if (script === null) { sendJson(res, 404, { error: 'SCRIPT_NOT_FOUND' }); return }
             sendJson(res, 200, { script })
             return
@@ -1318,12 +1434,21 @@ export function registerTavernHttpRoutes(
             const activeAgentModel = ctx.get('agents')?.get(session.id)?.model.current()
               ?? ctx.get('agentDefaultModel')?.currentSelection()
             const draftUserMessage = url.searchParams.get('draft') ?? undefined
+            const previewLimitParam = url.searchParams.get('previewLimit')
+            const parsedPreviewLimit = previewLimitParam === null ? undefined : Number(previewLimitParam)
+            const previewLimit = parsedPreviewLimit !== undefined
+              && Number.isFinite(parsedPreviewLimit)
+              && parsedPreviewLimit >= 0
+              && parsedPreviewLimit <= 2_000_000
+              ? parsedPreviewLimit
+              : undefined
             const preview = await inspectTavernPromptAssembly({
               session,
               assetStore,
               config,
               scenario,
               ...(draftUserMessage !== undefined && draftUserMessage.trim() !== '' ? { draftUserMessage } : {}),
+              ...(previewLimit !== undefined ? { previewLimit } : {}),
               ...(activeAgentModel !== undefined ? {
                 activeModel: {
                   provider: activeAgentModel.provider,
@@ -1385,30 +1510,50 @@ export function registerTavernHttpRoutes(
             if (session === undefined) { sendJson(res, 404, { error: 'SESSION_NOT_FOUND' }); return }
             const body = await readBoundedJson(req, res)
             if (body === null) return
-            const bgRaw = body['backgroundModel']
-            const backgroundModel = bgRaw === null
-              ? null
-              : typeof bgRaw === 'object' && !Array.isArray(bgRaw)
-                && typeof (bgRaw as Record<string, unknown>)['provider'] === 'string'
-                && typeof (bgRaw as Record<string, unknown>)['model'] === 'string'
-                ? {
-                  provider: String((bgRaw as Record<string, unknown>)['provider']),
-                  model: String((bgRaw as Record<string, unknown>)['model']),
+            const readMvuInjectMode = (v: unknown): 'summary' | 'display-only' | undefined =>
+              v === 'summary' || v === 'display-only' ? v : undefined
+            const readPromptMode = (v: unknown): 'full' | 'high-freedom' | 'minimal' | undefined =>
+              v === 'full' || v === 'high-freedom' || v === 'minimal' ? v : undefined
+            const readBackgroundModel = (v: unknown): { readonly provider: string; readonly model: string } | null | undefined => {
+              if (v === null) return null
+              if (v !== undefined && typeof v === 'object' && !Array.isArray(v)) {
+                const rec = v as Record<string, unknown>
+                if (typeof rec['provider'] === 'string' && typeof rec['model'] === 'string') {
+                  return { provider: rec['provider'], model: rec['model'] }
                 }
-                : undefined
-            const promptMode = body['promptMode']
+              }
+              return undefined
+            }
+            const rejected = rejectedFields(body, [
+              { name: 'autoCandidates', read: asOptionalBoolean },
+              { name: 'mvuInjectMode', read: readMvuInjectMode },
+              { name: 'promptMode', read: readPromptMode },
+              { name: 'injectWorldInfo', read: asOptionalBoolean },
+              { name: 'injectPreset', read: asOptionalBoolean },
+              { name: 'injectPosture', read: asOptionalBoolean },
+              { name: 'injectGuides', read: asOptionalBoolean },
+              { name: 'backgroundModel', read: readBackgroundModel },
+            ])
+            if (rejected.length > 0) {
+              sendJson(res, 400, { code: 'BAD_REQUEST', error: `Invalid field(s): ${rejected.join(', ')}` })
+              return
+            }
+            const autoCandidates = asOptionalBoolean(body['autoCandidates'])
+            const mvuInjectMode = readMvuInjectMode(body['mvuInjectMode'])
+            const promptMode = readPromptMode(body['promptMode'])
+            const injectWorldInfo = asOptionalBoolean(body['injectWorldInfo'])
+            const injectPreset = asOptionalBoolean(body['injectPreset'])
+            const injectPosture = asOptionalBoolean(body['injectPosture'])
+            const injectGuides = asOptionalBoolean(body['injectGuides'])
+            const backgroundModel = readBackgroundModel(body['backgroundModel'])
             session.append('tavern/settings-updated', {
-              ...(typeof body['autoCandidates'] === 'boolean' ? { autoCandidates: body['autoCandidates'] } : {}),
-              ...(body['mvuInjectMode'] === 'summary' || body['mvuInjectMode'] === 'display-only'
-                ? { mvuInjectMode: body['mvuInjectMode'] }
-                : {}),
-              ...(promptMode === 'full' || promptMode === 'high-freedom' || promptMode === 'minimal'
-                ? { promptMode }
-                : {}),
-              ...(typeof body['injectWorldInfo'] === 'boolean' ? { injectWorldInfo: body['injectWorldInfo'] } : {}),
-              ...(typeof body['injectPreset'] === 'boolean' ? { injectPreset: body['injectPreset'] } : {}),
-              ...(typeof body['injectPosture'] === 'boolean' ? { injectPosture: body['injectPosture'] } : {}),
-              ...(typeof body['injectGuides'] === 'boolean' ? { injectGuides: body['injectGuides'] } : {}),
+              ...(autoCandidates !== undefined ? { autoCandidates } : {}),
+              ...(mvuInjectMode !== undefined ? { mvuInjectMode } : {}),
+              ...(promptMode !== undefined ? { promptMode } : {}),
+              ...(injectWorldInfo !== undefined ? { injectWorldInfo } : {}),
+              ...(injectPreset !== undefined ? { injectPreset } : {}),
+              ...(injectPosture !== undefined ? { injectPosture } : {}),
+              ...(injectGuides !== undefined ? { injectGuides } : {}),
               ...(backgroundModel !== undefined ? { backgroundModel } : {}),
               updatedAt: Date.now(),
             })
@@ -1422,6 +1567,7 @@ export function registerTavernHttpRoutes(
             if (session === undefined) { sendJson(res, 404, { error: 'SESSION_NOT_FOUND' }); return }
             // oxlint-disable-next-line typescript/no-deprecated -- 导出纯净故事 Markdown
             const events = session.snapshotEvents()
+            const eventBySeq = indexEventsBySeq(events)
             const scenario = await resolveScenarioForSession(ctx.get('workspaceRegistry')?.list(), session, assetStore)
             const assets = await resolveSessionTavernAssets(events, assetStore, scenario)
             const charName = assets.card?.name ?? scenario?.title ?? 'Character'
@@ -1429,7 +1575,7 @@ export function registerTavernHttpRoutes(
             const folded = foldSurface(events, [...tavernMessageProjections])
             const paragraphs: string[] = [`# ${scenario?.title ?? charName}\n`]
             for (const seq of folded.nodes) {
-              const msg = resolveFoldedFloorMessage(events, folded, seq)
+              const msg = resolveFoldedFloorMessage(events, folded, seq, eventBySeq)
               if (msg === undefined || (msg.role !== 'user' && msg.role !== 'assistant')) continue
               if (msg.role === 'user' && msg.source.kind !== 'user') continue
               const raw = msg.content.map(c => c.type === 'text' ? c.text : '').join('')
@@ -1446,6 +1592,53 @@ export function registerTavernHttpRoutes(
             const markdown = paragraphs.join('\n\n---\n\n') + '\n'
             const safeTitle = (scenario?.title ?? charName).replace(/[\\/:*?"<>|]+/g, '_')
             sendJson(res, 200, { filename: `${safeTitle}.md`, markdown })
+            return
+          }
+
+          if (resource === 'history-search' && method === 'GET') {
+            const session = ctx.sessions.get(sessionId)
+            if (session === undefined) { sendJson(res, 404, { error: 'SESSION_NOT_FOUND' }); return }
+            const q = (url.searchParams.get('q') ?? '').trim().toLowerCase()
+            const rawLimit = Number(url.searchParams.get('limit') ?? '20')
+            const limit = Number.isFinite(rawLimit) ? Math.min(50, Math.max(1, Math.floor(rawLimit))) : 20
+            // oxlint-disable-next-line typescript/no-deprecated -- 按需检索本局可见楼层正文
+            const events = session.snapshotEvents()
+            const eventBySeq = indexEventsBySeq(events)
+            const folded = foldSurface(events, [...tavernMessageProjections])
+            const matches: Array<{ floor: number; seq: number; role: string; snippet: string }> = []
+            let floorNo = 0
+            for (const seq of folded.nodes) {
+              const msg = resolveFoldedFloorMessage(events, folded, seq, eventBySeq)
+              if (msg === undefined || (msg.role !== 'user' && msg.role !== 'assistant')) continue
+              if (msg.role === 'user' && msg.source.kind !== 'user') continue
+              floorNo += 1
+              const raw = msg.content.map(c => c.type === 'text' ? c.text : '').join('')
+              const clean = (msg.role === 'assistant' ? stripMvuProtocolBlocks(raw) : raw).trim()
+              if (!clean) continue
+              if (q !== '') {
+                const idx = clean.toLowerCase().indexOf(q)
+                if (idx < 0) continue
+                const start = Math.max(0, idx - 60)
+                const end = Math.min(clean.length, idx + q.length + 140)
+                matches.push({
+                  floor: floorNo,
+                  seq,
+                  role: msg.role,
+                  snippet: (start > 0 ? '…' : '') + clean.slice(start, end) + (end < clean.length ? '…' : ''),
+                })
+              } else {
+                matches.push({
+                  floor: floorNo,
+                  seq,
+                  role: msg.role,
+                  snippet: clean.length > 180 ? `${clean.slice(0, 180)}…` : clean,
+                })
+              }
+            }
+            sendJson(res, 200, {
+              totalFloors: floorNo,
+              matches: matches.reverse().slice(0, limit),
+            })
             return
           }
 

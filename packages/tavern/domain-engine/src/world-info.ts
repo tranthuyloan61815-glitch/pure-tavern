@@ -41,46 +41,93 @@ export interface EvaluateWorldInfoOptions {
   readonly config?: ResolvedConfig | undefined
 }
 
-function matchesKeyword(haystack: string, rawKey: string, entry: TavernWorldInfoEntry): boolean {
+const MAX_WI_REGEX_CACHE_SIZE = 512
+const keywordRegexCache = new Map<string, RegExp | null>()
+const wholeWordRegexCache = new Map<string, RegExp>()
+
+function wiCacheSet<T>(cache: Map<string, T>, key: string, value: T): T {
+  if (cache.size >= MAX_WI_REGEX_CACHE_SIZE) {
+    const oldest = cache.keys().next().value
+    if (oldest !== undefined) cache.delete(oldest)
+  }
+  cache.set(key, value)
+  return value
+}
+
+function getCompiledKeywordRegex(key: string): RegExp | null {
+  if (keywordRegexCache.has(key)) {
+    const cached = keywordRegexCache.get(key) ?? null
+    if (cached !== null) cached.lastIndex = 0
+    return cached
+  }
+  const last = key.lastIndexOf('/')
+  const pattern = key.slice(1, last)
+  // A card-authored keyword is user input that runs against every scanned
+  // message, so it gets the same backtracking guard as regex rules.
+  if (hasCatastrophicBacktracking(pattern)) return wiCacheSet(keywordRegexCache, key, null)
+  try {
+    return wiCacheSet(keywordRegexCache, key, new RegExp(pattern, key.slice(last + 1)))
+  } catch {
+    // A card-authored keyword that is not a valid regex simply never matches;
+    // the entry stays inactive rather than failing the whole evaluation.
+    return wiCacheSet(keywordRegexCache, key, null)
+  }
+}
+
+function getWholeWordRegex(needle: string): RegExp {
+  const cached = wholeWordRegexCache.get(needle)
+  if (cached !== undefined) return cached
+  return wiCacheSet(
+    wholeWordRegexCache,
+    needle,
+    new RegExp(`(?<![\\p{L}\\p{N}_])${escapeRegExpLiteral(needle)}(?![\\p{L}\\p{N}_])`, 'u'),
+  )
+}
+
+interface ScannedCorpus {
+  readonly raw: string
+  lower(): string
+}
+
+function createScannedCorpus(raw: string): ScannedCorpus {
+  let cachedLower: string | undefined
+  return {
+    raw,
+    lower(): string {
+      if (cachedLower === undefined) cachedLower = raw.toLowerCase()
+      return cachedLower
+    },
+  }
+}
+
+function matchesKeyword(corpus: ScannedCorpus, rawKey: string, entry: TavernWorldInfoEntry): boolean {
   const key = rawKey.trim()
   if (!key) return false
   if (key.startsWith('/') && key.lastIndexOf('/') > 0) {
-    const last = key.lastIndexOf('/')
-    // A card-authored keyword is user input that runs against every scanned
-    // message, so it gets the same backtracking guard as regex rules.
-    if (hasCatastrophicBacktracking(key.slice(1, last))) return false
-    try {
-      const re = new RegExp(key.slice(1, last), key.slice(last + 1))
-      return re.test(haystack)
-    } catch {
-      // A card-authored keyword that is not a valid regex simply never matches;
-      // the entry stays inactive rather than failing the whole evaluation.
-      return false
-    }
+    const re = getCompiledKeywordRegex(key)
+    return re !== null && re.test(corpus.raw)
   }
-  const source = entry.caseSensitive ? haystack : haystack.toLowerCase()
+  const source = entry.caseSensitive ? corpus.raw : corpus.lower()
   const needle = entry.caseSensitive ? key : key.toLowerCase()
   if (!entry.matchWholeWords) return source.includes(needle)
-  const re = new RegExp(`(?<![\\p{L}\\p{N}_])${escapeRegExpLiteral(needle)}(?![\\p{L}\\p{N}_])`, 'u')
-  return re.test(source)
+  return getWholeWordRegex(needle).test(source)
 }
 
-function entryMatchesCorpus(entry: TavernWorldInfoEntry, corpus: string): boolean {
+function entryMatchesCorpus(entry: TavernWorldInfoEntry, corpus: ScannedCorpus): boolean {
   if (entry.keys.length === 0) return false
   const primaryMatch = entry.keys.some(k => matchesKeyword(corpus, k, entry))
   if (!primaryMatch) return false
   if (!entry.selective || entry.secondaryKeys.length === 0) return true
 
-  const hits = entry.secondaryKeys.map(k => matchesKeyword(corpus, k, entry))
   switch (entry.selectiveLogic) {
     case 0: // AND_ANY: at least one secondary key present
-      return hits.some(Boolean)
+      return entry.secondaryKeys.some(k => matchesKeyword(corpus, k, entry))
     case 1: // NOT_ALL: true unless every secondary key matches
-      return !hits.every(Boolean)
+      return !entry.secondaryKeys.every(k => matchesKeyword(corpus, k, entry))
     case 2: // NOT_ANY: true when no secondary key matches
-      return !hits.some(Boolean)
+      return !entry.secondaryKeys.some(k => matchesKeyword(corpus, k, entry))
     case 3: // AND_ALL: every secondary key must match
-      return hits.every(Boolean)
+      return entry.secondaryKeys.every(k => matchesKeyword(corpus, k, entry))
     default:
       return true
   }
@@ -116,15 +163,22 @@ export function evaluateWorldInfo(opts: EvaluateWorldInfoOptions): WorldInfoEval
     }
   }
 
-  const corpusFor = (depthLimit: number, extraTexts: readonly string[]): string => {
-    const recent = depthLimit <= 0 ? [] : opts.messages.slice(-depthLimit)
-    return [...recent, ...extraTexts].join('\n')
+  const pass0CorpusByDepth = new Map<number, ScannedCorpus>()
+  const getPass0Corpus = (depthLimit: number): ScannedCorpus => {
+    const effectiveDepth = depthLimit <= 0 ? 0 : Math.min(depthLimit, opts.messages.length)
+    const cached = pass0CorpusByDepth.get(effectiveDepth)
+    if (cached !== undefined) return cached
+    const recent = effectiveDepth === 0 ? [] : opts.messages.slice(-effectiveDepth)
+    const created = createScannedCorpus(recent.join('\n'))
+    pass0CorpusByDepth.set(effectiveDepth, created)
+    return created
   }
 
   let newlyActivated: TavernWorldInfoEntry[] = []
   for (let pass = 0; pass <= maxRecursion; pass++) {
     const recursionTexts = pass === 0 ? [] : newlyActivated.filter(e => !e.preventRecursion).map(e => e.content)
     if (pass > 0 && recursionTexts.length === 0) break
+    const recursionCorpus = pass > 0 ? createScannedCorpus(recursionTexts.join('\n')) : undefined
     const stepNew: TavernWorldInfoEntry[] = []
 
     for (const entry of enabled) {
@@ -139,8 +193,7 @@ export function evaluateWorldInfo(opts: EvaluateWorldInfoOptions): WorldInfoEval
 
       let matched = entry.constant || isStickyActive
       if (!matched) {
-        const depthLimit = entry.scanDepth ?? globalScanDepth
-        const corpus = corpusFor(pass === 0 ? depthLimit : 0, recursionTexts)
+        const corpus = recursionCorpus ?? getPass0Corpus(entry.scanDepth ?? globalScanDepth)
         matched = entryMatchesCorpus(entry, corpus)
       }
       if (!matched) continue

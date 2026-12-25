@@ -448,6 +448,33 @@ export const TavernFloorToolbar = memo(function TavernFloorToolbar({
   )
 })
 
+/** Character portrait thumbnail for tavern banners and greeting floors, falling back to an initial badge on load error. */
+const TavernCardAvatar = memo(function TavernCardAvatar({
+  cardId,
+  cardName,
+  size,
+}: {
+  readonly cardId: string
+  readonly cardName: string
+  readonly size: 'sm' | 'md'
+}) {
+  const [failed, setFailed] = useState(false)
+  const cls = size === 'md' ? css.avatarMd : css.avatarSm
+  if (failed || cardId.trim() === '') {
+    return (
+      <span className={`${css.avatarFallback} ${cls}`} data-avatar-initial={Array.from(cardName.trim())[0]?.toUpperCase() ?? ''} aria-hidden="true" />
+    )
+  }
+  return (
+    <img
+      src={`./api/tavern/cards/${encodeURIComponent(cardId)}/avatar`}
+      alt={cardName}
+      className={`${css.avatarImg} ${cls}`}
+      onError={() => { setFailed(true) }}
+    />
+  )
+})
+
 /** Bound character card banner node renderer (`key: 'tavern-card'`). */
 export const TavernCardBannerView = memo(function TavernCardBannerView({
   node,
@@ -458,6 +485,7 @@ export const TavernCardBannerView = memo(function TavernCardBannerView({
   return (
     <div className={css.cardBanner} data-tavern-card={data.cardId}>
       <div className={css.cardMeta}>
+        <TavernCardAvatar cardId={data.cardId} cardName={data.cardName} size="sm" />
         <span className={css.cardBadge}>{t('tavern.cardBadge')}</span>
         <span className={css.cardTitle}>{data.cardName}</span>
         {data.presetId !== undefined && (
@@ -527,7 +555,10 @@ export const TavernGreetingNodeView = memo(function TavernGreetingNodeView({
   return (
     <div className={css.greetingRoot} data-tavern-greeting={data.cardId}>
       <div className={css.greetingHeader}>
-        <span className={css.greetingSpeaker}>{data.cardName}</span>
+        <div className={css.greetingSpeakerRow}>
+          <TavernCardAvatar cardId={data.cardId} cardName={data.cardName} size="md" />
+          <span className={css.greetingSpeaker}>{data.cardName}</span>
+        </div>
         <span className={css.greetingKind}>{t('tavern.greetingLabel')}</span>
       </div>
       <AssistantMarkdown

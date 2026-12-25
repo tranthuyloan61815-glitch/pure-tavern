@@ -257,15 +257,15 @@ export function deriveSessionMvuProjection(
   mergedWorldEntries: readonly TavernWorldInfoEntry[],
   options: { readonly stopAtSeqExclusive?: number; readonly targetSwipeMap?: ReadonlyMap<number, number> } = {},
 ): TavernSessionMvuProjection {
-  let variables: TavernVarMap = extractInitVar(mergedWorldEntries) ?? {}
-  let lastDiff: readonly MvuDiffEntry[] = []
-  let summary = ''
-  let targetSeq: number | undefined
-  let swipeIndex: number | undefined
-
   const activeSwipes = new Map<number, number>()
-  for (const event of events) {
-    if (options.stopAtSeqExclusive !== undefined && event.seq >= options.stopAtSeqExclusive) break
+  let limit = events.length
+  for (let i = 0; i < events.length; i++) {
+    const event = events[i]
+    if (event === undefined) continue
+    if (options.stopAtSeqExclusive !== undefined && event.seq >= options.stopAtSeqExclusive) {
+      limit = i
+      break
+    }
     if (event.type === 'tavern/greeting') {
       activeSwipes.set(event.seq, event.data.greetingIndex)
     } else if (event.type === 'assistant/message') {
@@ -280,21 +280,60 @@ export function deriveSessionMvuProjection(
     for (const [k, v] of options.targetSwipeMap) activeSwipes.set(k, v)
   }
 
-  for (const event of events) {
-    if (options.stopAtSeqExclusive !== undefined && event.seq >= options.stopAtSeqExclusive) break
-    if (event.type !== 'tavern/state-committed') continue
+  // Every `tavern/state-committed` carries the full variable snapshot, so only the
+  // latest matching active-branch commit needs to be cloned via `toTavernVarMap`.
+  for (let i = limit - 1; i >= 0; i--) {
+    const event = events[i]
+    if (event?.type !== 'tavern/state-committed') continue
     if (event.data.swipeIndex !== undefined) {
       const selected = activeSwipes.get(event.data.targetSeq)
       if (selected !== undefined && selected !== event.data.swipeIndex) continue
     }
-    variables = toTavernVarMap(event.data.variables)
-    lastDiff = event.data.changes ?? []
-    summary = event.data.summary ?? ''
-    targetSeq = event.data.targetSeq
-    swipeIndex = event.data.swipeIndex
+    return {
+      variables: toTavernVarMap(event.data.variables),
+      lastDiff: event.data.changes ?? [],
+      summary: event.data.summary ?? '',
+      targetSeq: event.data.targetSeq,
+      swipeIndex: event.data.swipeIndex,
+    }
   }
 
-  return { variables, lastDiff, summary, targetSeq, swipeIndex }
+  return {
+    variables: extractInitVar(mergedWorldEntries) ?? {},
+    lastDiff: [],
+    summary: '',
+    targetSeq: undefined,
+    swipeIndex: undefined,
+  }
+}
+
+/** Result payload produced by MVU commit builders when at least one change applied. */
+export interface ComputedMvuCommit {
+  readonly nextVariables: TavernVarMap
+  readonly summary: string
+  readonly changes: readonly MvuDiffEntry[]
+  readonly swipeIndex: number
+  readonly rejected: readonly MvuRejectedCommand[]
+}
+
+function buildMvuCommitFromVariables(
+  currentVariables: TavernVarMap,
+  swipeIndex: number,
+  commands: readonly { readonly op: 'set' | 'add' | 'assign' | 'insert' | 'remove'; readonly path: string; readonly value?: unknown }[],
+): ComputedMvuCommit | null {
+  const applied = applyMvuCommands(currentVariables, commands)
+  if (applied.changes.length === 0) return null
+  const summary = applied.changes
+    .slice(0, 6)
+    .map(c => c.kind === 'remove' ? `-${c.path}` : `${c.path}=${JSON.stringify(c.after)}`)
+    .join(', ')
+  return {
+    nextVariables: applied.nextState,
+    summary,
+    changes: applied.changes,
+    swipeIndex,
+    rejected: applied.rejected,
+  }
 }
 
 /**
@@ -315,28 +354,10 @@ export function computeMacroVarOpsCommit(
   mergedWorldEntries: readonly TavernWorldInfoEntry[],
   swipeIndex: number,
   commands: readonly { readonly op: 'set' | 'add' | 'assign' | 'insert' | 'remove'; readonly path: string; readonly value?: unknown }[],
-): {
-  readonly nextVariables: TavernVarMap
-  readonly summary: string
-  readonly changes: readonly MvuDiffEntry[]
-  readonly swipeIndex: number
-  readonly rejected: readonly MvuRejectedCommand[]
-} | null {
+): ComputedMvuCommit | null {
   if (commands.length === 0) return null
   const current = deriveSessionMvuProjection(events, mergedWorldEntries)
-  const applied = applyMvuCommands(current.variables, commands)
-  if (applied.changes.length === 0) return null
-  const summary = applied.changes
-    .slice(0, 6)
-    .map(c => c.kind === 'remove' ? `-${c.path}` : `${c.path}=${JSON.stringify(c.after)}`)
-    .join(', ')
-  return {
-    nextVariables: applied.nextState,
-    summary,
-    changes: applied.changes,
-    swipeIndex,
-    rejected: applied.rejected,
-  }
+  return buildMvuCommitFromVariables(current.variables, swipeIndex, commands)
 }
 
 /**
@@ -358,28 +379,10 @@ export function computeNextMvuCommit(
   floorSeq: number,
   swipeIndex: number,
   commands: readonly { readonly op: 'set' | 'add' | 'assign' | 'insert' | 'remove'; readonly path: string; readonly value?: unknown }[],
-): {
-  readonly nextVariables: TavernVarMap
-  readonly summary: string
-  readonly changes: readonly MvuDiffEntry[]
-  readonly swipeIndex: number
-  readonly rejected: readonly MvuRejectedCommand[]
-} | null {
+): ComputedMvuCommit | null {
   if (commands.length === 0) return null
   const current = deriveSessionMvuProjection(events, mergedWorldEntries, { stopAtSeqExclusive: floorSeq })
-  const applied = applyMvuCommands(current.variables, commands)
-  if (applied.changes.length === 0) return null
-  const summary = applied.changes
-    .slice(0, 6)
-    .map(c => c.kind === 'remove' ? `-${c.path}` : `${c.path}=${JSON.stringify(c.after)}`)
-    .join(', ')
-  return {
-    nextVariables: applied.nextState,
-    summary,
-    changes: applied.changes,
-    swipeIndex,
-    rejected: applied.rejected,
-  }
+  return buildMvuCommitFromVariables(current.variables, swipeIndex, commands)
 }
 
 /** Build effective surface message sequence strictly before or through a settlement target. */
@@ -390,10 +393,11 @@ function buildSlicedTranscript(
   if (settlement?.kind === 'swipe') {
     const targetSeq = settlement.targetSeq
     const prefixEvents = events.filter(e => e.seq < targetSeq)
+    const prefixBySeq = indexEventsBySeq(prefixEvents)
     const folded = foldSurface(prefixEvents, [...tavernMessageProjections])
     const msgs: Message[] = []
     for (const seq of folded.nodes) {
-      const projected = resolveFoldedFloorMessage(prefixEvents, folded, seq)
+      const projected = resolveFoldedFloorMessage(prefixEvents, folded, seq, prefixBySeq)
       // A fold node without a projected message is skipped, so a filtered floor
       // cannot reach the history.
       /* v8 ignore next -- every folded node of a swipe prefix projects */
@@ -424,11 +428,12 @@ function buildSlicedTranscript(
   if (settlement?.kind === 'continue') {
     const targetSeq = settlement.targetSeq
     const prefixEvents = events.filter(e => e.seq <= targetSeq)
+    const prefixBySeq = indexEventsBySeq(prefixEvents)
     const folded = foldSurface(prefixEvents, [...tavernMessageProjections])
     const msgs: Message[] = []
     let targetMessage: Message | undefined
     for (const seq of folded.nodes) {
-      const projected = resolveFoldedFloorMessage(prefixEvents, folded, seq)
+      const projected = resolveFoldedFloorMessage(prefixEvents, folded, seq, prefixBySeq)
       /* v8 ignore next -- every folded node of a continue prefix projects */
       if (projected !== undefined) {
         msgs.push(projected)
@@ -441,10 +446,11 @@ function buildSlicedTranscript(
     }
   }
 
+  const eventBySeq = indexEventsBySeq(events)
   const folded = foldSurface(events, [...tavernMessageProjections])
   const msgs: Message[] = []
   for (const seq of folded.nodes) {
-    const projected = resolveFoldedFloorMessage(events, folded, seq)
+    const projected = resolveFoldedFloorMessage(events, folded, seq, eventBySeq)
     /* v8 ignore next -- every folded node of the full log projects */
     if (projected !== undefined) msgs.push(projected)
   }
@@ -469,15 +475,17 @@ export async function resolveSessionTavernAssets(
   scenario: TavernScenarioProfile | null = null,
 ): Promise<ActiveTavernRuntimeAssets> {
   const boundEvent = findActiveCardBinding(events)
-  const card = boundEvent !== undefined ? await assetStore.getCard(boundEvent.data.cardId) : null
-  const preset = await assetStore.getPreset(boundEvent?.data.presetId ?? scenario?.defaultPresetId)
-  const globalWi = await assetStore.listEnabledGlobalWorldEntries()
-  const scenarioWi = scenario !== null && scenario.worldInfoIds.length > 0
-    ? await assetStore.listWorldEntriesByBookIds(scenario.worldInfoIds)
-    : []
+  const [card, preset, globalWi, scenarioWi, scopedRegex] = await Promise.all([
+    boundEvent !== undefined ? assetStore.getCard(boundEvent.data.cardId) : Promise.resolve(null),
+    assetStore.getPreset(boundEvent?.data.presetId ?? scenario?.defaultPresetId),
+    assetStore.listEnabledGlobalWorldEntries(),
+    scenario !== null && scenario.worldInfoIds.length > 0
+      ? assetStore.listWorldEntriesByBookIds(scenario.worldInfoIds)
+      : Promise.resolve([]),
+    assetStore.listRegexRules(boundEvent?.data.cardId, scenario?.regexIds),
+  ])
   const cardWi = card?.worldInfoEntries ?? []
   const mergedWorldEntries = mergeWorldInfoEntries([...globalWi, ...scenarioWi], cardWi)
-  const scopedRegex = await assetStore.listRegexRules(boundEvent?.data.cardId, scenario?.regexIds)
   const rules = [...scopedRegex, ...(card?.embeddedRegex ?? [])]
 
   return {
@@ -605,6 +613,12 @@ export async function assembleTavernMessages(opts: {
       candidateWorldEntries = candidateWorldEntries.filter(e => e.constant || keptSet.has(e.id))
     }
   }
+  let completedAssistantTurns = 0
+  for (const event of events) {
+    if (event.type === 'assistant/message' && event.surfaceOp === 'append') {
+      completedAssistantTurns += 1
+    }
+  }
   const wi = evaluateWorldInfo({
     entries: candidateWorldEntries,
     messages: recentTexts,
@@ -619,7 +633,7 @@ export async function assembleTavernMessages(opts: {
     // One turn may assemble several times — once per tool-call step — so the
     // windows count completed floors rather than evaluations. Counting
     // evaluations burned a sticky or cooldown window per step.
-    turn: events.filter(e => e.type === 'assistant/message' && e.surfaceOp === 'append').length,
+    turn: completedAssistantTurns,
     config: opts.config,
   })
   opts.onTimedState?.(wi.nextTimedState, prevTimed)
@@ -634,18 +648,20 @@ export async function assembleTavernMessages(opts: {
     mvuContextLines.push(`[Variable Update Protocol (<UpdateVariable>)]\n${mvuRules}`)
   }
 
-  const scriptBlock = !isMinimal
-    ? (scenario?.scriptId
-      ? await opts.assetStore.buildScriptPromptBlockById(scenario.scriptId)
-      : boundEvent !== undefined
-        ? await opts.assetStore.buildScriptPromptBlock(boundEvent.data.cardId)
-        : '')
-    : ''
-  const frozenProfile = !isMinimal ? await opts.assetStore.getSessionUserProfile(opts.session.id) : null
+  const [scriptBlock, frozenProfile, memories, cast] = await Promise.all([
+    !isMinimal
+      ? (scenario?.scriptId
+        ? opts.assetStore.buildScriptPromptBlockById(scenario.scriptId)
+        : boundEvent !== undefined
+          ? opts.assetStore.buildScriptPromptBlock(boundEvent.data.cardId)
+          : Promise.resolve(''))
+      : Promise.resolve(''),
+    !isMinimal ? opts.assetStore.getSessionUserProfile(opts.session.id) : Promise.resolve(null),
+    effectiveMemoryCast ? opts.assetStore.listMemories(opts.session.id) : Promise.resolve([]),
+    effectiveMemoryCast ? opts.assetStore.listCast(opts.session.id) : Promise.resolve([]),
+  ])
   const activeGuides = effectiveGuides ? resolveSessionGuides(events, true) : []
   const posture = effectivePosture ? resolveSessionPosture(events) : null
-  const memories = effectiveMemoryCast ? await opts.assetStore.listMemories(opts.session.id) : []
-  const cast = effectiveMemoryCast ? await opts.assetStore.listCast(opts.session.id) : []
 
   // 稳定前缀部分仅包含开局冻结的用户偏好，避免每轮动态内容变动破坏 KV/Prompt 缓存。
   const stablePrefixBlocks: string[] = []
@@ -686,7 +702,14 @@ export async function assembleTavernMessages(opts: {
       promptOnly: true,
     })
 
-  const lastUserMsg = [...rawTranscript].reverse().find(m => m.role === 'user')
+  let lastUserMsg: Message | undefined
+  for (let i = rawTranscript.length - 1; i >= 0; i--) {
+    const candidate = rawTranscript[i]
+    if (candidate?.role === 'user') {
+      lastUserMsg = candidate
+      break
+    }
+  }
   const damper = !isMinimal && lastUserMsg !== undefined
     ? evaluateNarrativeDamper(extractMessageText(lastUserMsg), userName, opts.config)
     : undefined
@@ -917,13 +940,16 @@ export async function inspectTavernPromptAssembly(opts: {
     readonly model?: string | undefined
     readonly reasoningEffort?: string | undefined
   } | undefined
+  /** Per-message preview character cap; defaults to 20000, `0` returns full text. */
+  readonly previewLimit?: number | undefined
 }): Promise<TavernPromptPreview> {
   // oxlint-disable-next-line typescript/no-deprecated -- 只读快照构造出站结构诊断
   const events = opts.session.snapshotEvents()
+  const eventBySeq = indexEventsBySeq(events)
   const folded = foldSurface(events, [...tavernMessageProjections])
   const baseMessages: Message[] = []
   for (const seq of folded.nodes) {
-    const projected = resolveFoldedFloorMessage(events, folded, seq)
+    const projected = resolveFoldedFloorMessage(events, folded, seq, eventBySeq)
     if (projected !== undefined) baseMessages.push(projected)
   }
   const draft = opts.draftUserMessage?.trim()
@@ -946,13 +972,19 @@ export async function inspectTavernPromptAssembly(opts: {
   const assets = diag?.assets ?? await resolveSessionTavernAssets(events, opts.assetStore, opts.scenario ?? null)
   const settings = diag?.settings ?? resolveSessionSettings(events)
 
+  const rawLimit = opts.previewLimit ?? 20_000
+  const previewLimit = Number.isFinite(rawLimit) ? Math.max(0, Math.floor(rawLimit)) : 20_000
   const messages: TavernPromptPreviewMessage[] = assembled.map((msg) => {
-    const chars = extractMessageText(msg).length
+    const rawText = extractMessageText(msg)
+    const chars = rawText.length
     const kind = 'kind' in msg.source ? msg.source.kind : 'model'
     return {
       role: msg.role,
       chars,
       source: kind,
+      preview: previewLimit > 0 && chars > previewLimit
+        ? rawText.slice(0, previewLimit)
+        : rawText,
     }
   })
 
@@ -1035,15 +1067,34 @@ export function findLatestAssistantFloor(events: readonly SessionEvent[]): {
   return null
 }
 
-/** 从 foldSurface 结果中解析指定 seq 对应的消息（兼容酒馆投影消息与标准 user/assistant 消息）。 */
+/**
+ * Build an O(1) sequence-number lookup table for repeated floor resolutions.
+ * @param events - Session events to index by `seq`.
+ * @returns Map from sequence number to the latest event carrying that sequence number.
+ */
+export function indexEventsBySeq(events: readonly SessionEvent[]): Map<SessionSeq, SessionEvent> {
+  const map = new Map<SessionSeq, SessionEvent>()
+  for (const event of events) map.set(event.seq, event)
+  return map
+}
+
+/**
+ * 从 foldSurface 结果中解析指定 seq 对应的消息（兼容酒馆投影消息与标准 user/assistant 消息）。
+ * @param events - Source session events, searched when `eventBySeq` is omitted.
+ * @param folded - Surface fold result whose projected messages take precedence.
+ * @param seq - Surface node sequence number to resolve.
+ * @param eventBySeq - Optional precomputed sequence lookup table to avoid linear scans.
+ * @returns Projected or derived message for `seq`, or `undefined` when not found.
+ */
 export function resolveFoldedFloorMessage(
   events: readonly SessionEvent[],
   folded: SurfaceFoldResult,
   seq: SessionSeq,
+  eventBySeq?: ReadonlyMap<SessionSeq, SessionEvent>,
 ): Message | undefined {
   const projected = folded.projectedMessages.get(seq)
   /* v8 ignore next -- a caller that found no projection falls through */
   if (projected !== undefined) return projected
-  const ev = events.find(item => item.seq === seq)
+  const ev = eventBySeq !== undefined ? eventBySeq.get(seq) : events.find(item => item.seq === seq)
   return ev !== undefined ? (deriveEventMessage(ev) ?? undefined) : undefined
 }

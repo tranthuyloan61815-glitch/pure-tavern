@@ -486,7 +486,7 @@ function stripScopedBlocks(text: string): string {
  * @param from - Index just past the opening `{{`.
  * @returns Index of the matching `}}`, or `-1` when the tag never closes.
  */
-function indexOfTagClose(text: string, from: number): number {
+export function indexOfTagClose(text: string, from: number): number {
   let depth = 1
   let cursor = from
   for (;;) {

@@ -128,7 +128,7 @@ function buildScenarioEntries(
   return items.toSorted((left, right) => {
     if (left.isDefault !== right.isDefault) return left.isDefault ? 1 : -1
     if (left.sortTime !== right.sortTime) return right.sortTime - left.sortTime
-    return left.displayTitle.localeCompare(right.displayTitle)
+    return left.displayTitle.localeCompare(right.displayTitle, 'zh-Hans-CN')
   })
 }
 

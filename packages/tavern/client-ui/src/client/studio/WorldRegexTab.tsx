@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from 'react'
+import { useMemo, useRef, useState, type ChangeEvent, type ReactNode } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-locale/client'
 import {
   TAVERN_PROMPT_PLACEMENT,
@@ -45,6 +45,116 @@ interface WorldEntryForm {
 
 /** The positions the entry form offers. */
 const POSITIONS: readonly TavernWorldInfoPosition[] = ['before_char', 'after_char', 'before_an', 'after_an', 'at_depth']
+
+/** SillyTavern `world_info_position` numeric codes mapped onto Pure Tavern placement names. */
+const ST_NUMERIC_POSITIONS: Readonly<Record<number, TavernWorldInfoPosition>> = {
+  0: 'before_char',
+  1: 'after_char',
+  2: 'before_an',
+  3: 'after_an',
+  4: 'at_depth',
+  // Example messages top/bottom (5/6) have no dedicated bucket; nearest stable anchors.
+  5: 'before_char',
+  6: 'after_char',
+}
+
+/** Trigger a client-side JSON file download. */
+function downloadJsonFile(filename: string, data: unknown): void {
+  const blob = new Blob([`${JSON.stringify(data, null, 2)}\n`], { type: 'application/json;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = filename
+  link.click()
+  URL.revokeObjectURL(url)
+}
+
+/**
+ * Map a Pure Tavern position name or SillyTavern numeric `position` code to a supported position.
+ * @param posRaw - Raw `position` value from an imported entry.
+ * @returns Resolved placement; unknown values fall back to `before_char`.
+ */
+export function normalizeImportedPosition(posRaw: unknown): TavernWorldInfoPosition {
+  if (typeof posRaw === 'number' && Number.isInteger(posRaw)) {
+    return ST_NUMERIC_POSITIONS[posRaw] ?? 'before_char'
+  }
+  if (typeof posRaw === 'string') {
+    const numeric = Number(posRaw)
+    if (posRaw.trim() !== '' && Number.isInteger(numeric) && ST_NUMERIC_POSITIONS[numeric] !== undefined) {
+      return ST_NUMERIC_POSITIONS[numeric]
+    }
+  }
+  return POSITIONS.includes(posRaw as TavernWorldInfoPosition)
+    ? posRaw as TavernWorldInfoPosition
+    : 'before_char'
+}
+
+function normalizeImportedRole(item: Record<string, unknown>): TavernWorldInfoEntry['role'] {
+  const rawRole = item['role']
+  if (rawRole === 'user' || rawRole === 1) return 'user'
+  if (rawRole === 'assistant' || rawRole === 2) return 'assistant'
+  return 'system'
+}
+
+/**
+ * Parse either Pure Tavern or SillyTavern worldbook JSON into normalized entries.
+ * @param raw - Parsed JSON object of an exported worldbook or SillyTavern lorebook.
+ * @param fallbackComment - Localized default comment prefix for unnamed entries.
+ * @returns Normalized entries with fresh unique ids when missing or duplicated.
+ */
+export function parseImportedWorldEntries(raw: Record<string, unknown>, fallbackComment: string): TavernWorldInfoEntry[] {
+  const rawEntries = raw['entries']
+  const list: unknown[] = Array.isArray(rawEntries)
+    ? rawEntries
+    : (rawEntries !== null && typeof rawEntries === 'object' ? Object.values(rawEntries as Record<string, unknown>) : [])
+  const seenIds = new Set<string>()
+  const batchStamp = Date.now().toString(36)
+  return list
+    .filter((item): item is Record<string, unknown> => item !== null && typeof item === 'object')
+    .map((item, idx): TavernWorldInfoEntry => {
+      const rawKeys = Array.isArray(item['keys']) ? item['keys'] : Array.isArray(item['key']) ? item['key'] : []
+      const keys = rawKeys.filter((k): k is string => typeof k === 'string' && k.trim() !== '')
+      const rawSec = Array.isArray(item['secondaryKeys'])
+        ? item['secondaryKeys']
+        : Array.isArray(item['keysecondary'])
+          ? item['keysecondary']
+          : []
+      const secondaryKeys = rawSec.filter((k): k is string => typeof k === 'string' && k.trim() !== '')
+      const content = typeof item['content'] === 'string' ? item['content'] : ''
+      const comment = typeof item['comment'] === 'string' && item['comment'].trim() !== ''
+        ? item['comment'].trim()
+        : (keys[0] ?? `${fallbackComment} ${idx + 1}`)
+      const position = normalizeImportedPosition(item['position'])
+      const role = normalizeImportedRole(item)
+      const candidateId = typeof item['id'] === 'string' && item['id'].trim() !== ''
+        ? item['id']
+        : `wi-imp-${batchStamp}-${idx}`
+      const id = seenIds.has(candidateId) ? `wi-imp-${batchStamp}-${idx}` : candidateId
+      seenIds.add(id)
+      return {
+        id,
+        comment,
+        keys,
+        secondaryKeys,
+        content,
+        enabled: item['enabled'] !== false && item['disable'] !== true,
+        constant: item['constant'] === true || keys.length === 0,
+        selective: item['selective'] === true,
+        selectiveLogic: item['selectiveLogic'] === 1 || item['selectiveLogic'] === 2 || item['selectiveLogic'] === 3
+          ? item['selectiveLogic']
+          : 0,
+        order: typeof item['order'] === 'number' ? item['order'] : 100,
+        depth: typeof item['depth'] === 'number' ? item['depth'] : 4,
+        position,
+        role,
+        probability: typeof item['probability'] === 'number' ? item['probability'] : 100,
+        caseSensitive: item['caseSensitive'] === true,
+        matchWholeWords: item['matchWholeWords'] === true,
+        preventRecursion: item['preventRecursion'] === true,
+        excludeRecursion: item['excludeRecursion'] === true,
+      }
+    })
+}
 
 /** A brand-new entry form. */
 function emptyEntryForm(): WorldEntryForm {
@@ -111,14 +221,16 @@ function buildEntry(form: WorldEntryForm, stored: TavernWorldInfoEntry | undefin
   }
 }
 
-/** 全局世界书词条编辑器与浏览器端内置 Regex 实时沙盒测试页签。 */
+/** 全局世界书词条编辑器（含 JSON 导入导出与宽屏模式）与浏览器端内置 Regex 实时沙盒测试页签。 */
 export function WorldRegexTab({
   worldBooks, regexRules, t, onReload, onStatus, onError,
 }: WorldRegexTabProps): ReactNode {
+  const worldImportRef = useRef<HTMLInputElement | null>(null)
   const [bookName, setBookName] = useState(t('studio.worldBookDefaultName'))
   const [expandedBook, setExpandedBook] = useState<string | null>(null)
   const [entryForm, setEntryForm] = useState<WorldEntryForm>(() => emptyEntryForm())
   const [editingEntry, setEditingEntry] = useState<{ bookId: string; entryId: string } | null>(null)
+  const [wideEditor, setWideEditor] = useState(false)
 
   const [ruleName, setRuleName] = useState('')
   const [findRegex, setFindRegex] = useState('')
@@ -153,6 +265,7 @@ export function WorldRegexTab({
     setEntryForm(emptyEntryForm())
     setBookName(t('studio.worldBookDefaultName'))
     setEditingEntry(null)
+    setWideEditor(false)
   }
 
   const startEditEntry = (book: TavernWorldInfoBook, entry: TavernWorldInfoEntry) => {
@@ -203,6 +316,7 @@ export function WorldRegexTab({
         entries: nextEntries,
       })
       setEntryForm(emptyEntryForm())
+      setWideEditor(false)
       onStatus(t('studio.worldSaved'))
       await onReload()
     } catch (error: unknown) {
@@ -210,6 +324,63 @@ export function WorldRegexTab({
     } finally {
       setBusy(false)
     }
+  }
+
+  const handleImportWorldJson = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (file === undefined) return
+    setBusy(true)
+    try {
+      const raw = JSON.parse(await file.text()) as Record<string, unknown>
+      const importedName = typeof raw['name'] === 'string' && raw['name'].trim() !== ''
+        ? raw['name'].trim()
+        : file.name.replace(/\.json$/iu, '')
+      const entries = parseImportedWorldEntries(raw, t('studio.worldEntryDefaultComment'))
+      const slugOf = (value: string): string => value.trim().toLowerCase().replace(/\s+/g, '-')
+      const conflicting = worldBooks.find(b =>
+        b.name.trim().toLowerCase() === importedName.toLowerCase() || slugOf(b.name) === slugOf(importedName))
+      let targetId: string | undefined
+      let finalName = importedName
+      let explicitNewId: string | undefined
+      if (conflicting !== undefined) {
+        const overwrite = window.confirm(t('world.importOverwriteConfirm', { name: conflicting.name }))
+        if (overwrite) {
+          targetId = conflicting.id
+          finalName = conflicting.name
+        } else {
+          // Declining overwrite keeps the existing book untouched by saving under a fresh name.
+          const existingNames = new Set(worldBooks.map(b => b.name.trim().toLowerCase()))
+          for (let n = 2; ; n += 1) {
+            const candidate = `${importedName} (${String(n)})`
+            if (!existingNames.has(candidate.toLowerCase())) {
+              finalName = candidate
+              break
+            }
+          }
+          explicitNewId = `wi-import-${Date.now().toString(36)}`
+        }
+      }
+      const saved = await tavernApi.upsertWorldBook({
+        ...(targetId !== undefined ? { id: targetId } : {}),
+        ...(explicitNewId !== undefined ? { id: explicitNewId } : {}),
+        name: finalName,
+        enabled: raw['enabled'] !== false,
+        entries,
+      })
+      onStatus(t('world.imported', { name: saved.name }))
+      await onReload()
+    } catch (error: unknown) {
+      onError(error instanceof Error ? error.message : String(error))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleExportWorldBook = (book: TavernWorldInfoBook) => {
+    const safeName = book.name.replace(/[^a-zA-Z0-9_\u4e00-\u9fff-]/gu, '_') || 'worldbook'
+    downloadJsonFile(`${safeName}.worldbook.json`, book)
+    onStatus(t('world.exported'))
   }
 
   const deleteEntry = async (book: TavernWorldInfoBook, entryId: string) => {
@@ -299,109 +470,155 @@ export function WorldRegexTab({
       .catch((e: unknown) => { onError(e instanceof Error ? e.message : String(e)) })
   }
 
+  const renderWorldEntryFormFields = (): ReactNode => (
+    <>
+      <input
+        type="text"
+        className={css.input}
+        value={bookName}
+        onChange={(e) => { setBookName(e.target.value) }}
+        aria-label={t('world.bookName')}
+        placeholder={t('world.bookName')}
+      />
+      <input
+        type="text"
+        className={css.input}
+        value={entryForm.comment}
+        onChange={(e) => { setEntryField('comment', e.target.value) }}
+        aria-label={t('world.comment')}
+        placeholder={t('world.comment')}
+      />
+      <input
+        type="text"
+        className={css.input}
+        value={entryForm.keys}
+        onChange={(e) => { setEntryField('keys', e.target.value) }}
+        aria-label={t('world.keys')}
+        placeholder={t('world.keys')}
+      />
+      <input
+        type="text"
+        className={css.input}
+        value={entryForm.secondaryKeys}
+        onChange={(e) => { setEntryField('secondaryKeys', e.target.value) }}
+        aria-label={t('world.secondaryKeys')}
+        placeholder={t('world.secondaryKeys')}
+      />
+      <textarea
+        className={css.textarea}
+        value={entryForm.content}
+        onChange={(e) => { setEntryField('content', e.target.value) }}
+        aria-label={t('world.content')}
+        placeholder={t('world.content')}
+      />
+      <div className={css.row}>
+        <label>
+          <input type="checkbox" aria-label={t('world.entryEnabled')} checked={entryForm.enabled} onChange={(e) => { setEntryField('enabled', e.target.checked) }} />
+          {t('world.entryEnabled')}
+        </label>
+        <label>
+          <input type="checkbox" aria-label={t('world.entryConstant')} checked={entryForm.constant ?? entryForm.keys.trim() === ''} onChange={(e) => { setEntryField('constant', e.target.checked) }} />
+          {t('world.entryConstant')}
+        </label>
+        <label>
+          <input type="checkbox" aria-label={t('world.entrySelective')} checked={entryForm.selective} onChange={(e) => { setEntryField('selective', e.target.checked) }} />
+          {t('world.entrySelective')}
+        </label>
+      </div>
+      <div className={css.row}>
+        <label>
+          {t('world.entryOrder')}
+          <input type="text" aria-label={t('world.entryOrder')} className={css.input} value={entryForm.order} onChange={(e) => { setEntryField('order', e.target.value) }} />
+        </label>
+        <label>
+          {t('world.entryDepth')}
+          <input type="text" aria-label={t('world.entryDepth')} className={css.input} value={entryForm.depth} onChange={(e) => { setEntryField('depth', e.target.value) }} />
+        </label>
+        <label>
+          {t('world.entryProbability')}
+          <input type="text" aria-label={t('world.entryProbability')} className={css.input} value={entryForm.probability} onChange={(e) => { setEntryField('probability', e.target.value) }} />
+        </label>
+        <label>
+          {t('world.entryPosition')}
+          <select className={css.input} value={String(entryForm.position)} aria-label={t('world.entryPosition')} onChange={(e) => { setEntryField('position', e.target.value as TavernWorldInfoPosition) }}>
+            {POSITIONS.map(p => <option key={p} value={p}>{p}</option>)}
+          </select>
+        </label>
+        <label>
+          {t('world.entryRole')}
+          <select className={css.input} value={entryForm.role} aria-label={t('world.entryRole')} onChange={(e) => { setEntryField('role', e.target.value === 'user' ? 'user' : e.target.value === 'assistant' ? 'assistant' : 'system') }}>
+            <option value="system">{t('world.roleSystem')}</option>
+            <option value="user">{t('world.roleUser')}</option>
+            <option value="assistant">{t('world.roleAssistant')}</option>
+          </select>
+        </label>
+      </div>
+      <div className={css.row}>
+        <label>
+          <input type="checkbox" aria-label={t('world.entryCaseSensitive')} checked={entryForm.caseSensitive} onChange={(e) => { setEntryField('caseSensitive', e.target.checked) }} />
+          {t('world.entryCaseSensitive')}
+        </label>
+        <label>
+          <input type="checkbox" aria-label={t('world.entryMatchWholeWords')} checked={entryForm.matchWholeWords} onChange={(e) => { setEntryField('matchWholeWords', e.target.checked) }} />
+          {t('world.entryMatchWholeWords')}
+        </label>
+        <label>
+          <input type="checkbox" aria-label={t('world.entryPreventRecursion')} checked={entryForm.preventRecursion} onChange={(e) => { setEntryField('preventRecursion', e.target.checked) }} />
+          {t('world.entryPreventRecursion')}
+        </label>
+        <label>
+          <input type="checkbox" aria-label={t('world.entryExcludeRecursion')} checked={entryForm.excludeRecursion} onChange={(e) => { setEntryField('excludeRecursion', e.target.checked) }} />
+          {t('world.entryExcludeRecursion')}
+        </label>
+      </div>
+    </>
+  )
+
   return (
     <>
+      <input
+        ref={worldImportRef}
+        type="file"
+        accept=".json,application/json"
+        className={css.hiddenInput}
+        onChange={(e) => { void handleImportWorldJson(e) }}
+      />
+      {wideEditor && (
+        <div className={css.wideBackdrop} role="dialog" aria-modal="true" aria-label={t('world.addBook')}>
+          <div className={css.wideModal}>
+            <div className={css.wideModalHeader}>
+              <div className={css.wideModalTitle}>{t('world.addBook')}</div>
+              <button type="button" className={css.btn} onClick={() => { setWideEditor(false) }}>
+                {t('common.close')}
+              </button>
+            </div>
+            <div className={css.wideModalBody}>
+              <div className={css.section}>
+                {renderWorldEntryFormFields()}
+              </div>
+            </div>
+            <div className={css.wideModalFooter}>
+              <button type="button" className={css.btn} onClick={() => { setWideEditor(false) }}>
+                {t('common.close')}
+              </button>
+              <button type="button" className={`${css.btn} ${css.btnPrimary}`} disabled={busy} onClick={() => { void handleSaveEntry() }}>
+                {editingEntry !== null ? t('world.updateEntry') : t('world.addEntry')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       <div className={css.section}>
-        <div className={css.sectionTitle}>{t('world.addBook')}</div>
-        <input
-          type="text"
-          className={css.input}
-          value={bookName}
-          onChange={(e) => { setBookName(e.target.value) }}
-          aria-label={t('world.bookName')}
-          placeholder={t('world.bookName')}
-        />
-        <input
-          type="text"
-          className={css.input}
-          value={entryForm.comment}
-          onChange={(e) => { setEntryField('comment', e.target.value) }}
-          aria-label={t('world.comment')}
-          placeholder={t('world.comment')}
-        />
-        <input
-          type="text"
-          className={css.input}
-          value={entryForm.keys}
-          onChange={(e) => { setEntryField('keys', e.target.value) }}
-          aria-label={t('world.keys')}
-          placeholder={t('world.keys')}
-        />
-        <input
-          type="text"
-          className={css.input}
-          value={entryForm.secondaryKeys}
-          onChange={(e) => { setEntryField('secondaryKeys', e.target.value) }}
-          aria-label={t('world.secondaryKeys')}
-          placeholder={t('world.secondaryKeys')}
-        />
-        <textarea
-          className={css.textarea}
-          value={entryForm.content}
-          onChange={(e) => { setEntryField('content', e.target.value) }}
-          aria-label={t('world.content')}
-          placeholder={t('world.content')}
-        />
         <div className={css.row}>
-          <label>
-            <input type="checkbox" aria-label={t('world.entryEnabled')} checked={entryForm.enabled} onChange={(e) => { setEntryField('enabled', e.target.checked) }} />
-            {t('world.entryEnabled')}
-          </label>
-          <label>
-            <input type="checkbox" aria-label={t('world.entryConstant')} checked={entryForm.constant ?? entryForm.keys.trim() === ''} onChange={(e) => { setEntryField('constant', e.target.checked) }} />
-            {t('world.entryConstant')}
-          </label>
-          <label>
-            <input type="checkbox" aria-label={t('world.entrySelective')} checked={entryForm.selective} onChange={(e) => { setEntryField('selective', e.target.checked) }} />
-            {t('world.entrySelective')}
-          </label>
+          <div className={css.sectionTitle}>{t('world.addBook')}</div>
+          <button type="button" className={css.btn} disabled={busy} onClick={() => { setWideEditor(true) }}>
+            {t('world.wideEdit')}
+          </button>
+          <button type="button" className={css.btn} disabled={busy} onClick={() => { worldImportRef.current?.click() }}>
+            {t('world.importJson')}
+          </button>
         </div>
-        <div className={css.row}>
-          <label>
-            {t('world.entryOrder')}
-            <input type="text" aria-label={t('world.entryOrder')} className={css.input} value={entryForm.order} onChange={(e) => { setEntryField('order', e.target.value) }} />
-          </label>
-          <label>
-            {t('world.entryDepth')}
-            <input type="text" aria-label={t('world.entryDepth')} className={css.input} value={entryForm.depth} onChange={(e) => { setEntryField('depth', e.target.value) }} />
-          </label>
-          <label>
-            {t('world.entryProbability')}
-            <input type="text" aria-label={t('world.entryProbability')} className={css.input} value={entryForm.probability} onChange={(e) => { setEntryField('probability', e.target.value) }} />
-          </label>
-          <label>
-            {t('world.entryPosition')}
-            <select className={css.input} value={String(entryForm.position)} aria-label={t('world.entryPosition')} onChange={(e) => { setEntryField('position', e.target.value as TavernWorldInfoPosition) }}>
-              {POSITIONS.map(p => <option key={p} value={p}>{p}</option>)}
-            </select>
-          </label>
-          <label>
-            {t('world.entryRole')}
-            <select className={css.input} value={entryForm.role} aria-label={t('world.entryRole')} onChange={(e) => { setEntryField('role', e.target.value === 'user' ? 'user' : e.target.value === 'assistant' ? 'assistant' : 'system') }}>
-              <option value="system">{t('world.roleSystem')}</option>
-              <option value="user">{t('world.roleUser')}</option>
-              <option value="assistant">{t('world.roleAssistant')}</option>
-            </select>
-          </label>
-        </div>
-        <div className={css.row}>
-          <label>
-            <input type="checkbox" aria-label={t('world.entryCaseSensitive')} checked={entryForm.caseSensitive} onChange={(e) => { setEntryField('caseSensitive', e.target.checked) }} />
-            {t('world.entryCaseSensitive')}
-          </label>
-          <label>
-            <input type="checkbox" aria-label={t('world.entryMatchWholeWords')} checked={entryForm.matchWholeWords} onChange={(e) => { setEntryField('matchWholeWords', e.target.checked) }} />
-            {t('world.entryMatchWholeWords')}
-          </label>
-          <label>
-            <input type="checkbox" aria-label={t('world.entryPreventRecursion')} checked={entryForm.preventRecursion} onChange={(e) => { setEntryField('preventRecursion', e.target.checked) }} />
-            {t('world.entryPreventRecursion')}
-          </label>
-          <label>
-            <input type="checkbox" aria-label={t('world.entryExcludeRecursion')} checked={entryForm.excludeRecursion} onChange={(e) => { setEntryField('excludeRecursion', e.target.checked) }} />
-            {t('world.entryExcludeRecursion')}
-          </label>
-        </div>
+        {!wideEditor && renderWorldEntryFormFields()}
         <div className={css.row}>
           <button type="button" className={`${css.btn} ${css.btnPrimary}`} disabled={busy} onClick={() => { void handleSaveEntry() }}>
             {editingEntry !== null ? t('world.updateEntry') : t('world.addEntry')}
@@ -436,6 +653,14 @@ export function WorldRegexTab({
                 onClick={() => { setExpandedBook(prev => (prev === book.id ? null : book.id)) }}
               >
                 {expandedBook === book.id ? t('world.collapse') : t('world.expandEntries')}
+              </button>
+              <button
+                type="button"
+                className={css.btn}
+                disabled={busy}
+                onClick={() => { handleExportWorldBook(book) }}
+              >
+                {t('world.exportJson')}
               </button>
               <button
                 type="button"

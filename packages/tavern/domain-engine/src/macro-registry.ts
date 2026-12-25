@@ -536,27 +536,24 @@ registerMacro({
   },
 })
 
+function pickRandomListItem(args: readonly string[]): string {
+  /* v8 ignore next -- a macro's arguments are always an array */
+  const items = splitListArgument(args[0] ?? '')
+  // A non-empty list always indexes inside itself.
+  /* v8 ignore next -- the index is bounded by a non-empty list */
+  return items.length > 0 ? (items[Math.floor(Math.random() * items.length)] ?? '') : ''
+}
+
 registerMacro({
   name: 'random',
   minArgs: 1,
-  execute: (args) => {
-    /* v8 ignore next -- a macro's arguments are always an array */
-    const items = splitListArgument(args[0] ?? '')
-    // A non-empty list always indexes inside itself.
-    /* v8 ignore next -- the index is bounded by a non-empty list */
-    return items.length > 0 ? (items[Math.floor(Math.random() * items.length)] ?? '') : ''
-  },
+  execute: pickRandomListItem,
 })
 
 registerMacro({
   name: 'pick',
   minArgs: 1,
-  execute: (args) => {
-    /* v8 ignore next -- a macro's arguments are always an array */
-    const items = splitListArgument(args[0] ?? '')
-    /* v8 ignore next -- the index is bounded by a non-empty list */
-    return items.length > 0 ? (items[Math.floor(Math.random() * items.length)] ?? '') : ''
-  },
+  execute: pickRandomListItem,
 })
 
 registerMacro({

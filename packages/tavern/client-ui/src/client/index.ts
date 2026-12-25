@@ -10,6 +10,7 @@ import { IconSlidersTwoOutlineRegular } from '@deepseek-ai/dsh-client-ui-primiti
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
+import type {} from '@deepseek-ai/dsh-client-ui-theme/client'
 import type { SidebarRightTabDefinition } from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import type {} from '@deepseek-ai/dsh-client-ui-slots'
 import type { DirectoryFlowSlotName } from '@deepseek-ai/dsh-client-ui-workspace/client'
@@ -184,18 +185,19 @@ export function apply(ctx: ClientContext): void {
     }
   }
 
-  /** 在默认工作坊下开启「剧本制作模式」共创会话，彻底替代静态新建剧本弹窗。 */
-  const startCreateScenarioSession = async (): Promise<void> => {
+  /** 在默认工作坊下开启「剧本制作模式」共创或诊断会话。 */
+  const startCreatorSession = async (prompt?: string): Promise<void> => {
     const items = ctx.workspaces.list.getSnapshot().items
     const target = items.find(w => isDefaultWorkshopPath(w.path))
       ?? await ctx.workspaces.initializeDefault().catch(() => undefined)
     if (target === undefined) return
     ctx.uiWorkspace.startSession(target.workspaceId, {
       agentPreset: 'scenario-creator',
+      ...(prompt !== undefined ? { prompt } : {}),
       clearPreviousDraft: false,
     })
   }
-  const openCreateScenario = (): void => { void startCreateScenarioSession() }
+  const openCreateScenario = (): void => { void startCreatorSession() }
 
   // 后台静默同步初始 Quick Replies、剧本摘要与激活的视觉主题
   // A boot-time fetch that fails leaves the store at its empty initial value and
@@ -222,14 +224,19 @@ export function apply(ctx: ClientContext): void {
     }
   }), 'tavern-client-ui: sync scenarios with workspaces')
 
-  // 当任意会话结束一轮回答（从运行转空闲）时同步最新创作剧本产物，确保「立即开玩」按钮即时出现
+  // 当剧本创作会话结束一轮回答（从运行转空闲）时同步最新创作剧本产物，确保「立即开玩」按钮即时出现；
+  // 普通角色扮演回合不触发全量拉取，避免每轮多发 3 次资产列表请求。
   const prevRunning = new Map<SessionId, boolean>()
   ctx.effect(() => ctx.sessions.list.subscribe(() => {
     const byId = ctx.sessions.list.getSnapshot().byId
+    for (const sid of prevRunning.keys()) {
+      if (!(sid in byId)) prevRunning.delete(sid)
+    }
     let settled = false
     for (const [sid, summary] of Object.entries(byId) as [SessionId, typeof byId[SessionId]][]) {
       const running = summary.running
-      if (prevRunning.get(sid) === true && !running) settled = true
+      const isCreator = summary.projectionValues?.agentPreset === 'scenario-creator'
+      if (prevRunning.get(sid) === true && !running && isCreator) settled = true
       prevRunning.set(sid, running)
     }
     if (settled) void refreshScenarioMetadata()
@@ -288,6 +295,7 @@ export function apply(ctx: ClientContext): void {
         onCreateScenario: openCreateScenario,
         onQuickRepliesChanged: (items) => { quickRepliesStore.set(items) },
         onAssetsChanged: refreshScenarioMetadata,
+        onThemeModeChange: (mode) => { ctx.get('theme')?.setTheme(mode) },
       }
     },
   }, TavernStudioPanel)), 'tavern-client-ui: studio body')
@@ -297,17 +305,8 @@ export function apply(ctx: ClientContext): void {
     key: TAVERN_STUDIO_ID,
   }, TavernStudioTitle)), 'tavern-client-ui: studio title')
 
-  const startDebugSession = async (targetSessionId: SessionId): Promise<void> => {
-    const items = ctx.workspaces.list.getSnapshot().items
-    const target = items.find(w => isDefaultWorkshopPath(w.path))
-      ?? await ctx.workspaces.initializeDefault().catch(() => undefined)
-    if (target === undefined) return
-    ctx.uiWorkspace.startSession(target.workspaceId, {
-      agentPreset: 'scenario-creator',
-      prompt: t('status.debugWithAgentPrompt', { sessionId: targetSessionId }),
-      clearPreviousDraft: false,
-    })
-  }
+  const startDebugSession = (targetSessionId: SessionId): Promise<void> =>
+    startCreatorSession(t('status.debugWithAgentPrompt', { sessionId: targetSessionId }))
 
   ctx.effect(() => ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
     name: 'sidebar.right.pane.tab',

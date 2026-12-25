@@ -50,6 +50,8 @@ kind: "package-reference"
 
 `TavernStudioPanel` 承载五个页签：角色卡、预设、世界书与正则、剧本与演员表、人设与主题。预设可新建、编辑与删除，表单覆盖主提示词与越狱提示词、惩罚项、停止词和世界书深度。世界书可展开后编辑或删除单条词条，正则规则可编辑投放位置与阶段开关。剧目标题可改可删，记忆可连同类型与置顶标记编辑，NPC 档案展示全部九个字段并支持删除。主题可编辑与删除，删除当前激活主题时同时清除它写入文档的变量与样式表。角色卡可在原位编辑：内联编辑器覆盖名称、作者、标签、开场白（每行一条）、描述、性格、场景、系统提示词、历史后指令、对话示例与作者备注，通过 `PATCH /api/tavern/cards/:id` 保存。`TavernMvuPanel` 编辑玩家称呼、行为开关、注入模式及其四个开关、后台结算模型（模型目录可用时从中选择）、持续指引与 MVU 变量，并把故事导出为 Markdown。
 
+补充的工作室与状态工具：角色卡支持从零新建（`POST /api/tavern/cards`）、关键词搜索与标签筛选、更换 PNG 头像（`POST /api/tavern/cards/:id/avatar`，JPEG/WebP 在浏览器内转码为 PNG）、导出 V2 JSON（`GET /api/tavern/cards/:id/export`）以及宽屏双列编辑弹窗。预设与世界书支持 JSON 导入导出（SillyTavern 数字 `position` `0`–`6` 与数字 `role` `0`–`2` 会被正确映射；导入同名世界书会先弹确认框，取消则另存为新副本而非静默覆盖原书）。预设页提供可视化提示词块编排器，剧本支持分幕正文编辑与逐幕定位游标。外观工坊保存 `--tavern-*` 变量（强调色、对白高亮色、正文字体、`--tavern-bubble-radius` 气泡圆角、背景图/模糊/透明度）并调用 `ctx.theme.setTheme` 按主题 `mode` 同步切换明暗底色。`TavernMvuPanel` 新增剧情楼层检索（`GET /api/tavern/sessions/:id/history-search`）、仅对明确百分比类变量名显示的 0–100 进度条、出站提示词完整正文透视（弹窗请求 `previewLimit=0` 拉全量；摘要接口默认每条最多预览 20000 字）。会话 settings `PATCH`/`PUT` 遇到非法字段值现在返回 HTTP 400 而非静默忽略。会话结束后的资产列表刷新只在 `scenario-creator` 会话完成时触发；聊天流角色卡横幅与开场白楼层显示头像。
+
 <a id="understand-the-implementation"></a>
 ## 理解实现
 

@@ -392,6 +392,31 @@ function formatScriptPromptBlock(s: TavernScriptRecord | null): string {
   return `[Story Script: ${s.title} (Cursor ${idx + 1}/${s.chunkCount}; free deviation permitted)]\n${parts.join('\n\n')}`
 }
 
+const DIR_READ_CONCURRENCY = 16
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  worker: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length)
+  let nextIndex = 0
+  const runWorker = async (): Promise<void> => {
+    while (nextIndex < items.length) {
+      const idx = nextIndex
+      nextIndex += 1
+      results[idx] = await worker(items[idx] as T)
+    }
+  }
+  const workerCount = Math.min(limit, items.length)
+  await Promise.all(Array.from({ length: workerCount }, () => runWorker()))
+  return results
+}
+
+function replaceOrAppend<T>(items: readonly T[], idx: number, next: T): T[] {
+  return idx >= 0 ? items.map((item, i) => (i === idx ? next : item)) : [...items, next]
+}
+
 /**
  * Persistent local filesystem repository for all Pure Tavern assets.
  */
@@ -440,13 +465,22 @@ export class TavernAssetStore {
     if (this.initialized) return
     if (this.readyPromise !== null) return this.readyPromise
     this.readyPromise = (async () => {
-      await Promise.all(Object.values(this.dirs).map(dir => mkdir(dir, { recursive: true })))
-      const presets = await this.listJsonDirRaw<TavernPreset>(this.dirs.presets)
+      const origDir = join(this.rootDir, 'cards-original')
+      await Promise.all([
+        ...Object.values(this.dirs).map(dir => mkdir(dir, { recursive: true })),
+        mkdir(origDir, { recursive: true }),
+      ])
+      const [presets, themes, cardFiles] = await Promise.all([
+        this.listJsonDirRaw<TavernPreset>(this.dirs.presets),
+        this.listJsonDirRaw<TavernThemeRecord>(this.dirs.themes),
+        // The cards directory was created above, so the listing read cannot fail.
+        /* v8 ignore next -- the cards directory exists at this point */
+        readdir(this.dirs.cards).catch(() => [] as string[]),
+      ])
       if (presets.length === 0) {
         const preset = createBuiltinDefaultPreset()
         await atomicWriteFile(join(this.dirs.presets, `${preset.id}.json`), JSON.stringify(preset, null, 2))
       }
-      const themes = await this.listJsonDirRaw<TavernThemeRecord>(this.dirs.themes)
       if (themes.length === 0) {
         const theme = createBuiltinDefaultTheme()
         await atomicWriteFile(join(this.dirs.themes, `${theme.id}.json`), JSON.stringify(theme, null, 2))
@@ -455,19 +489,14 @@ export class TavernAssetStore {
       // has something to restore. The seed is the card's current working copy, not its
       // import-time bytes, so it records `backfilled`: any edits made before this ran are
       // already inside it and restoring will not undo them.
-      const origDir = join(this.rootDir, 'cards-original')
-      await mkdir(origDir, { recursive: true })
-      // The cards directory was created above, so the listing read cannot fail.
-      /* v8 ignore next 2 -- the cards directory exists at this point */
-      const cardFiles = await readdir(this.dirs.cards).catch(() => [] as string[])
-      for (const file of cardFiles) {
-        if (!file.endsWith('.json')) continue
+      const jsonCardFiles = cardFiles.filter(file => file.endsWith('.json'))
+      await mapWithConcurrency(jsonCardFiles, DIR_READ_CONCURRENCY, async (file) => {
         const origPath = join(origDir, file)
-        if ((await readJsonListing<TavernCardRecord>(origPath)) !== null) continue
+        if ((await readJsonListing<TavernCardRecord>(origPath)) !== null) return
         const card = await readJsonListing<TavernCardRecord>(join(this.dirs.cards, file))
-        if (card === null) continue
+        if (card === null) return
         await atomicWriteFile(origPath, JSON.stringify({ ...card, baselineKind: 'backfilled' }, null, 2))
-      }
+      })
       this.invalidateCache()
       this.initialized = true
     })()
@@ -500,13 +529,46 @@ export class TavernAssetStore {
     readonly items: readonly { readonly stem: string; readonly value: unknown }[]
   }>()
 
+  private baselineKindsCache: {
+    readonly mtimeMs: number
+    readonly kinds: ReadonlyMap<string, TavernCardBaselineKind | undefined>
+  } | null = null
+
   /** Drop cached directory listings for one directory or the entire store. */
   invalidateCache(dir?: string): void {
     if (dir === undefined) {
       this.dirListCache.clear()
+      this.baselineKindsCache = null
       return
     }
     this.dirListCache.delete(dir)
+    if (dir === join(this.rootDir, 'cards-original')) {
+      this.baselineKindsCache = null
+    }
+  }
+
+  private async listCardBaselineKinds(): Promise<ReadonlyMap<string, TavernCardBaselineKind | undefined>> {
+    await this.ensureReady()
+    const origDir = join(this.rootDir, 'cards-original')
+    let dirMtimeMs: number
+    try {
+      dirMtimeMs = (await stat(origDir)).mtimeMs
+    } catch {
+      this.baselineKindsCache = null
+      return new Map()
+    }
+    if (this.baselineKindsCache !== null && this.baselineKindsCache.mtimeMs === dirMtimeMs) {
+      return this.baselineKindsCache.kinds
+    }
+    const baselines = await this.listJsonDirWithStems(origDir)
+    // Keyed by file stem, not by the cardId inside the baseline: a hand-edited or
+    // legacy baseline can carry a different id than the file it occupies, and
+    // keying by content hid that card's provenance.
+    const kinds = new Map<string, TavernCardBaselineKind | undefined>(
+      baselines.map(b => [b.stem, (b.value as TavernCardRecord).baselineKind]),
+    )
+    this.baselineKindsCache = { mtimeMs: dirMtimeMs, kinds }
+    return kinds
   }
 
   private async listJsonDirWithStems(
@@ -530,11 +592,14 @@ export class TavernAssetStore {
       this.dirListCache.delete(dir)
       return []
     }
-    const items: { stem: string; value: unknown }[] = []
-    for (const file of entries) {
-      if (!file.endsWith('.json')) continue
+    const jsonFiles = entries.filter(file => file.endsWith('.json'))
+    const parsedEntries = await mapWithConcurrency(jsonFiles, DIR_READ_CONCURRENCY, async (file) => {
       const parsed = await readJsonListing<unknown>(join(dir, file))
-      if (parsed !== null) items.push({ stem: file.slice(0, -'.json'.length), value: parsed })
+      return parsed !== null ? { stem: file.slice(0, -'.json'.length), value: parsed } : null
+    })
+    const items: { stem: string; value: unknown }[] = []
+    for (const item of parsedEntries) {
+      if (item !== null) items.push(item)
     }
     this.dirListCache.set(dir, { mtimeMs: dirMtimeMs, items })
     return items
@@ -620,14 +685,10 @@ export class TavernAssetStore {
 
   /** List all saved character card summaries sorted by most recently updated. */
   async listCards(): Promise<TavernCardSummary[]> {
-    const cards = await this.listJsonDir<TavernCardRecord>(this.dirs.cards)
-    const baselines = await this.listJsonDirWithStems(join(this.rootDir, 'cards-original'))
-    // Keyed by file stem, not by the cardId inside the baseline: a hand-edited or
-    // legacy baseline can carry a different id than the file it occupies, and
-    // keying by content hid that card's provenance.
-    const baselineKinds = new Map(
-      baselines.map(b => [b.stem, (b.value as TavernCardRecord).baselineKind]),
-    )
+    const [cards, baselineKinds] = await Promise.all([
+      this.listJsonDir<TavernCardRecord>(this.dirs.cards),
+      this.listCardBaselineKinds(),
+    ])
     return cards
       .sort((a, b) => b.updatedAt - a.updatedAt)
       .map((card): TavernCardSummary => {
@@ -665,6 +726,30 @@ export class TavernAssetStore {
       // A card imported from JSON has no avatar file; that is an ordinary answer.
       return null
     }
+  }
+
+  /**
+   * Save or replace the avatar image for an existing card and mark `hasAvatar: true`.
+   * @param cardId - Card identifier whose avatar is updated.
+   * @param bytes - Raw PNG image bytes.
+   * @returns Updated card record, or `null` when the card does not exist.
+   */
+  async setCardAvatar(cardId: string, bytes: Uint8Array): Promise<TavernCardRecord | null> {
+    await this.ensureReady()
+    const id = safeId(cardId)
+    return withFileLock(this.fileLocks, join(this.dirs.cards, `${id}.json`), async () => {
+      const existing = await this.getCard(id)
+      if (existing === null) return null
+      await atomicWriteFile(join(this.dirs.avatars, `${id}.png`), bytes)
+      const next: TavernCardRecord = {
+        ...existing,
+        hasAvatar: true,
+        updatedAt: Date.now(),
+      }
+      await atomicWriteFile(join(this.dirs.cards, `${id}.json`), JSON.stringify(next, null, 2))
+      this.invalidateCache(this.dirs.cards)
+      return next
+    })
   }
 
   /** Delete a card record, its avatar image, and its immutable original backup. */
@@ -767,43 +852,47 @@ export class TavernAssetStore {
   /** Save or update a preset, maintaining single `isDefault` invariant if set. */
   async upsertPreset(input: Partial<TavernPreset> & Pick<TavernPreset, 'name'>): Promise<TavernPreset> {
     await this.ensureReady()
-    const now = Date.now()
-    const id = safeId(input.id ?? input.name.toLowerCase().replace(/\s+/g, '-'), 'preset')
-    await assertStemFree(this.dirs.presets, id, input.id ?? id, 'preset')
-    const existing = await readJsonSafe<TavernPreset>(join(this.dirs.presets, `${id}.json`))
-    if (input.isDefault) {
-      const others = await this.listPresets()
-      for (const other of others) {
-        if (other.id !== id && other.isDefault) {
-          await atomicWriteFile(join(this.dirs.presets, `${other.id}.json`), JSON.stringify({ ...other, isDefault: false }, null, 2))
+    return withFileLock(this.fileLocks, this.dirs.presets, async () => {
+      const now = Date.now()
+      const id = safeId(input.id ?? input.name.toLowerCase().replace(/\s+/g, '-'), 'preset')
+      await assertStemFree(this.dirs.presets, id, input.id ?? id, 'preset')
+      const existing = await readJsonSafe<TavernPreset>(join(this.dirs.presets, `${id}.json`))
+      if (input.isDefault) {
+        const others = await this.listPresets()
+        for (const other of others) {
+          if (other.id !== id && other.isDefault) {
+            await atomicWriteFile(join(this.dirs.presets, `${other.id}.json`), JSON.stringify({ ...other, isDefault: false }, null, 2))
+          }
         }
       }
-    }
-    const base = existing ?? createBuiltinDefaultPreset(now)
-    const next: TavernPreset = {
-      ...base,
-      ...input,
-      id,
-      sourceId: input.id ?? id,
-      sampling: { ...base.sampling, ...input.sampling },
-      promptOrder: input.promptOrder ?? base.promptOrder,
-      prompts: input.prompts ?? base.prompts,
-      createdAt: existing?.createdAt ?? input.createdAt ?? now,
-      updatedAt: now,
-    }
-    await atomicWriteFile(join(this.dirs.presets, `${id}.json`), JSON.stringify(next, null, 2))
-    this.invalidateCache(this.dirs.presets)
-    return next
+      const base = existing ?? createBuiltinDefaultPreset(now)
+      const next: TavernPreset = {
+        ...base,
+        ...input,
+        id,
+        sourceId: input.id ?? id,
+        sampling: { ...base.sampling, ...input.sampling },
+        promptOrder: input.promptOrder ?? base.promptOrder,
+        prompts: input.prompts ?? base.prompts,
+        createdAt: existing?.createdAt ?? input.createdAt ?? now,
+        updatedAt: now,
+      }
+      await atomicWriteFile(join(this.dirs.presets, `${id}.json`), JSON.stringify(next, null, 2))
+      this.invalidateCache(this.dirs.presets)
+      return next
+    })
   }
 
   /** Delete a non-default preset by id (or remove any named preset). */
   async deletePreset(presetId: string): Promise<boolean> {
     await this.ensureReady()
-    const id = safeId(presetId)
-    const existed = (await readJsonSafe<TavernPreset>(join(this.dirs.presets, `${id}.json`))) !== null
-    await rm(join(this.dirs.presets, `${id}.json`), { force: true })
-    this.invalidateCache(this.dirs.presets)
-    return existed
+    return withFileLock(this.fileLocks, this.dirs.presets, async () => {
+      const id = safeId(presetId)
+      const existed = (await readJsonSafe<TavernPreset>(join(this.dirs.presets, `${id}.json`))) !== null
+      await rm(join(this.dirs.presets, `${id}.json`), { force: true })
+      this.invalidateCache(this.dirs.presets)
+      return existed
+    })
   }
 
   // ---- World Info Books ----
@@ -931,41 +1020,45 @@ export class TavernAssetStore {
   /** Upsert a visual theme record, optionally marking it active. */
   async upsertTheme(theme: Partial<TavernThemeRecord> & Pick<TavernThemeRecord, 'name'>): Promise<TavernThemeRecord> {
     await this.ensureReady()
-    const now = Date.now()
-    const id = safeId(theme.id ?? theme.name.toLowerCase().replace(/\s+/g, '-'), 'theme')
-    await assertStemFree(this.dirs.themes, id, theme.id ?? id, 'theme')
-    const existing = await readJsonSafe<TavernThemeRecord>(join(this.dirs.themes, `${id}.json`))
-    if (theme.active) {
-      for (const other of await this.listThemes()) {
-        if (other.id !== id && other.active) {
-          await atomicWriteFile(join(this.dirs.themes, `${other.id}.json`), JSON.stringify({ ...other, active: false }, null, 2))
+    return withFileLock(this.fileLocks, this.dirs.themes, async () => {
+      const now = Date.now()
+      const id = safeId(theme.id ?? theme.name.toLowerCase().replace(/\s+/g, '-'), 'theme')
+      await assertStemFree(this.dirs.themes, id, theme.id ?? id, 'theme')
+      const existing = await readJsonSafe<TavernThemeRecord>(join(this.dirs.themes, `${id}.json`))
+      if (theme.active) {
+        for (const other of await this.listThemes()) {
+          if (other.id !== id && other.active) {
+            await atomicWriteFile(join(this.dirs.themes, `${other.id}.json`), JSON.stringify({ ...other, active: false }, null, 2))
+          }
         }
       }
-    }
-    const next: TavernThemeRecord = {
-      id,
-      sourceId: theme.id ?? id,
-      name: theme.name,
-      active: theme.active ?? existing?.active ?? false,
-      mode: theme.mode ?? existing?.mode ?? 'dark',
-      variables: theme.variables ?? existing?.variables ?? {},
-      ...(theme.customCss !== undefined ? { customCss: theme.customCss }
-        : existing?.customCss ? { customCss: existing.customCss } : {}),
-      updatedAt: now,
-    }
-    await atomicWriteFile(join(this.dirs.themes, `${id}.json`), JSON.stringify(next, null, 2))
-    this.invalidateCache(this.dirs.themes)
-    return next
+      const next: TavernThemeRecord = {
+        id,
+        sourceId: theme.id ?? id,
+        name: theme.name,
+        active: theme.active ?? existing?.active ?? false,
+        mode: theme.mode ?? existing?.mode ?? 'dark',
+        variables: theme.variables ?? existing?.variables ?? {},
+        ...(theme.customCss !== undefined ? { customCss: theme.customCss }
+          : existing?.customCss ? { customCss: existing.customCss } : {}),
+        updatedAt: now,
+      }
+      await atomicWriteFile(join(this.dirs.themes, `${id}.json`), JSON.stringify(next, null, 2))
+      this.invalidateCache(this.dirs.themes)
+      return next
+    })
   }
 
   /** Delete a visual theme by id, leaving every other theme untouched. */
   async deleteTheme(themeId: string): Promise<boolean> {
     await this.ensureReady()
-    const id = safeId(themeId)
-    const existed = (await readJsonSafe<TavernThemeRecord>(join(this.dirs.themes, `${id}.json`))) !== null
-    await rm(join(this.dirs.themes, `${id}.json`), { force: true })
-    this.invalidateCache(this.dirs.themes)
-    return existed
+    return withFileLock(this.fileLocks, this.dirs.themes, async () => {
+      const id = safeId(themeId)
+      const existed = (await readJsonSafe<TavernThemeRecord>(join(this.dirs.themes, `${id}.json`))) !== null
+      await rm(join(this.dirs.themes, `${id}.json`), { force: true })
+      this.invalidateCache(this.dirs.themes)
+      return existed
+    })
   }
 
   /** List ordered quick reply presets. */
@@ -1009,32 +1102,35 @@ export class TavernAssetStore {
   /** Import and chunk a story script or novel outline, optionally binding it to a character card. */
   async importScript(input: { id?: string; title: string; rawText: string; boundCardId?: string }): Promise<TavernScriptRecord> {
     await this.ensureReady()
-    const now = Date.now()
     const sourceId = input.id ?? input.title.toLowerCase().replace(/\s+/g, '-')
     const id = safeId(sourceId, 'script')
-    // safeId is lossy, so "My Story" and "My/Story" share a file. Re-importing
-    // under the id that already owns the stem is an update; a different source id
-    // landing there would silently replace another script and inherit its cursor.
-    await assertStemFree(this.dirs.scripts, id, sourceId, 'script')
-    const existing = await readJsonSafe<TavernScriptRecord>(join(this.dirs.scripts, `${id}.json`))
-    const chunks = splitScriptChunks(input.rawText)
-    const record: TavernScriptRecord = {
-      id,
-      sourceId,
-      title: input.title,
-      chunks,
-      chunkCount: chunks.length,
-      // Re-importing over the same id replaces the text, so a cursor past the new
-      // chunk count would point at nothing; keeping it while it still addresses a
-      // chunk means re-importing a corrected script does not lose the reader's place.
-      cursorIndex: existing !== null && existing.cursorIndex < chunks.length ? existing.cursorIndex : 0,
-      ...(input.boundCardId ? { boundCardId: input.boundCardId } : {}),
-      createdAt: existing?.createdAt ?? now,
-      updatedAt: now,
-    }
-    await atomicWriteFile(join(this.dirs.scripts, `${id}.json`), JSON.stringify(record, null, 2))
-    this.invalidateCache(this.dirs.scripts)
-    return record
+    const filePath = join(this.dirs.scripts, `${id}.json`)
+    return withFileLock(this.fileLocks, filePath, async () => {
+      const now = Date.now()
+      // safeId is lossy, so "My Story" and "My/Story" share a file. Re-importing
+      // under the id that already owns the stem is an update; a different source id
+      // landing there would silently replace another script and inherit its cursor.
+      await assertStemFree(this.dirs.scripts, id, sourceId, 'script')
+      const existing = await readJsonSafe<TavernScriptRecord>(filePath)
+      const chunks = splitScriptChunks(input.rawText)
+      const record: TavernScriptRecord = {
+        id,
+        sourceId,
+        title: input.title,
+        chunks,
+        chunkCount: chunks.length,
+        // Re-importing over the same id replaces the text, so a cursor past the new
+        // chunk count would point at nothing; keeping it while it still addresses a
+        // chunk means re-importing a corrected script does not lose the reader's place.
+        cursorIndex: existing !== null && existing.cursorIndex < chunks.length ? existing.cursorIndex : 0,
+        ...(input.boundCardId ? { boundCardId: input.boundCardId } : {}),
+        createdAt: existing?.createdAt ?? now,
+        updatedAt: now,
+      }
+      await atomicWriteFile(filePath, JSON.stringify(record, null, 2))
+      this.invalidateCache(this.dirs.scripts)
+      return record
+    })
   }
 
   /** List all saved story scripts. */
@@ -1055,41 +1151,62 @@ export class TavernAssetStore {
     return scripts.find(s => s.boundCardId === cardId) ?? null
   }
 
-  /** Update a script's title, reading cursor or boundCardId. */
+  /** Update a script's title, reading cursor, chunks or boundCardId. */
   async updateScript(
     scriptId: string,
-    patch: { readonly title?: string; readonly cursorIndex?: number; readonly boundCardId?: string | null },
+    patch: {
+      readonly title?: string
+      readonly cursorIndex?: number
+      readonly boundCardId?: string | null
+      readonly chunks?: readonly TavernScriptRecord['chunks'][number][]
+    },
   ): Promise<TavernScriptRecord | null> {
-    const existing = await this.getScript(scriptId)
-    if (existing === null) return null
-    const maxCursor = Math.max(0, existing.chunkCount - 1)
-    const nextCursor = patch.cursorIndex !== undefined
-      ? Math.min(Math.max(0, Math.floor(patch.cursorIndex)), maxCursor)
-      : existing.cursorIndex
-    const nextBound = patch.boundCardId === null ? undefined : (patch.boundCardId ?? existing.boundCardId)
-    const next: TavernScriptRecord = {
-      ...existing,
-      ...(patch.title !== undefined ? { title: patch.title } : {}),
-      cursorIndex: nextCursor,
-      ...(nextBound !== undefined ? { boundCardId: nextBound } : {}),
-      updatedAt: Date.now(),
-    }
-    if (nextBound === undefined) {
-      delete (next as { boundCardId?: string }).boundCardId
-    }
-    await atomicWriteFile(join(this.dirs.scripts, `${existing.id}.json`), JSON.stringify(next, null, 2))
-    this.invalidateCache(this.dirs.scripts)
-    return next
+    await this.ensureReady()
+    const filePath = join(this.dirs.scripts, `${safeId(scriptId)}.json`)
+    return withFileLock(this.fileLocks, filePath, async () => {
+      const existing = await readJsonSafe<TavernScriptRecord>(filePath)
+      if (existing === null) return null
+      const nextChunks = patch.chunks !== undefined && patch.chunks.length > 0
+        ? patch.chunks.map((c, idx) => ({
+          index: idx,
+          title: c.title.trim() || `Part ${String(idx + 1)}`,
+          text: c.text,
+        }))
+        : existing.chunks
+      const nextCount = nextChunks.length
+      const maxCursor = Math.max(0, nextCount - 1)
+      const nextCursor = patch.cursorIndex !== undefined
+        ? Math.min(Math.max(0, Math.floor(patch.cursorIndex)), maxCursor)
+        : Math.min(existing.cursorIndex, maxCursor)
+      const nextBound = patch.boundCardId === null ? undefined : (patch.boundCardId ?? existing.boundCardId)
+      const next: TavernScriptRecord = {
+        ...existing,
+        ...(patch.title !== undefined ? { title: patch.title } : {}),
+        chunks: nextChunks,
+        chunkCount: nextCount,
+        cursorIndex: nextCursor,
+        ...(nextBound !== undefined ? { boundCardId: nextBound } : {}),
+        updatedAt: Date.now(),
+      }
+      if (nextBound === undefined) {
+        delete (next as { boundCardId?: string }).boundCardId
+      }
+      await atomicWriteFile(join(this.dirs.scripts, `${existing.id}.json`), JSON.stringify(next, null, 2))
+      this.invalidateCache(this.dirs.scripts)
+      return next
+    })
   }
 
   /** Delete a story script by id. */
   async deleteScript(scriptId: string): Promise<boolean> {
     await this.ensureReady()
     const path = join(this.dirs.scripts, `${safeId(scriptId)}.json`)
-    const existed = (await readJsonSafe<TavernScriptRecord>(path)) !== null
-    await rm(path, { force: true })
-    this.invalidateCache(this.dirs.scripts)
-    return existed
+    return withFileLock(this.fileLocks, path, async () => {
+      const existed = (await readJsonSafe<TavernScriptRecord>(path)) !== null
+      await rm(path, { force: true })
+      this.invalidateCache(this.dirs.scripts)
+      return existed
+    })
   }
 
   /** Build the prompt snippet around the current script cursor. */
@@ -1135,8 +1252,7 @@ export class TavernAssetStore {
         createdAt: existing !== undefined ? existing.createdAt : now,
         updatedAt: now,
       }
-      const updated = idx >= 0 ? all.map((m, i) => (i === idx ? next : m)) : [...all, next]
-      await atomicWriteFile(filePath, JSON.stringify(updated, null, 2))
+      await atomicWriteFile(filePath, JSON.stringify(replaceOrAppend(all, idx, next), null, 2))
       return next
     })
   }
@@ -1184,8 +1300,7 @@ export class TavernAssetStore {
         sessionId,
         updatedAt: now,
       }
-      const updated = idx >= 0 ? all.map((m, i) => (i === idx ? next : m)) : [...all, next]
-      await atomicWriteFile(filePath, JSON.stringify(updated, null, 2))
+      await atomicWriteFile(filePath, JSON.stringify(replaceOrAppend(all, idx, next), null, 2))
       return next
     })
   }
@@ -1241,20 +1356,24 @@ export class TavernAssetStore {
 
   /** Update the global user preference profile (draft / confirm / interview answer / default toggle). */
   async updateUserProfile(patch: Partial<TavernUserProfile> & { readonly confirm?: boolean }): Promise<TavernUserProfile> {
-    const current = await this.getUserProfile()
-    const draftText = patch.draftText ?? current.draftText
-    const nextVersion = patch.confirm ? current.version + 1 : current.version
-    const confirmedText = patch.confirm ? (patch.confirmedText ?? draftText) : (patch.confirmedText ?? current.confirmedText)
-    const next: TavernUserProfile = {
-      rawAnswers: patch.rawAnswers ?? current.rawAnswers,
-      draftText: patch.confirm ? confirmedText : draftText,
-      confirmedText,
-      defaultEnabledNewGames: patch.defaultEnabledNewGames ?? current.defaultEnabledNewGames,
-      version: nextVersion,
-      updatedAt: Date.now(),
-    }
-    await atomicWriteFile(join(this.dirs.profile, 'default.json'), JSON.stringify(next, null, 2))
-    return next
+    await this.ensureReady()
+    const filePath = join(this.dirs.profile, 'default.json')
+    return withFileLock(this.fileLocks, filePath, async () => {
+      const current = await this.getUserProfile()
+      const draftText = patch.draftText ?? current.draftText
+      const nextVersion = patch.confirm ? current.version + 1 : current.version
+      const confirmedText = patch.confirm ? (patch.confirmedText ?? draftText) : (patch.confirmedText ?? current.confirmedText)
+      const next: TavernUserProfile = {
+        rawAnswers: patch.rawAnswers ?? current.rawAnswers,
+        draftText: patch.confirm ? confirmedText : draftText,
+        confirmedText,
+        defaultEnabledNewGames: patch.defaultEnabledNewGames ?? current.defaultEnabledNewGames,
+        version: nextVersion,
+        updatedAt: Date.now(),
+      }
+      await atomicWriteFile(filePath, JSON.stringify(next, null, 2))
+      return next
+    })
   }
 
   /** Freeze the confirmed user profile for a newly started session. */
@@ -1360,62 +1479,64 @@ export class TavernAssetStore {
     readonly creatorSessionId?: string | null | undefined
   }): Promise<TavernScenarioProfile> {
     await this.ensureReady()
-    const existing = await this.getScenario(input.workspaceId)
-    const now = Date.now()
-    const defaultCardId = input.defaultCardId === null
-      ? undefined
-      : (input.defaultCardId !== undefined ? input.defaultCardId || undefined : existing?.defaultCardId)
-    const defaultPresetId = input.defaultPresetId === null
-      ? undefined
-      : (input.defaultPresetId !== undefined ? input.defaultPresetId || undefined : existing?.defaultPresetId)
-    const scriptId = input.scriptId === null
-      ? undefined
-      : (input.scriptId !== undefined ? input.scriptId || undefined : existing?.scriptId)
-    const creatorSessionId = input.creatorSessionId === null
-      ? undefined
-      : (input.creatorSessionId !== undefined ? input.creatorSessionId || undefined : existing?.creatorSessionId)
-    const next: TavernScenarioProfile = {
-      workspaceId: input.workspaceId,
-      title: input.title,
-      synopsis: input.synopsis ?? existing?.synopsis ?? '',
-      directory: input.directory,
-      ...(defaultCardId !== undefined ? { defaultCardId } : {}),
-      ...(defaultPresetId !== undefined ? { defaultPresetId } : {}),
-      worldInfoIds: input.worldInfoIds ?? existing?.worldInfoIds ?? [],
-      regexIds: input.regexIds ?? existing?.regexIds ?? [],
-      ...(scriptId !== undefined ? { scriptId } : {}),
-      ...(creatorSessionId !== undefined ? { creatorSessionId } : {}),
-      createdAt: existing?.createdAt ?? now,
-      updatedAt: now,
-    }
     const stem = safeId(input.workspaceId, 'scenario')
-    // `safeId` is lossy, so two different workspace ids can derive one stem. Writing
-    // there would silently replace the other workspace's profile, so reject instead.
-    const occupant = await readJsonSafe<TavernScenarioProfile>(join(this.dirs.scenarios, `${stem}.json`))
-    if (occupant !== null && occupant.workspaceId !== input.workspaceId) {
-      throw new Error(
-        `tavern scenario stem "${stem}" is already owned by workspace "${occupant.workspaceId}"`
-        + ` and cannot hold workspace "${input.workspaceId}"`,
-      )
-    }
-    await atomicWriteFile(
-      join(this.dirs.scenarios, `${stem}.json`),
-      JSON.stringify(next, null, 2),
-    )
-    this.invalidateCache(this.dirs.scenarios)
-    return next
+    const filePath = join(this.dirs.scenarios, `${stem}.json`)
+    return withFileLock(this.fileLocks, filePath, async () => {
+      const existing = await this.getScenario(input.workspaceId)
+      const now = Date.now()
+      const defaultCardId = input.defaultCardId === null
+        ? undefined
+        : (input.defaultCardId !== undefined ? input.defaultCardId || undefined : existing?.defaultCardId)
+      const defaultPresetId = input.defaultPresetId === null
+        ? undefined
+        : (input.defaultPresetId !== undefined ? input.defaultPresetId || undefined : existing?.defaultPresetId)
+      const scriptId = input.scriptId === null
+        ? undefined
+        : (input.scriptId !== undefined ? input.scriptId || undefined : existing?.scriptId)
+      const creatorSessionId = input.creatorSessionId === null
+        ? undefined
+        : (input.creatorSessionId !== undefined ? input.creatorSessionId || undefined : existing?.creatorSessionId)
+      const next: TavernScenarioProfile = {
+        workspaceId: input.workspaceId,
+        title: input.title,
+        synopsis: input.synopsis ?? existing?.synopsis ?? '',
+        directory: input.directory,
+        ...(defaultCardId !== undefined ? { defaultCardId } : {}),
+        ...(defaultPresetId !== undefined ? { defaultPresetId } : {}),
+        worldInfoIds: input.worldInfoIds ?? existing?.worldInfoIds ?? [],
+        regexIds: input.regexIds ?? existing?.regexIds ?? [],
+        ...(scriptId !== undefined ? { scriptId } : {}),
+        ...(creatorSessionId !== undefined ? { creatorSessionId } : {}),
+        createdAt: existing?.createdAt ?? now,
+        updatedAt: now,
+      }
+      // `safeId` is lossy, so two different workspace ids can derive one stem. Writing
+      // there would silently replace the other workspace's profile, so reject instead.
+      const occupant = await readJsonSafe<TavernScenarioProfile>(filePath)
+      if (occupant !== null && occupant.workspaceId !== input.workspaceId) {
+        throw new Error(
+          `tavern scenario stem "${stem}" is already owned by workspace "${occupant.workspaceId}"`
+          + ` and cannot hold workspace "${input.workspaceId}"`,
+        )
+      }
+      await atomicWriteFile(filePath, JSON.stringify(next, null, 2))
+      this.invalidateCache(this.dirs.scenarios)
+      return next
+    })
   }
 
   /** 移除剧本档案记录（不删除磁盘文件与会话日志）。 */
   async deleteScenario(workspaceId: string): Promise<boolean> {
     await this.ensureReady()
     const file = join(this.dirs.scenarios, `${safeId(workspaceId, 'scenario')}.json`)
-    const existing = await readJsonSafe<TavernScenarioProfile>(file)
-    if (existing !== null && existing.workspaceId === workspaceId) {
-      await rm(file, { force: true })
-      this.invalidateCache(this.dirs.scenarios)
-      return true
-    }
-    return false
+    return withFileLock(this.fileLocks, file, async () => {
+      const existing = await readJsonSafe<TavernScenarioProfile>(file)
+      if (existing !== null && existing.workspaceId === workspaceId) {
+        await rm(file, { force: true })
+        this.invalidateCache(this.dirs.scenarios)
+        return true
+      }
+      return false
+    })
   }
 }

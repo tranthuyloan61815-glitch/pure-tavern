@@ -168,7 +168,7 @@ export function TavernQuickStartModal({
             <span>{t('quickstart.playerName')}</span>
             <input
               type="text"
-              className={css.input}
+              className={`${css.input} ${css.quickStartNameInput}`}
               value={userName}
               onChange={(e) => { setUserName(e.target.value) }}
               aria-label={t('quickstart.playerNamePlaceholder')}
@@ -192,8 +192,12 @@ export function TavernQuickStartModal({
                     aria-pressed={selectedCardId === card.cardId}
                     onClick={() => { setSelectedCardId(card.cardId) }}
                   >
-                    {card.hasAvatar && (
+                    {card.hasAvatar ? (
                       <img src={tavernCardAvatarUrl(card.cardId)} alt={card.name} className={css.avatar} />
+                    ) : (
+                      <span className={css.avatarFallback} aria-hidden="true">
+                        {card.name.trim().slice(0, 1).toUpperCase() || '?'}
+                      </span>
                     )}
                     <div className={css.cardInfo}>
                       <div className={css.cardName}>{card.name}</div>
@@ -209,7 +213,7 @@ export function TavernQuickStartModal({
                 {fullCard !== null && (
                   <>
                     <div className={css.fieldHeaderRow}>
-                      <strong>{fullCard.name}</strong>
+                      <strong className={css.quickStartCardTitle}>{fullCard.name}</strong>
                       {greetings.length > 0 && (
                         <div className={css.row}>
                           <button

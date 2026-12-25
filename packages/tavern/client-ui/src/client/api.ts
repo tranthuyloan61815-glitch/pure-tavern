@@ -174,6 +174,37 @@ export const tavernApi = {
       },
     )).card
   },
+  createCard: async (input: {
+    readonly name: string
+    readonly creator?: string
+    readonly tags?: readonly string[]
+    readonly greetings?: readonly string[]
+    readonly description?: string
+    readonly personality?: string
+    readonly scenario?: string
+    readonly system_prompt?: string
+    readonly post_history_instructions?: string
+    readonly mes_example?: string
+    readonly creator_notes?: string
+  }): Promise<TavernCardRecord> =>
+    (await apiRequest<{ card: TavernCardRecord }>('api/tavern/cards', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    })).card,
+  uploadCardAvatar: async (cardId: string, bytes: Uint8Array): Promise<TavernCardRecord> => {
+    const copy = new Uint8Array(bytes.byteLength)
+    copy.set(bytes)
+    return (await apiRequest<{ card: TavernCardRecord }>(
+      `api/tavern/cards/${encodeURIComponent(cardId)}/avatar`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/octet-stream' },
+        body: new Blob([copy.buffer], { type: 'application/octet-stream' }),
+      },
+    )).card
+  },
+  exportCardJson: async (cardId: string): Promise<{ filename: string; card: Record<string, unknown> }> =>
+    apiRequest<{ filename: string; card: Record<string, unknown> }>(`api/tavern/cards/${encodeURIComponent(cardId)}/export`),
   deleteCard: async (cardId: string): Promise<boolean> =>
     (await apiRequest<{ deleted: boolean }>(`api/tavern/cards/${encodeURIComponent(cardId)}`, { method: 'DELETE' })).deleted,
   restoreCard: async (cardId: string): Promise<TavernCardRecord> =>
@@ -253,6 +284,15 @@ export const tavernApi = {
       method: 'PATCH',
       body: JSON.stringify({ title }),
     })).script,
+  updateScriptChunks: async (
+    scriptId: string,
+    chunks: readonly { readonly index: number; readonly title: string; readonly text: string }[],
+    title?: string,
+  ): Promise<TavernScriptRecord> =>
+    (await apiRequest<{ script: TavernScriptRecord }>(`api/tavern/scripts/${encodeURIComponent(scriptId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ chunks, ...(title !== undefined ? { title } : {}) }),
+    })).script,
   deleteScript: async (scriptId: string): Promise<boolean> =>
     (await apiRequest<{ deleted: boolean }>(`api/tavern/scripts/${encodeURIComponent(scriptId)}`, { method: 'DELETE' })).deleted,
 
@@ -316,9 +356,14 @@ export const tavernApi = {
     })).userName,
   getBackground: async (sessionId: string): Promise<TavernBackgroundView> =>
     apiRequest<TavernBackgroundView>(`api/tavern/sessions/${encodeURIComponent(sessionId)}/background`),
-  getPromptPreview: async (sessionId: string, draft?: string): Promise<TavernPromptPreview> => {
-    const query = draft !== undefined && draft.trim() !== '' ? `?draft=${encodeURIComponent(draft.trim())}` : ''
-    return (await apiRequest<{ preview: TavernPromptPreview }>(`api/tavern/sessions/${encodeURIComponent(sessionId)}/prompt-preview${query}`)).preview
+  getPromptPreview: async (sessionId: string, draft?: string, previewLimit?: number): Promise<TavernPromptPreview> => {
+    const params = new URLSearchParams()
+    if (draft !== undefined && draft.trim() !== '') params.set('draft', draft.trim())
+    if (previewLimit !== undefined) params.set('previewLimit', String(previewLimit))
+    const qs = params.toString()
+    return (await apiRequest<{ preview: TavernPromptPreview }>(
+      `api/tavern/sessions/${encodeURIComponent(sessionId)}/prompt-preview${qs !== '' ? `?${qs}` : ''}`,
+    )).preview
   },
   generateCandidates: async (sessionId: string, guidance?: string): Promise<TavernCandidateItem[]> =>
     (await apiRequest<{ candidates: TavernCandidateItem[] }>(`api/tavern/sessions/${encodeURIComponent(sessionId)}/candidates`, {
@@ -346,6 +391,16 @@ export const tavernApi = {
     })).settings,
   exportStory: async (sessionId: string): Promise<{ filename: string; markdown: string }> =>
     apiRequest<{ filename: string; markdown: string }>(`api/tavern/sessions/${encodeURIComponent(sessionId)}/export-story`),
+  searchSessionHistory: async (sessionId: string, query: string, limit = 20): Promise<{
+    readonly totalFloors: number
+    readonly matches: readonly {
+      readonly floor: number
+      readonly seq: number
+      readonly role: string
+      readonly snippet: string
+    }[]
+  }> =>
+    apiRequest(`api/tavern/sessions/${encodeURIComponent(sessionId)}/history-search?q=${encodeURIComponent(query)}&limit=${String(limit)}`),
 
   runAiAssist: async (task: 'summarize' | 'cast', input: string): Promise<string> =>
     (await apiRequest<{ text: string }>('api/tavern/ai/assist', {

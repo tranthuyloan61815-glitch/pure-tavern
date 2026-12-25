@@ -17,14 +17,14 @@ export function TavernBrandMark({ size, className }: { readonly size: number; re
       className={className}
     >
       <path
-        d="M8.5 5.5H19.5L18.2 12.2C17.7 14.8 15.9 16.5 14 16.5C12.1 16.5 10.3 14.8 9.8 12.2L8.5 5.5Z"
+        d="M8.5 5.2H19.5L18.4 11.8C17.9 14.7 16 16.6 14 16.6C12 16.6 10.1 14.7 9.6 11.8L8.5 5.2Z"
         stroke="currentColor"
-        strokeWidth="1.8"
+        strokeWidth="1.75"
         strokeLinejoin="round"
       />
-      <path d="M14 16.5V22.5M10 22.5H18" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
-      <path d="M9.6 10.2H18.4" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
-      <circle cx="21.5" cy="7" r="1.4" fill="currentColor" />
+      <path d="M14 16.6V22.4M10 22.4H18" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" />
+      <path d="M9.6 10.1C11.4 9.5 13 10.8 14.6 10.2C15.9 9.7 17.2 9.9 18.4 10.2" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" />
+      <circle cx="21.4" cy="6.8" r="1.65" fill="currentColor" className={css.brandMarkAccent} />
     </svg>
   )
 }
@@ -59,5 +59,5 @@ export function TavernMvuTitle({ useTabInfo }: PropsRuntime<'sidebar.right.pane.
 
 /** 左侧边栏纯酒馆品牌名称渲染。 */
 export function TavernSidebarBrandName({ t }: { readonly t: (key: 'brand.name') => string }): ReactNode {
-  return <span>{t('brand.name')}</span>
+  return <span className={css.brandNameText}>{t('brand.name')}</span>
 }

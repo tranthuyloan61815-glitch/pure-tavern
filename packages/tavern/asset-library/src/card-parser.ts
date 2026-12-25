@@ -255,6 +255,56 @@ function pickCharxIconPath(cardJson: unknown): string | null {
   return (candidates.find(c => c.name === 'main') ?? candidates[0])?.zipPath ?? null
 }
 
+interface ZipCentralEntry {
+  readonly lowerName: string
+  readonly method: number
+  readonly compSize: number
+  readonly localHeaderOffset: number
+}
+
+function readZipCentralDirectory(buf: Uint8Array, cdOffset: number, totalEntries: number): ZipCentralEntry[] {
+  const entries: ZipCentralEntry[] = []
+  let ptr = cdOffset
+  for (let entry = 0; entry < totalEntries && ptr + 46 <= buf.length; entry++) {
+    if (readUint32LE(buf, ptr) !== 0x02014b50) break
+    const method = readUint16LE(buf, ptr + 10)
+    const compSize = readUint32LE(buf, ptr + 20)
+    const nameLen = readUint16LE(buf, ptr + 28)
+    const extraLen = readUint16LE(buf, ptr + 30)
+    const commentLen = readUint16LE(buf, ptr + 32)
+    const localHeaderOffset = readUint32LE(buf, ptr + 42)
+    const lowerName = Buffer.from(buf.subarray(ptr + 46, ptr + 46 + nameLen)).toString('utf8').toLowerCase()
+    ptr += 46 + nameLen + extraLen + commentLen
+    entries.push({ lowerName, method, compSize, localHeaderOffset })
+  }
+  return entries
+}
+
+function extractZipEntryBytes(
+  buf: Uint8Array,
+  entry: ZipCentralEntry,
+  maxBytes: number,
+  label: string,
+): Uint8Array | undefined {
+  if (entry.localHeaderOffset + 30 > buf.length || readUint32LE(buf, entry.localHeaderOffset) !== 0x04034b50) {
+    return undefined
+  }
+  const localNameLen = readUint16LE(buf, entry.localHeaderOffset + 26)
+  const localExtraLen = readUint16LE(buf, entry.localHeaderOffset + 28)
+  const payloadStart = entry.localHeaderOffset + 30 + localNameLen + localExtraLen
+  const compressed = buf.subarray(payloadStart, payloadStart + entry.compSize)
+  if (entry.method === 0) {
+    if (compressed.byteLength > maxBytes) {
+      throw new Error(`card-parser: ${label} exceeds ${maxBytes} bytes limit`)
+    }
+    return compressed
+  }
+  if (entry.method === 8) {
+    return safeInflate(compressed, maxBytes, true, label)
+  }
+  return undefined
+}
+
 function extractCharxCardJson(buf: Uint8Array): { cardJson: string; avatarBytes?: Uint8Array } {
   let eocdOffset = -1
   const minOffset = Math.max(0, buf.length - 65_557)
@@ -268,49 +318,22 @@ function extractCharxCardJson(buf: Uint8Array): { cardJson: string; avatarBytes?
 
   const totalEntries = readUint16LE(buf, eocdOffset + 10)
   const cdOffset = readUint32LE(buf, eocdOffset + 16)
-  let ptr = cdOffset
+  const entries = readZipCentralDirectory(buf, cdOffset, totalEntries)
+  const entryByName = new Map<string, ZipCentralEntry>()
   let cardJson: string | undefined
   let declaredIconPath: string | undefined
-  const entryNames: string[] = []
 
-  for (let entry = 0; entry < totalEntries && ptr + 46 <= buf.length; entry++) {
-    if (readUint32LE(buf, ptr) !== 0x02014b50) break
-    const method = readUint16LE(buf, ptr + 10)
-    const compSize = readUint32LE(buf, ptr + 20)
-    const nameLen = readUint16LE(buf, ptr + 28)
-    const extraLen = readUint16LE(buf, ptr + 30)
-    const commentLen = readUint16LE(buf, ptr + 32)
-    const localHeaderOffset = readUint32LE(buf, ptr + 42)
-    const name = Buffer.from(buf.subarray(ptr + 46, ptr + 46 + nameLen)).toString('utf8')
-    ptr += 46 + nameLen + extraLen + commentLen
-
-    const lower = name.toLowerCase()
-    const isCardJson = lower === 'card.json' || lower.endsWith('/card.json')
-    entryNames.push(lower)
-    if (!isCardJson) continue
-    if (localHeaderOffset + 30 > buf.length || readUint32LE(buf, localHeaderOffset) !== 0x04034b50) continue
-
-    const localNameLen = readUint16LE(buf, localHeaderOffset + 26)
-    const localExtraLen = readUint16LE(buf, localHeaderOffset + 28)
-    const payloadStart = localHeaderOffset + 30 + localNameLen + localExtraLen
-    const compressed = buf.subarray(payloadStart, payloadStart + compSize)
-    let raw: Uint8Array
-    if (method === 0) {
-      if (compressed.byteLength > MAX_CARD_JSON_BYTES) {
-        throw new Error(`card-parser: CHARX card.json exceeds ${MAX_CARD_JSON_BYTES} bytes limit`)
-      }
-      raw = compressed
-    } else if (method === 8) {
-      raw = safeInflate(compressed, MAX_CARD_JSON_BYTES, true, 'CHARX card.json')
-    } else continue
-
-    if (cardJson === undefined) {
-      cardJson = Buffer.from(raw).toString('utf8')
-      try {
-        declaredIconPath = pickCharxIconPath(JSON.parse(cardJson))?.toLowerCase()
-      } catch {
-        // A card.json that does not parse is reported by the caller's own parse.
-      }
+  for (const entry of entries) {
+    if (!entryByName.has(entry.lowerName)) entryByName.set(entry.lowerName, entry)
+    const isCardJson = entry.lowerName === 'card.json' || entry.lowerName.endsWith('/card.json')
+    if (!isCardJson || cardJson !== undefined) continue
+    const raw = extractZipEntryBytes(buf, entry, MAX_CARD_JSON_BYTES, 'CHARX card.json')
+    if (raw === undefined) continue
+    cardJson = Buffer.from(raw).toString('utf8')
+    try {
+      declaredIconPath = pickCharxIconPath(JSON.parse(cardJson))?.toLowerCase()
+    } catch {
+      // A card.json that does not parse is reported by the caller's own parse.
     }
   }
 
@@ -320,47 +343,13 @@ function extractCharxCardJson(buf: Uint8Array): { cardJson: string; avatarBytes?
 
   // The declared icon wins; the fixed paths remain as a fallback for archives
   // that predate the assets manifest.
-  const fallbackPath = ['assets/icon/images/main.png', 'icon.png', 'avatar.png']
-    .find(candidate => entryNames.includes(candidate))
-  const iconPath = declaredIconPath !== undefined && entryNames.includes(declaredIconPath)
-    ? declaredIconPath
-    : fallbackPath
-  if (iconPath === undefined) return { cardJson }
+  const iconEntry = (declaredIconPath !== undefined ? entryByName.get(declaredIconPath) : undefined)
+    ?? entryByName.get('assets/icon/images/main.png')
+    ?? entryByName.get('icon.png')
+    ?? entryByName.get('avatar.png')
+  if (iconEntry === undefined) return { cardJson }
 
-  // A second pass over the central directory now that the wanted path is known.
-  let avatarBytes: Uint8Array | undefined
-  ptr = cdOffset
-  for (let entry = 0; entry < totalEntries && ptr + 46 <= buf.length; entry++) {
-    // This pass re-reads the same central directory the first one walked, so a
-    // record the first pass accepted has the same signature here.
-    /* v8 ignore next -- a signature the first pass already validated */
-    if (readUint32LE(buf, ptr) !== 0x02014b50) break
-    const method = readUint16LE(buf, ptr + 10)
-    const compSize = readUint32LE(buf, ptr + 20)
-    const nameLen = readUint16LE(buf, ptr + 28)
-    const extraLen = readUint16LE(buf, ptr + 30)
-    const commentLen = readUint16LE(buf, ptr + 32)
-    const localHeaderOffset = readUint32LE(buf, ptr + 42)
-    const name = Buffer.from(buf.subarray(ptr + 46, ptr + 46 + nameLen)).toString('utf8').toLowerCase()
-    ptr += 46 + nameLen + extraLen + commentLen
-    if (name !== iconPath) continue
-    if (localHeaderOffset + 30 > buf.length || readUint32LE(buf, localHeaderOffset) !== 0x04034b50) continue
-
-    const localNameLen = readUint16LE(buf, localHeaderOffset + 26)
-    const localExtraLen = readUint16LE(buf, localHeaderOffset + 28)
-    const payloadStart = localHeaderOffset + 30 + localNameLen + localExtraLen
-    const compressed = buf.subarray(payloadStart, payloadStart + compSize)
-    if (method === 0) {
-      if (compressed.byteLength > MAX_CARD_AVATAR_BYTES) {
-        throw new Error(`card-parser: CHARX avatar exceeds ${MAX_CARD_AVATAR_BYTES} bytes limit`)
-      }
-      avatarBytes = compressed
-    } else if (method === 8) {
-      avatarBytes = safeInflate(compressed, MAX_CARD_AVATAR_BYTES, true, 'CHARX avatar')
-    }
-    break
-  }
-
+  const avatarBytes = extractZipEntryBytes(buf, iconEntry, MAX_CARD_AVATAR_BYTES, 'CHARX avatar')
   return avatarBytes === undefined ? { cardJson } : { cardJson, avatarBytes }
 }
 

@@ -42,6 +42,8 @@ export function StoryCastTab({
   const [scriptTitle, setScriptTitle] = useState('')
   const [scriptText, setScriptText] = useState('')
   const [scriptDrafts, setScriptDrafts] = useState<Record<string, string | undefined>>({})
+  const [inspectScript, setInspectScript] = useState<TavernScriptRecord | null>(null)
+  const [chunkDrafts, setChunkDrafts] = useState<Array<{ index: number; title: string; text: string }>>([])
   const [memoryTitle, setMemoryTitle] = useState('')
   const [memoryContent, setMemoryContent] = useState('')
   const [memoryKind, setMemoryKind] = useState<MemoryKind>('note')
@@ -50,6 +52,26 @@ export function StoryCastTab({
   const [castForm, setCastForm] = useState<Record<CastField, string>>(emptyCastForm)
   const [editingCastId, setEditingCastId] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+
+  const openScriptChunks = (sc: TavernScriptRecord) => {
+    setInspectScript(sc)
+    setChunkDrafts(sc.chunks.map(c => ({ index: c.index, title: c.title, text: c.text })))
+  }
+
+  const saveScriptChunks = async () => {
+    if (inspectScript === null) return
+    setBusy(true)
+    try {
+      await tavernApi.updateScriptChunks(inspectScript.id, chunkDrafts)
+      setInspectScript(null)
+      onStatus(t('story.chunksSaved'))
+      await onReload()
+    } catch (error: unknown) {
+      onError(error instanceof Error ? error.message : String(error))
+    } finally {
+      setBusy(false)
+    }
+  }
 
   const setCastField = (field: CastField, value: string) => {
     setCastForm(prev => ({ ...prev, [field]: value }))
@@ -195,6 +217,63 @@ export function StoryCastTab({
 
   return (
     <>
+      {inspectScript !== null && (
+        <div className={css.wideBackdrop} role="dialog" aria-modal="true" aria-label={inspectScript.title}>
+          <div className={css.wideModal}>
+            <div className={css.wideModalHeader}>
+              <div className={css.wideModalTitle}>{inspectScript.title} ({chunkDrafts.length})</div>
+              <button type="button" className={css.btn} onClick={() => { setInspectScript(null) }}>
+                {t('common.close')}
+              </button>
+            </div>
+            <div className={css.wideModalBody}>
+              <div className={css.section}>
+                {chunkDrafts.map((chunk, idx) => (
+                  <div key={chunk.index} className={css.promptBlockCard}>
+                    <div className={css.promptBlockHeader}>
+                      <strong>#{idx + 1}</strong>
+                      <input
+                        type="text"
+                        className={`${css.input} ${css.inputGrow}`}
+                        value={chunk.title}
+                        placeholder={t('story.chunkTitlePlaceholder')}
+                        onChange={(e) => {
+                          const title = e.target.value
+                          setChunkDrafts(prev => prev.map((c, i) => (i === idx ? { ...c, title } : c)))
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className={css.btn}
+                        disabled={busy}
+                        onClick={() => { handleSettle(tavernApi.updateScriptCursor(inspectScript.id, idx)) }}
+                      >
+                        {t('story.jumpToChunk')}
+                      </button>
+                    </div>
+                    <textarea
+                      className={css.textarea}
+                      value={chunk.text}
+                      onChange={(e) => {
+                        const text = e.target.value
+                        setChunkDrafts(prev => prev.map((c, i) => (i === idx ? { ...c, text } : c)))
+                      }}
+                    />
+                  </div>
+                ))}
+              </div>
+            </div>
+            <div className={css.wideModalFooter}>
+              <button type="button" className={css.btn} disabled={busy} onClick={() => { setInspectScript(null) }}>
+                {t('common.close')}
+              </button>
+              <button type="button" className={`${css.btn} ${css.btnPrimary}`} disabled={busy} onClick={() => { void saveScriptChunks() }}>
+                {t('common.save')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       <div className={css.section}>
         <div className={css.sectionTitle}>{t('story.scriptsTitle')}</div>
         <input
@@ -237,6 +316,14 @@ export function StoryCastTab({
                   onClick={() => { handleSettle(tavernApi.updateScriptCursor(sc.id, sc.cursorIndex + 1)) }}
                 >
                   {t('story.nextChunk')}
+                </button>
+                <button
+                  type="button"
+                  className={css.btn}
+                  disabled={busy}
+                  onClick={() => { openScriptChunks(sc) }}
+                >
+                  {t('story.viewChunks')}
                 </button>
               </div>
               <div className={css.row}>

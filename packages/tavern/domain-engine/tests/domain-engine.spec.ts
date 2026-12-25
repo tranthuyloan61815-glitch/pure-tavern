@@ -1030,10 +1030,14 @@ describe('@deepseek-ai/dsh-tavern-domain-engine security & core domain', () => {
   })
 
   it('reports the local date, not the UTC one', () => {
-    // `toISOString()` reads a day early for a player east of Greenwich late at
-    // night; `{{time}}` already used the local zone.
-    const out = expandDynamicMacros('{{date}} {{time}}', { now: new Date('2026-12-10T01:30:00+08:00') })
-    expect(out).toBe('2026-12-10 01:30')
+    // `toISOString()` reads a day off near midnight in non-UTC zones; `{{date}}`
+    // and `{{time}}` must both format the local calendar date/time regardless of host TZ.
+    const pad = (n: number): string => String(n).padStart(2, '0')
+    for (const iso of ['2026-12-10T01:30:00+08:00', '2026-12-09T23:30:00-08:00']) {
+      const now = new Date(iso)
+      const expected = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`
+      expect(expandDynamicMacros('{{date}} {{time}}', { now })).toBe(expected)
+    }
   })
 
   it('parses a bare-key object literal in an MVU assignment', () => {

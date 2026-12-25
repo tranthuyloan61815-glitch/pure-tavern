@@ -35,6 +35,7 @@ export interface TavernStudioInjected {
   readonly onCreateScenario?: (() => void) | undefined
   readonly onQuickRepliesChanged?: (items: readonly TavernQuickReply[]) => void
   readonly onAssetsChanged?: (() => Promise<void> | void) | undefined
+  readonly onThemeModeChange?: ((mode: 'dark' | 'light') => void) | undefined
 }
 
 type TavernStudioProps = PropsRuntime<'sidebar.right.pane.tab'>
@@ -59,7 +60,8 @@ function readStudioNavParams(params: unknown): {
  * 角色卡库、预设参数、世界书/正则测试、10 块剧本与记忆、用户三态档案与主题配置。
  */
 export function TavernStudioPanel({
-  useTabInfo, sessionId, sessions, activeScenario, onEditScenario, onCreateScenario, onQuickRepliesChanged, onAssetsChanged, t,
+  useTabInfo, sessionId, sessions, activeScenario, onEditScenario, onCreateScenario,
+  onQuickRepliesChanged, onAssetsChanged, onThemeModeChange, t,
 }: TavernStudioProps): ReactNode {
   const { tab } = useTabInfo()
   const navParams = readStudioNavParams(tab.navigation.params)
@@ -168,7 +170,7 @@ export function TavernStudioPanel({
           </div>
         </div>
       )}
-      <div className={css.tabBar} role="tablist">
+      <div className={css.tabBarSegmented} role="tablist">
         {tabs.map((item, index) => (
           <button
             key={item.key}
@@ -259,6 +261,7 @@ export function TavernStudioPanel({
             themes={themes}
             quickReplies={quickReplies}
             t={t}
+            {...(onThemeModeChange !== undefined ? { onThemeModeChange } : {})}
             onReload={reloadAll}
             onStatus={setStatusMsg}
             onError={setErrorMsg}

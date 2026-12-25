@@ -1387,3 +1387,61 @@ describe('background model picker', () => {
     expect(rejecting).toHaveBeenCalled()
   })
 })
+
+describe('MVU meter filtering and full prompt inspection', () => {
+  it('renders meter bars only for explicit percentage-like gauges, never age or day counters', async () => {
+    stubReload({ mvu: { variables: { hero: { hp: 80, 好感度: 62, 年龄: 18, 天数: 3, mp: 120 } } } })
+    const view = renderPanel()
+    await settled(view.container)
+    await waitFor(() => { expect(view.container.textContent).toContain('62 / 100') })
+    expect(view.container.textContent).toContain('80 / 100')
+    expect(view.container.textContent).not.toContain('18 / 100')
+    expect(view.container.textContent).not.toContain('3 / 100')
+    expect(view.container.textContent).not.toContain('120 / 100')
+  })
+
+  it('searches story floors and opens full untruncated prompt details', async () => {
+    stubFetch((url) => {
+      if (url.includes('/history-search')) {
+        return Promise.resolve(new Response(JSON.stringify({
+          totalFloors: 12,
+          matches: [{ floor: 4, seq: 20, role: 'assistant', snippet: '咖啡馆里的约定' }],
+        }), { status: 200 }))
+      }
+      if (url.includes('/prompt-preview')) {
+        const full = url.includes('previewLimit=0')
+        return Promise.resolve(new Response(JSON.stringify({
+          preview: {
+            presetName: 'Preset', mergeSystemMessages: true, promptMode: 'full',
+            provider: 'p', model: 'm', trailingSystemCount: 0, damperTriggered: false,
+            activatedWorldInfoIds: [], sampling: {}, totalChars: full ? 30000 : 20000,
+            breakdown: { userProfileChars: 0, cardSystemChars: 100, mesExampleChars: 0, postHistoryChars: 0, worldInfoChars: 0 },
+            messages: [{ role: 'system', source: 'preset', chars: full ? 30000 : 20000, preview: full ? 'FULL-TEXT' : 'SHORT' }],
+          },
+        }), { status: 200 }))
+      }
+      if (url.endsWith('/mvu')) return Promise.resolve(new Response(JSON.stringify(DEFAULTS.mvu), { status: 200 }))
+      if (url.includes('/background')) return Promise.resolve(new Response(JSON.stringify(DEFAULTS.background), { status: 200 }))
+      if (url.includes('/guide')) return Promise.resolve(new Response(JSON.stringify({ guides: [] }), { status: 200 }))
+      if (url.includes('/player-name')) return Promise.resolve(new Response(JSON.stringify({ userName: '旅行者' }), { status: 200 }))
+      return Promise.resolve(new Response('{}', { status: 200 }))
+    })
+    const view = renderPanel()
+    await settled(view.container)
+
+    fireEvent.change(view.container.querySelector(`input[placeholder="${zh['status.historySearchPlaceholder']}"]`)!, {
+      target: { value: '约定' },
+    })
+    fireEvent.click(buttonWith(view.container, zh['status.historySearchBtn']))
+    await waitFor(() => { expect(view.container.textContent).toContain('咖啡馆里的约定') })
+    expect(view.container.textContent).toContain('第 4 楼')
+
+    fireEvent.click(buttonWith(view.container, zh['status.promptPreviewBtn']))
+    await waitFor(() => { expect(buttonWith(view.container, zh['status.promptInspectFull'])).toBeDefined() })
+    await act(async () => {
+      fireEvent.click(buttonWith(view.container, zh['status.promptInspectFull']))
+      await Promise.resolve()
+    })
+    await waitFor(() => { expect(document.body.textContent).toContain('FULL-TEXT') })
+  })
+})

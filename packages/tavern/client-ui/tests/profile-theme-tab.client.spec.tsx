@@ -608,3 +608,32 @@ describe('theme save application branches', () => {
     expect(body.mode).toBe('dark')
   })
 })
+
+describe('visual theme workshop and mode switching', () => {
+  it('calls onThemeModeChange when applying a visual theme so light presets switch the base palette', async () => {
+    stubFetch(() => Promise.resolve(new Response(JSON.stringify({
+      theme: theme({ id: 't-light', name: '暖羊皮纸琥珀', active: true, mode: 'light' }),
+    }), { status: 200 })))
+    const onThemeModeChange = vi.fn()
+    render(
+      <ProfileThemeTab
+        sessionId={sessionId}
+        profile={null}
+        themes={[]}
+        quickReplies={[]}
+        t={t}
+        onThemeModeChange={onThemeModeChange}
+        onReload={() => Promise.resolve()}
+        onStatus={() => {}}
+        onError={() => {}}
+      />,
+    )
+    // Select the light preset button and save.
+    fireEvent.click(buttonWith(document.body, '暖羊皮纸琥珀'))
+    await act(async () => {
+      fireEvent.click(buttonWith(document.body, '保存并应用视觉方案'))
+      await Promise.resolve()
+    })
+    expect(onThemeModeChange).toHaveBeenCalledWith('light')
+  })
+})

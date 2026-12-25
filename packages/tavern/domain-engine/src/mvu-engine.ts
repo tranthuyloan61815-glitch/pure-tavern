@@ -518,3 +518,22 @@ export function summarizeMvuChanges(changes: readonly MvuDiffEntry[]): string {
     .map(c => c.kind === 'remove' ? `-${c.path}` : `${c.path}=${JSON.stringify(c.after)}`)
     .join(', ')
 }
+
+/**
+ * Serialize MVU diff entries into the durable `tavern/state-committed` event shape.
+ * @param changes - Applied MVU diff entries to serialize.
+ * @returns Event-safe change records with non-JSON values normalized.
+ */
+export function formatMvuChangesForEvent(changes: readonly MvuDiffEntry[]): Array<{
+  readonly kind: MvuDiffEntry['kind']
+  readonly path: string
+  readonly before?: TavernJsonValue
+  readonly after?: TavernJsonValue
+}> {
+  return changes.map(c => ({
+    kind: c.kind,
+    path: c.path,
+    ...(c.before !== undefined ? { before: c.before as TavernJsonValue } : {}),
+    ...(c.after !== undefined ? { after: c.after as TavernJsonValue } : {}),
+  }))
+}

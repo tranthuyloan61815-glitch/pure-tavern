@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { TavernScriptRecord } from '@deepseek-ai/dsh-tavern-asset-library/types'
@@ -61,6 +61,41 @@ function readSessionNavParam(params: unknown): SessionId | undefined {
   return typeof val === 'string' ? val : undefined
 }
 
+const PERCENT_PATH_SEGMENT = new RegExp(
+  '(?:^(?:hp|mp|sp|san|percent|percentage|exp|favorability|affection|'
+  + '好感|好感度|体力|生命|魔力|精神|理智|经验|进度|血|饱腹|心情|士气|忠诚|信任)$)'
+  + '|(?:percent|percentage|好感度?|体力|生命|魔力|精神|理智|经验|进度|饱腹|心情|士气|忠诚|信任)$',
+  'iu',
+)
+
+/** Return the 0–100 meter value only when the leaf variable name explicitly names a percentage-like gauge. */
+function meterPercentForRow(path: string, valueText: string): number | null {
+  const leaf = (path.split('.').pop() ?? path).replaceAll(/[()（）[\]]/gu, '').trim()
+  if (!PERCENT_PATH_SEGMENT.test(leaf)) return null
+  const num = Number(valueText)
+  if (!Number.isFinite(num) || num < 0 || num > 100) return null
+  return num
+}
+
+/** Build compact diagnostic lines for the outbound prompt preview summary and modal. */
+function buildPromptPreviewLines(preview: TavernPromptPreview, detailed: boolean): string[] {
+  const { breakdown } = preview
+  const lines = detailed
+    ? [
+      `${preview.presetName}|mode=${preview.promptMode}|provider=${preview.provider ?? '-'}/${preview.model ?? '-'}|chars=${String(preview.totalChars)}`,
+    ]
+    : [
+      `${preview.presetName}|mergeSystem=${String(preview.mergeSystemMessages)}|mode=${preview.promptMode}|trailingSys=${String(preview.trailingSystemCount)}|damper=${String(preview.damperTriggered)}`,
+      `provider=${preview.provider ?? '-'}/${preview.model ?? '-'}|chars=${String(preview.totalChars)}`,
+      `sampling=${JSON.stringify(preview.sampling)}`,
+    ]
+  lines.push(`WI(${String(preview.activatedWorldInfoIds.length)}):${preview.activatedWorldInfoIds.join(',') || '-'}`)
+  lines.push(
+    `parts:profile=${String(breakdown.userProfileChars)}|cardSys=${String(breakdown.cardSystemChars)}|ex=${String(breakdown.mesExampleChars)}|post=${String(breakdown.postHistoryChars)}|wi=${String(breakdown.worldInfoChars)}`,
+  )
+  return lines
+}
+
 /** 面向玩家的「酒馆状态」主面板：称呼、持续 Guide、人物姿势、MVU 状态/回执与重试、剧本进度及折叠调试区。 */
 export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, listBackgroundModels, t }: TavernMvuProps): ReactNode {
   const { tab } = useTabInfo()
@@ -79,7 +114,14 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, listBack
   const [slashInput, setSlashInput] = useState('')
   const [slashOutput, setSlashOutput] = useState<string | null>(null)
   const [promptPreview, setPromptPreview] = useState<TavernPromptPreview | null>(null)
+  const [promptModalOpen, setPromptModalOpen] = useState(false)
+  const [promptFullLoading, setPromptFullLoading] = useState(false)
   const [previewDraft, setPreviewDraft] = useState('')
+  const [historyQuery, setHistoryQuery] = useState('')
+  const [historySearched, setHistorySearched] = useState(false)
+  const [historyMatches, setHistoryMatches] = useState<
+    readonly { readonly floor: number; readonly seq: number; readonly role: string; readonly snippet: string }[]
+  >([])
   const [loading, setLoading] = useState(false)
   const [errorText, setErrorText] = useState<string | null>(null)
   const reloadSeq = useRef(0)
@@ -91,13 +133,17 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, listBack
     // switched sessions or unmounted the panel.
     const requestId = ++reloadSeq.current
     try {
-      const [nextMvu, nextBg, nextGuides, nextName, nextScripts] = await Promise.all([
+      const [nextMvu, nextBg, nextGuides, nextName] = await Promise.all([
         tavernApi.getMvu(activeSessionId),
         tavernApi.getBackground(activeSessionId).catch(() => null),
         tavernApi.getGuides(activeSessionId).catch(() => []),
         tavernApi.getPlayerName(activeSessionId).catch(() => t('status.defaultPlayerName')),
-        tavernApi.listScripts().catch(() => []),
       ])
+      if (requestId !== reloadSeq.current) return
+      // Only fetch the full scripts library when this session actually references a script.
+      const nextScripts = typeof nextMvu.scriptId === 'string' && nextMvu.scriptId !== ''
+        ? await tavernApi.listScripts().catch(() => [])
+        : []
       if (requestId !== reloadSeq.current) return
       setProjection(nextMvu)
       setBackground(nextBg !== null && typeof nextBg === 'object' && 'settings' in nextBg ? nextBg : null)
@@ -124,7 +170,12 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, listBack
       setBackgroundModels([])
       return
     }
-    void listBackgroundModels().then(setBackgroundModels, () => { setBackgroundModels([]) })
+    let cancelled = false
+    void listBackgroundModels().then(
+      (models) => { if (!cancelled) setBackgroundModels(models) },
+      () => { if (!cancelled) setBackgroundModels([]) },
+    )
+    return () => { cancelled = true }
   }, [listBackgroundModels])
 
   const saveName = async () => {
@@ -252,7 +303,32 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, listBack
     }
   }, [activeSessionId, reload, slashInput, t])
 
-  const flatRows = projection?.variables ? flattenVariables(projection.variables) : []
+  const flatRows = useMemo(
+    () => (projection?.variables ? flattenVariables(projection.variables) : []),
+    [projection?.variables],
+  )
+  const meterRows = useMemo(() => flatRows
+    .map((row) => {
+      const num = meterPercentForRow(row.path, row.value)
+      if (num === null) return null
+      const segments = row.path.split('.')
+      const label = segments[segments.length - 1] ?? row.path
+      return { path: row.path, label, percent: Math.round(num), value: row.value }
+    })
+    .filter((item): item is NonNullable<typeof item> => item !== null), [flatRows])
+
+  const loadFullPromptPreview = async (): Promise<void> => {
+    setPromptFullLoading(true)
+    try {
+      const next = await tavernApi.getPromptPreview(activeSessionId, previewDraft, 0)
+      setPromptPreview(next)
+      setPromptModalOpen(true)
+    } catch (error: unknown) {
+      setErrorText(error instanceof Error ? error.message : String(error))
+    } finally {
+      setPromptFullLoading(false)
+    }
+  }
   const settings = background?.settings
   const selectedBackgroundModel = settings?.backgroundModel ?? null
   const backgroundModelValue = selectedBackgroundModel === null ? '' : `${selectedBackgroundModel.provider}::${selectedBackgroundModel.model}`
@@ -271,8 +347,8 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, listBack
 
   return (
     <div className={css.panel}>
-      <div className={css.tabBar}>
-        <span className={css.sectionTitle}>{t('tab.mvu.title')}</span>
+      <div className={css.panelHeader}>
+        <span className={css.panelHeaderTitle}>{t('tab.mvu.title')}</span>
         <button type="button" className={css.btn} onClick={() => { void reload() }} disabled={loading}>
           {t('mvu.refresh')}
         </button>
@@ -286,7 +362,7 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, listBack
           <div className={css.row}>
             <input
               type="text"
-              className={css.input}
+              className={`${css.input} ${css.inputGrow}`}
               value={playerName}
               aria-label={t('status.playerTitle')}
               onChange={(e) => { setPlayerName(e.target.value) }}
@@ -297,7 +373,7 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, listBack
           </div>
           {settings !== undefined && (
             <>
-              <label className={css.row}>
+              <label className={css.toggleRow}>
                 <input
                   type="checkbox"
                   checked={settings.autoCandidates}
@@ -307,7 +383,7 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, listBack
                 />
                 <span>{t('status.autoCandidates')}</span>
               </label>
-              <label className={css.row}>
+              <label className={css.toggleRow}>
                 <input
                   type="checkbox"
                   checked={settings.mvuInjectMode === 'display-only'}
@@ -319,10 +395,10 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, listBack
                 />
                 <span>{t('status.mvuDisplayOnly')}</span>
               </label>
-              <label className={css.row} style={{ justifyContent: 'space-between' }}>
-                <span>{t('status.promptModeLabel')}</span>
+              <label className={css.controlRow}>
+                <span className={css.controlLabel}>{t('status.promptModeLabel')}</span>
                 <select
-                  className={css.input}
+                  className={`${css.select} ${css.controlSelect}`}
                   value={settings.promptMode}
                   onChange={(e) => {
                     const mode = e.target.value as 'full' | 'high-freedom' | 'minimal'
@@ -334,10 +410,10 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, listBack
                   <option value="minimal">{t('status.promptModeMinimal')}</option>
                 </select>
               </label>
-              <label className={css.row} style={{ justifyContent: 'space-between' }}>
-                <span>{t('status.backgroundModel')}</span>
+              <label className={css.controlRow}>
+                <span className={css.controlLabel}>{t('status.backgroundModel')}</span>
                 <select
-                  className={css.input}
+                  className={`${css.select} ${css.controlSelect}`}
                   aria-label={t('status.backgroundModel')}
                   value={backgroundModelValue}
                   onChange={(e) => {
@@ -366,8 +442,8 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, listBack
                 </select>
               </label>
               {settings.promptMode !== 'minimal' && (
-                <details className={css.section}>
-                  <summary className={css.sectionTitle}>{t('status.fineInjectTitle')}</summary>
+                <details className={css.detailsDisclosure}>
+                  <summary className={css.detailsSummary}>{t('status.fineInjectTitle')}</summary>
                   <div className={css.cardGrid}>
                     {(
                       [
@@ -377,7 +453,7 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, listBack
                         ['injectGuides', 'status.injectGuides'],
                       ] as const
                     ).map(([key, labelKey]) => (
-                      <label key={key} className={css.row}>
+                      <label key={key} className={css.toggleRow}>
                         <input
                           type="checkbox"
                           checked={settings[key]}
@@ -401,7 +477,7 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, listBack
           <div className={css.row}>
             <input
               type="text"
-              className={css.input}
+              className={`${css.input} ${css.inputGrow}`}
               value={guideInput}
               onChange={(e) => { setGuideInput(e.target.value) }}
               aria-label={t('status.guidePlaceholder')}
@@ -413,7 +489,7 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, listBack
           </div>
           {guides.map(g => (
             <div key={g.id} className={css.cardRow}>
-              <label className={css.row} style={{ flex: 1 }}>
+              <label className={css.toggleRow} style={{ flex: 1 }}>
                 <input type="checkbox" checked={g.enabled} onChange={() => { void toggleGuide(g.id) }} />
                 <span className={css.cardPreview} style={{ opacity: g.enabled ? 1 : 0.5 }}>{g.text}</span>
               </label>
@@ -463,34 +539,51 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, listBack
             </button>
           </div>
           {settlementStatus !== undefined && (
-            <div className={css.statusLine}>
+            <div className={css.statusCallout}>
               {settlementStatus.error?.startsWith('UPSTREAM_CONTENT_BLOCKED')
                 ? `${t('status.upstreamBlockedTitle')}: ${settlementStatus.error}`
                 : `${t(SETTLEMENT_STATUS_KEYS[settlementStatus.status])}${settlementStatus.error ? `: ${settlementStatus.error}` : ''}`}
             </div>
           )}
           {projection?.summary !== undefined && projection.summary !== '' && (
-            <div className={css.statusLine}>{t('status.receiptTitle')}: {projection.summary}</div>
+            <div className={css.statusCallout}>{t('status.receiptTitle')}: {projection.summary}</div>
           )}
           {flatRows.length === 0
             ? <div className={css.statusLine}>{t('mvu.empty')}</div>
             : (
-              <table className={css.varTable}>
-                <thead>
-                  <tr>
-                    <th>{t('mvu.colPath')}</th>
-                    <th>{t('mvu.colValue')}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {flatRows.map(row => (
-                    <tr key={row.path}>
-                      <td className={css.varKey}>{row.path}</td>
-                      <td className={css.varVal}>{row.value}</td>
+              <>
+                {meterRows.length > 0 && (
+                  <div className={css.mvuMeterGrid}>
+                    {meterRows.map(m => (
+                      <div key={m.path} className={css.mvuMeter}>
+                        <div className={css.mvuMeterRow}>
+                          <span className={css.mvuMeterLabel}>{m.label}</span>
+                          <span className={css.mvuMeterVal}>{m.value} / 100</span>
+                        </div>
+                        <div className={css.mvuMeterTrack}>
+                          <div className={css.mvuMeterFill} style={{ width: `${String(m.percent)}%` }} />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <table className={css.varTable}>
+                  <thead>
+                    <tr>
+                      <th>{t('mvu.colPath')}</th>
+                      <th>{t('mvu.colValue')}</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody>
+                    {flatRows.map(row => (
+                      <tr key={row.path}>
+                        <td className={css.varKey}>{row.path}</td>
+                        <td className={css.varVal}>{row.value}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </>
             )}
         </div>
 
@@ -500,6 +593,12 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, listBack
             <div className={css.fieldHeaderRow}>
               <span className={css.sectionTitle}>{t('status.scriptTitle')}: {activeScript.title}</span>
               <span className={css.fieldLabel}>{activeScript.cursorIndex + 1} / {activeScript.chunkCount}</span>
+            </div>
+            <div className={css.scriptProgressTrack}>
+              <div
+                className={css.scriptProgressFill}
+                style={{ width: `${String(Math.round(((activeScript.cursorIndex + 1) / Math.max(1, activeScript.chunkCount)) * 100))}%` }}
+              />
             </div>
             <div className={css.row}>
               <button
@@ -558,15 +657,61 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, listBack
           </div>
         </div>
 
+        {/* 6.5 剧情楼层全文检索 */}
+        <div className={css.section}>
+          <div className={css.sectionTitle}>{t('status.historySearchTitle')}</div>
+          <div className={css.row}>
+            <input
+              type="text"
+              className={`${css.input} ${css.inputGrow}`}
+              value={historyQuery}
+              onChange={(e) => { setHistoryQuery(e.target.value) }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && historyQuery.trim() !== '') {
+                  void tavernApi.searchSessionHistory(activeSessionId, historyQuery.trim())
+                    .then((res) => { setHistoryMatches(res.matches); setHistorySearched(true) })
+                    .catch((err: unknown) => { setErrorText(err instanceof Error ? err.message : String(err)) })
+                }
+              }}
+              aria-label={t('status.historySearchPlaceholder')}
+              placeholder={t('status.historySearchPlaceholder')}
+            />
+            <button
+              type="button"
+              className={css.btn}
+              disabled={loading || historyQuery.trim() === ''}
+              onClick={() => {
+                void tavernApi.searchSessionHistory(activeSessionId, historyQuery.trim())
+                  .then((res) => { setHistoryMatches(res.matches); setHistorySearched(true) })
+                  .catch((err: unknown) => { setErrorText(err instanceof Error ? err.message : String(err)) })
+              }}
+            >
+              {t('status.historySearchBtn')}
+            </button>
+          </div>
+          {historySearched && historyMatches.length === 0 && (
+            <div className={css.statusLine}>{t('status.historySearchEmpty')}</div>
+          )}
+          {historyMatches.map(m => (
+            <div key={`${m.seq}-${m.floor}`} className={css.historyMatchCard}>
+              <div className={css.historyMatchMeta}>
+                <span>{t('status.historyFloorLabel', { floor: String(m.floor) })}</span>
+                <span>{m.role === 'assistant' ? t('world.roleAssistant') : t('world.roleUser')}</span>
+              </div>
+              <div className={css.historyMatchSnippet}>{m.snippet}</div>
+            </div>
+          ))}
+        </div>
+
         {/* 7. 开发者手动脚本与 STscript 调试区 */}
-        <details className={css.section}>
-          <summary className={css.sectionTitle}>{t('status.devTools')}</summary>
-          <div className={css.section}>
+        <details className={css.detailsDisclosure}>
+          <summary className={css.detailsSummary}>{t('status.devTools')}</summary>
+          <div className={css.subSection}>
             <div className={css.sectionTitle}>{t('status.promptPreviewTitle')}</div>
             <div className={css.row}>
               <input
                 type="text"
-                className={css.input}
+                className={`${css.input} ${css.inputGrow}`}
                 value={previewDraft}
                 onChange={(e) => { setPreviewDraft(e.target.value) }}
                 aria-label={t('status.promptPreviewDraftPlaceholder')}
@@ -586,17 +731,23 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, listBack
               </button>
             </div>
             {promptPreview !== null && (
-              <div className={css.statusLine}>
-                <div>{`${promptPreview.presetName} · mergeSystem=${String(promptPreview.mergeSystemMessages)} · mode=${promptPreview.promptMode} · trailingSys=${String(promptPreview.trailingSystemCount)} · damper=${String(promptPreview.damperTriggered)}`}</div>
-                <div>{`model=${promptPreview.provider ?? '-'}/${promptPreview.model ?? '-'} · chars=${String(promptPreview.totalChars)}`}</div>
-                <div>{`sampling=${JSON.stringify(promptPreview.sampling)}`}</div>
-                <div>{`WI(${String(promptPreview.activatedWorldInfoIds.length)}): ${promptPreview.activatedWorldInfoIds.join(', ') || '-'}`}</div>
-                <div>{`parts: profile=${String(promptPreview.breakdown.userProfileChars)} cardSys=${String(promptPreview.breakdown.cardSystemChars)} ex=${String(promptPreview.breakdown.mesExampleChars)} post=${String(promptPreview.breakdown.postHistoryChars)} wi=${String(promptPreview.breakdown.worldInfoChars)}`}</div>
+              <div className={css.previewCodeBlock}>
+                {buildPromptPreviewLines(promptPreview, false).map(line => <div key={line}>{line}</div>)}
                 <div>{promptPreview.messages.map((m, i) => `#${String(i + 1)} ${m.role}(${m.source}):${String(m.chars)}`).join(' | ')}</div>
+                <div className={css.row}>
+                  <button
+                    type="button"
+                    className={css.btn}
+                    disabled={promptFullLoading}
+                    onClick={() => { void loadFullPromptPreview() }}
+                  >
+                    {t('status.promptInspectFull')}
+                  </button>
+                </div>
               </div>
             )}
           </div>
-          <div className={css.section}>
+          <div className={css.subSection}>
             <div className={css.sectionTitle}>{t('mvu.scriptLabel')}</div>
             <textarea
               className={css.textarea}
@@ -611,12 +762,12 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, listBack
               </button>
             </div>
           </div>
-          <div className={css.section}>
+          <div className={css.subSection}>
             <div className={css.sectionTitle}>{t('mvu.stscriptTitle')}</div>
             <div className={css.row}>
               <input
                 type="text"
-                className={css.input}
+                className={`${css.input} ${css.inputGrow}`}
                 value={slashInput}
                 onChange={(e) => { setSlashInput(e.target.value) }}
                 aria-label={t('mvu.slashPlaceholder')}
@@ -626,10 +777,47 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, listBack
                 {t('mvu.runSlash')}
               </button>
             </div>
-            {slashOutput !== null && <div className={css.statusLine}>{slashOutput}</div>}
+            {slashOutput !== null && <div className={css.statusCallout}>{slashOutput}</div>}
           </div>
         </details>
       </div>
+      {promptModalOpen && promptPreview !== null && (
+        <div className={css.wideBackdrop} role="dialog" aria-modal="true" aria-label={t('status.promptModalTitle')}>
+          <div className={css.wideModal}>
+            <div className={css.wideModalHeader}>
+              <div className={css.wideModalTitle}>{t('status.promptModalTitle')}</div>
+              <button type="button" className={css.btn} onClick={() => { setPromptModalOpen(false) }}>
+                {t('common.close')}
+              </button>
+            </div>
+            <div className={css.wideModalBody}>
+              <div className={css.section}>
+                <div className={css.previewCodeBlock}>
+                  {buildPromptPreviewLines(promptPreview, true).map(line => <div key={line}>{line}</div>)}
+                </div>
+                {promptPreview.messages.map((m, idx) => (
+                  <details key={`${idx}-${m.source}`} className={css.inspectMsgCard} open={idx < 3}>
+                    <summary className={css.detailsSummary}>
+                      {t('status.promptMessageSummary', {
+                        index: String(idx + 1),
+                        role: m.role,
+                        source: m.source,
+                        chars: String(m.chars),
+                      })}
+                    </summary>
+                    <pre className={css.inspectMsgBody}>{m.preview ?? t('status.promptPreviewUnavailable')}</pre>
+                  </details>
+                ))}
+              </div>
+            </div>
+            <div className={css.wideModalFooter}>
+              <button type="button" className={css.btn} onClick={() => { setPromptModalOpen(false) }}>
+                {t('common.close')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

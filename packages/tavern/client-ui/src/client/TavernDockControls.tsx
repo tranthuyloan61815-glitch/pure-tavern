@@ -33,9 +33,11 @@ export function TavernHeroOptions({
   sessionId,
   sessions,
   useSessions,
+  useScenarios,
   openStudio,
   openQuickStart,
   openCreateScenario,
+  playScenario,
   t,
 }: PropsRuntime<'conversation.hero.options'>
   & InjectFace<TavernDockInjected>
@@ -43,6 +45,7 @@ export function TavernHeroOptions({
   const fileRef = useRef<HTMLInputElement | null>(null)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const agentPreset = useSessions(s => s.byId[sessionId]?.projectionValues?.agentPreset)
+  const scenarios = useScenarios(list => list)
   const isCreatorMode = agentPreset === 'scenario-creator'
 
   const sendCreatorStarter = async (text: string): Promise<void> => {
@@ -80,21 +83,21 @@ export function TavernHeroOptions({
         <div className={css.heroRow}>
           <button
             type="button"
-            className={`${css.btn} ${css.btnPrimary}`}
+            className={`${css.heroActionBtn} ${css.heroActionPrimary}`}
             onClick={() => { void sendCreatorStarter(t('hero.creatorStarterBlankPrompt')) }}
           >
             {t('hero.creatorStarterBlank')}
           </button>
           <button
             type="button"
-            className={css.btn}
+            className={css.heroActionBtn}
             onClick={() => { void sendCreatorStarter(t('hero.creatorStarterAdaptPrompt')) }}
           >
             {t('hero.creatorStarterAdapt')}
           </button>
           <button
             type="button"
-            className={css.btn}
+            className={css.heroActionBtn}
             onClick={() => { openStudio(sessionId, 'cards') }}
           >
             {t('hero.creatorOpenLibrary')}
@@ -106,41 +109,70 @@ export function TavernHeroOptions({
   }
 
   return (
-    <div className={css.heroRow}>
-      <input
-        ref={fileRef}
-        type="file"
-        accept=".jsonl,.json"
-        className={css.hiddenInput}
-        onChange={(e) => { void handleImportChat(e) }}
-      />
-      <button
-        type="button"
-        className={`${css.btn} ${css.btnPrimary}`}
-        onClick={() => {
-          if (openQuickStart !== undefined) openQuickStart(sessionId)
-          else openStudio(sessionId, 'cards')
-        }}
-      >
-        {t('hero.pickCard')}
-      </button>
-      {openCreateScenario !== undefined && (
+    <div className={css.heroDeck}>
+      <div className={css.heroRow}>
+        <input
+          ref={fileRef}
+          type="file"
+          accept=".jsonl,.json"
+          className={css.hiddenInput}
+          onChange={(e) => { void handleImportChat(e) }}
+        />
         <button
           type="button"
-          className={css.btn}
-          onClick={() => { openCreateScenario() }}
+          className={`${css.heroActionBtn} ${css.heroActionPrimary}`}
+          onClick={() => {
+            if (openQuickStart !== undefined) openQuickStart(sessionId)
+            else openStudio(sessionId, 'cards')
+          }}
         >
-          {t('hero.createScenario')}
+          <svg width={14} height={14} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <rect x="2.5" y="2" width="11" height="12" rx="2.2" stroke="currentColor" strokeWidth="1.4" />
+            <circle cx="8" cy="6.2" r="1.8" stroke="currentColor" strokeWidth="1.3" />
+            <path d="M5 11.4C5.7 9.9 6.7 9.3 8 9.3C9.3 9.3 10.3 9.9 11 11.4" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+          </svg>
+          {t('hero.pickCard')}
         </button>
+        {openCreateScenario !== undefined && (
+          <button
+            type="button"
+            className={css.heroActionBtn}
+            onClick={() => { openCreateScenario() }}
+          >
+            <svg width={14} height={14} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M8 2.4L9.3 6.2L13.1 7.5L9.3 8.8L8 12.6L6.7 8.8L2.9 7.5L6.7 6.2L8 2.4Z" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
+            </svg>
+            {t('hero.createScenario')}
+          </button>
+        )}
+        <button
+          type="button"
+          className={css.heroActionBtn}
+          onClick={() => { fileRef.current?.click() }}
+        >
+          <svg width={14} height={14} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M8 2.5V9.5M8 2.5L5.4 5.1M8 2.5L10.6 5.1" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" />
+            <path d="M3 10.5V12C3 12.6 3.5 13 4.1 13H11.9C12.5 13 13 12.6 13 12V10.5" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
+          </svg>
+          {t('hero.importChat')}
+        </button>
+        {errorMsg !== null && <span className={css.errorLine}>{errorMsg}</span>}
+      </div>
+      {scenarios.length > 0 && playScenario !== undefined && (
+        <div className={css.heroScenarioShelf}>
+          {scenarios.slice(0, 4).map(sc => (
+            <button
+              key={sc.workspaceId}
+              type="button"
+              className={css.heroScenarioTile}
+              onClick={() => { playScenario(sc.workspaceId) }}
+            >
+              <span aria-hidden="true">▶</span>
+              <span className={css.heroScenarioName}>{sc.title}</span>
+            </button>
+          ))}
+        </div>
       )}
-      <button
-        type="button"
-        className={css.btn}
-        onClick={() => { fileRef.current?.click() }}
-      >
-        {t('hero.importChat')}
-      </button>
-      {errorMsg !== null && <span className={css.errorLine}>{errorMsg}</span>}
     </div>
   )
 }

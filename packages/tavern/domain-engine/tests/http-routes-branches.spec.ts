@@ -737,20 +737,24 @@ describe('session resource routes', () => {
     }
   })
 
-  it('clears the background model with null and ignores an unusable one', async () => {
+  it('clears the background model with null and rejects invalid settings fields', async () => {
     const rig = await boot()
     const path = `/api/tavern/sessions/${rig.sessionId}/settings`
     await rig.call('PATCH', path, { backgroundModel: { provider: 'p', model: 'm' } })
 
     const cleared = await rig.call('PATCH', path, { backgroundModel: null })
+    expect(cleared.status).toBe(200)
     expect((cleared.json['settings'] as Record<string, unknown>)['backgroundModel']).toBeNull()
 
-    // A value that is not a provider/model pair is ignored rather than stored.
+    // A value that is not a provider/model pair or null is rejected with 400.
     for (const backgroundModel of ['x', { provider: 'p' }, { model: 'm' }, [1]]) {
       const res = await rig.call('PATCH', path, { backgroundModel })
-      const settings = res.json['settings'] as Record<string, unknown>
-      expect(settings['backgroundModel'], JSON.stringify(backgroundModel)).toBeNull()
+      expect(res.status, JSON.stringify(backgroundModel)).toBe(400)
     }
+    const invalidFields = await rig.call('PATCH', path, { promptMode: 'invalid', autoCandidates: 'yes' })
+    expect(invalidFields.status).toBe(400)
+    const after = await rig.call('GET', `/api/tavern/sessions/${rig.sessionId}/background`)
+    expect((after.json['settings'] as Record<string, unknown>)['backgroundModel']).toBeNull()
   })
 
   it('exports a story that skips non-player user floors and blank lines', async () => {

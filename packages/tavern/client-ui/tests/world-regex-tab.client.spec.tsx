@@ -11,7 +11,7 @@ import type {
   TavernRegexRule,
   TavernWorldInfoBook,
 } from '@deepseek-ai/dsh-tavern-asset-library/types'
-import { WorldRegexTab } from '../src/client/studio/WorldRegexTab.tsx'
+import { WorldRegexTab, parseImportedWorldEntries } from '../src/client/studio/WorldRegexTab.tsx'
 import { zh } from '../src/client/locales.ts'
 
 afterEach(() => {
@@ -853,5 +853,75 @@ describe('regex rule edit and placement fields', () => {
       await Promise.resolve()
     })
     await waitFor(() => { expect(onError).toHaveBeenCalledWith('规则更新失败') })
+  })
+})
+
+describe('imported worldbook mapping and overwrite safety', () => {
+  it('maps SillyTavern numeric positions, string roles and duplicate ids safely', () => {
+    const entries = parseImportedWorldEntries({
+      entries: {
+        0: { uid: 10, key: ['a'], content: 'before char', position: 0, role: 0, disable: false },
+        1: { uid: 11, key: ['b'], content: 'after char', position: 1, role: 1 },
+        2: { uid: 12, key: ['c'], content: 'before an', position: 2, role: 2 },
+        3: { id: 'dup', key: ['d'], content: 'after an', position: 3 },
+        4: { id: 'dup', key: ['e'], content: 'at depth', position: '4' },
+        5: { id: 'keep-me', key: ['f'], content: 'kept', position: 'at_depth' },
+        6: { key: ['g'], content: 'unknown pos', position: 99 },
+      },
+    }, 'Entry')
+    expect(entries.map(e => e.position)).toEqual([
+      'before_char', 'after_char', 'before_an', 'after_an', 'at_depth', 'at_depth', 'before_char',
+    ])
+    expect(entries.map(e => e.role)).toEqual(['system', 'user', 'assistant', 'system', 'system', 'system', 'system'])
+    expect(new Set(entries.map(e => e.id)).size).toBe(entries.length)
+  })
+
+  it('overwrites a matching book only after user confirmation and passes its id', async () => {
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    let postedBody: Record<string, unknown> | undefined
+    const fetchMock = vi.mocked(globalThis.fetch)
+    fetchMock.mockImplementation((_input, init) => {
+      if (typeof init?.body === 'string') postedBody = JSON.parse(init.body) as Record<string, unknown>
+      const body = JSON.stringify({ book: { id: postedBody?.['id'] ?? 'saved', name: postedBody?.['name'] ?? 'x' } })
+      return Promise.resolve(new Response(body, { status: 200 }))
+    })
+
+    const { container, onStatus } = renderTab({
+      worldBooks: [book({ id: 'existing-book-id', name: '奇幻世界' })],
+    })
+    const payload = { name: '奇幻世界', entries: [{ key: ['龙'], content: '龙族设定', position: 1 }] }
+    const file = new File([JSON.stringify(payload)], 'lore.json', { type: 'application/json' })
+    const input = container.querySelector('input[accept=".json,application/json"]') as HTMLInputElement
+    fireEvent.change(input, { target: { files: [file] } })
+
+    await waitFor(() => { expect(postedBody).toBeDefined() })
+    expect(confirmSpy).toHaveBeenCalledTimes(1)
+    expect(postedBody!['id']).toBe('existing-book-id')
+    expect(postedBody!['name']).toBe('奇幻世界')
+    const entries = postedBody!['entries'] as Array<{ position: string }>
+    expect(entries[0]!.position).toBe('after_char')
+    await waitFor(() => { expect(onStatus).toHaveBeenCalled() })
+  })
+
+  it('saves under a fresh copy name without touching the original when confirmation is declined', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(false)
+    let postedBody: Record<string, unknown> | undefined
+    const fetchMock = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
+      if (typeof init?.body === 'string') postedBody = JSON.parse(init.body) as Record<string, unknown>
+      return Promise.resolve(new Response(JSON.stringify({ book: { id: postedBody?.['id'] ?? 'new', name: postedBody?.['name'] ?? 'x' } }), { status: 200 }))
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const { container } = renderTab({
+      worldBooks: [book({ id: 'fantasy-world', name: '奇幻世界' }), book({ id: 'other', name: '奇幻世界 (2)' })],
+    })
+    const file = new File([JSON.stringify({ name: '奇幻世界', entries: [{ key: ['a'], content: 'b', position: 0 }] })], 'copy.json')
+    const input = container.querySelector('input[accept=".json,application/json"]') as HTMLInputElement
+    fireEvent.change(input, { target: { files: [file] } })
+
+    await waitFor(() => { expect(postedBody).toBeDefined() })
+    expect(postedBody!['name']).toBe('奇幻世界 (3)')
+    expect(postedBody!['id']).not.toBe('fantasy-world')
+    expect(String(postedBody!['id'])).toMatch(/^wi-import-/u)
   })
 })

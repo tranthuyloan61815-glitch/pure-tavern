@@ -32,7 +32,7 @@ export function escapeRegExpLiteral(value: string): string {
 }
 
 const MAX_REGEX_CACHE_SIZE = 256
-const parsedRegexCache = new Map<string, { readonly source: string; readonly flags: string } | null>()
+const parsedRegexCache = new Map<string, RegExp | null>()
 const backtrackingCache = new Map<string, boolean>()
 
 function cacheSet<T>(cache: Map<string, T>, key: string, value: T): T {
@@ -47,8 +47,9 @@ function cacheSet<T>(cache: Map<string, T>, key: string, value: T): T {
 function parseRegexString(raw: string): RegExp | null {
   if (!raw) return null
   if (parsedRegexCache.has(raw)) {
-    const spec = parsedRegexCache.get(raw)
-    return spec ? new RegExp(spec.source, spec.flags) : null
+    const cached = parsedRegexCache.get(raw) ?? null
+    if (cached !== null) cached.lastIndex = 0
+    return cached
   }
   const trimmed = raw.trim()
   let compiled: RegExp | null = null
@@ -74,7 +75,7 @@ function parseRegexString(raw: string): RegExp | null {
       compiled = null
     }
   }
-  cacheSet(parsedRegexCache, raw, compiled ? { source: compiled.source, flags: compiled.flags } : null)
+  cacheSet(parsedRegexCache, raw, compiled)
   return compiled
 }
 

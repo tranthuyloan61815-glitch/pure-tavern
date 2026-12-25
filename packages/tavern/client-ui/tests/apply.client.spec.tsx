@@ -134,11 +134,16 @@ function installView(client: TestClient, workspace: WorkspaceView): void {
 }
 
 /** Replace the session list the plugin subscribes to. */
-function publishSessions(client: TestClient, rows: Record<string, boolean>): void {
+function publishSessions(
+  client: TestClient,
+  rows: Record<string, boolean | { readonly running: boolean; readonly agentPreset?: string }>,
+): void {
   const ids: SessionId[] = []
   const byId: Record<SessionId, SessionSummary> = {}
-  for (const [id, running] of Object.entries(rows)) {
+  for (const [id, entry] of Object.entries(rows)) {
     const sessionId = id as SessionId
+    const running = typeof entry === 'boolean' ? entry : entry.running
+    const agentPreset = typeof entry === 'boolean' ? undefined : entry.agentPreset
     ids.push(sessionId)
     byId[sessionId] = {
       id: sessionId,
@@ -147,6 +152,7 @@ function publishSessions(client: TestClient, rows: Record<string, boolean>): voi
       retainedBy: {},
       blank: true,
       updatedAt: 0,
+      ...(agentPreset !== undefined ? { projectionValues: { agentPreset } } : {}),
     }
   }
   // The service publishes the list as its readable half; the store behind it
@@ -284,20 +290,28 @@ it('refreshes the metadata when a workspace list change moves the signature', as
   expect(fetchMock.calls.filter(call => call.includes('/scenarios')).length).toBe(settled)
 }, COLD_BOOT_TIMEOUT_MS)
 
-it('refreshes the metadata when a session finishes a turn', async ({ start }) => {
+it('refreshes the metadata when a scenario-creator session finishes a turn', async ({ start }) => {
   const fetchMock = stubTavernFetch()
   const client = await start()
   await client.flush()
   const before = fetchMock.calls.filter(call => call.includes('/scenarios')).length
 
-  publishSessions(client, { [sessionId]: true })
+  // A normal roleplay turn finishing does not trigger a full asset reload.
+  publishSessions(client, { [sessionId]: { running: true, agentPreset: 'standard' } })
   await client.flush()
-  // A session that keeps running does not refresh.
-  publishSessions(client, { [sessionId]: true })
+  publishSessions(client, { [sessionId]: { running: false, agentPreset: 'standard' } })
   await client.flush()
   expect(fetchMock.calls.filter(call => call.includes('/scenarios')).length).toBe(before)
 
-  publishSessions(client, { [sessionId]: false })
+  // A creator session that keeps running does not refresh yet.
+  publishSessions(client, { [sessionId]: { running: true, agentPreset: 'scenario-creator' } })
+  await client.flush()
+  publishSessions(client, { [sessionId]: { running: true, agentPreset: 'scenario-creator' } })
+  await client.flush()
+  expect(fetchMock.calls.filter(call => call.includes('/scenarios')).length).toBe(before)
+
+  // Once the creator session settles, scenario/card/preset metadata refreshes.
+  publishSessions(client, { [sessionId]: { running: false, agentPreset: 'scenario-creator' } })
   await client.flush()
   await vi.waitFor(() => {
     expect(fetchMock.calls.filter(call => call.includes('/scenarios')).length).toBeGreaterThan(before)

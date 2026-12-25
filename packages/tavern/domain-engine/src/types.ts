@@ -144,6 +144,8 @@ export interface TavernPromptPreviewMessage {
   readonly role: 'system' | 'developer' | 'user' | 'assistant' | 'tool'
   readonly chars: number
   readonly source: string
+  /** 消息正文预览（默认最多 20000 字符，可通过 previewLimit 调整），用于前端展开查看出站上下文。 */
+  readonly preview?: string | undefined
 }
 
 export interface TavernPromptPreviewBreakdown {
