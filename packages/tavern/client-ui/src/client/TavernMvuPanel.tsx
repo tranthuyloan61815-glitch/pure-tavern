@@ -7,6 +7,7 @@ import type {
   TavernPromptPreview,
   TavernSessionGuideItem,
   TavernSessionMvuProjection,
+  TavernSessionRadar,
 } from '@deepseek-ai/dsh-tavern-domain-engine/types'
 import { tavernApi } from './api.ts'
 import type { TAVERN_UI_NS, TavernUiKey } from './locales.ts'
@@ -109,6 +110,7 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, listBack
 
   const [projection, setProjection] = useState<TavernSessionMvuProjection | null>(null)
   const [background, setBackground] = useState<TavernBackgroundView | null>(null)
+  const [radar, setRadar] = useState<TavernSessionRadar | null>(null)
   const [guides, setGuides] = useState<TavernSessionGuideItem[]>([])
   const [guideInput, setGuideInput] = useState('')
   const [playerName, setPlayerName] = useState(t('status.defaultPlayerName'))
@@ -139,11 +141,12 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, listBack
     // switched sessions or unmounted the panel.
     const requestId = ++reloadSeq.current
     try {
-      const [nextMvu, nextBg, nextGuides, nextName] = await Promise.all([
+      const [nextMvu, nextBg, nextGuides, nextName, nextRadar] = await Promise.all([
         tavernApi.getMvu(activeSessionId),
         tavernApi.getBackground(activeSessionId).catch(() => null),
         tavernApi.getGuides(activeSessionId).catch(() => []),
         tavernApi.getPlayerName(activeSessionId).catch(() => t('status.defaultPlayerName')),
+        tavernApi.getSessionRadar(activeSessionId).catch(() => null),
       ])
       if (requestId !== reloadSeq.current) return
       // Only fetch the full scripts library when this session actually references a script.
@@ -156,6 +159,13 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, listBack
       setGuides(Array.isArray(nextGuides) ? nextGuides : [])
       setPlayerName(typeof nextName === 'string' && nextName ? nextName : t('status.defaultPlayerName'))
       setScripts(Array.isArray(nextScripts) ? nextScripts : [])
+      const validRadar = nextRadar !== null
+        && typeof nextRadar === 'object'
+        && typeof nextRadar.totalFloors === 'number'
+        && Number.isFinite(nextRadar.totalFloors)
+        && Array.isArray(nextRadar.activeCast)
+        && Array.isArray(nextRadar.activatedSkills)
+      setRadar(validRadar ? nextRadar : null)
     } catch (error: unknown) {
       if (requestId !== reloadSeq.current) return
       setErrorText(error instanceof Error ? error.message : String(error))
@@ -477,6 +487,48 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, listBack
             </>
           )}
         </div>
+
+        {radar !== null && (radar.activeCast.length > 0 || radar.activatedSkills.length > 0 || radar.totalFloors > 0) && (
+          <div className={css.section} data-testid="scene-radar">
+            <div className={css.sectionTitle}>{t('status.radarTitle')}</div>
+            <div className={css.statusLine}>
+              {t('status.radarFloors', {
+                total: String(radar.totalFloors),
+                summarized: String(radar.lastSummarizedFloor),
+              })}
+            </div>
+            {radar.activeCast.length > 0 && (
+              <>
+                <div className={css.fieldLabel}>{t('status.radarActiveCast')}</div>
+                <div className={css.row} style={{ flexWrap: 'wrap' }}>
+                  {radar.activeCast.map(member => (
+                    <span
+                      key={member.id}
+                      className={css.pillBtn}
+                      title={[
+                        member.relationshipStage,
+                        member.mood,
+                        member.location,
+                      ].filter(Boolean).join(' / ') || undefined}
+                    >
+                      {member.name}
+                    </span>
+                  ))}
+                </div>
+              </>
+            )}
+            {radar.activatedSkills.length > 0 && (
+              <>
+                <div className={css.fieldLabel}>{t('status.radarActiveSkills')}</div>
+                <div className={css.row} style={{ flexWrap: 'wrap' }}>
+                  {radar.activatedSkills.map(skill => (
+                    <span key={skill.id} className={css.pillBtn}>{skill.name}</span>
+                  ))}
+                </div>
+              </>
+            )}
+          </div>
+        )}
 
         {/* 2. 持续 Guide */}
         <div className={css.section}>

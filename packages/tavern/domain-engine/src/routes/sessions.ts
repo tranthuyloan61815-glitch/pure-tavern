@@ -7,7 +7,7 @@
 import type {} from '@deepseek-ai/dsh-agent-default-model'
 import type {} from '@deepseek-ai/dsh-workspace'
 import { foldSurface, SessionId, SessionSeq, tavernMessageProjections, type SessionEvent } from '@deepseek-ai/dsh-session'
-import { applyCastIncrementalPatch, type TavernCastIncrementalPatch } from '../cast-profile.ts'
+import { applyCastIncrementalPatch, formatIncrementalCastPrompt, type TavernCastIncrementalPatch } from '../cast-profile.ts'
 import { applyMvuCommands, parseInlineMvuCommands, stripMvuProtocolBlocks, toTavernVarMap } from '../mvu-engine.ts'
 import {
   deriveSessionMvuProjection,
@@ -24,7 +24,8 @@ import {
   resolveSessionTavernAssets,
   resolveSessionUserName,
 } from '../prompt-assembler.ts'
-import type { TavernVarMap } from '../types.ts'
+import type { TavernSessionRadar, TavernVarMap } from '../types.ts'
+import { evaluateWritingSkills, mergeWithBuiltinWritingSkills } from '../writing-skills.ts'
 import {
   asOptionalBoolean,
   asOptionalMemoryKind,
@@ -588,6 +589,83 @@ export async function handleSessionRoutes(route: TavernRouteContext): Promise<bo
         totalFloors: floorNo,
         matches: matches.reverse().slice(0, limit),
       })
+      return true
+    }
+
+    if (resource === 'chapters' && segs[3] === 'summarize' && method === 'POST') {
+      const session = ctx.sessions.get(sessionId)
+      if (session === undefined) { sendJson(res, 404, { error: 'SESSION_NOT_FOUND' }); return true }
+      const body = await readBoundedJson(req, res)
+      if (body === null) return true
+      const force = body['force'] === undefined ? true : asOptionalBoolean(body['force'])
+      if (force === undefined) {
+        sendJson(res, 400, { code: 'BAD_REQUEST', error: 'Invalid field(s): force' })
+        return true
+      }
+      // The plugin always constructs a runner and passes it in.
+      /* v8 ignore next -- the plugin entry always supplies a runner */
+      if (backgroundRunner === undefined) { sendJson(res, 503, { error: 'BACKGROUND_RUNNER_UNAVAILABLE' }); return true }
+      const result = await backgroundRunner.summarizeChapterNow(session, { force })
+      sendJson(res, 200, result)
+      return true
+    }
+
+    if (resource === 'radar' && method === 'GET') {
+      const session = ctx.sessions.get(sessionId)
+      if (session === undefined) { sendJson(res, 404, { error: 'SESSION_NOT_FOUND' }); return true }
+      // oxlint-disable-next-line typescript/no-deprecated -- 计算轻量场景状态雷达
+      const events = session.snapshotEvents()
+      const floors = [...iterVisibleRoleplayFloors(events)]
+      const totalFloors = floors.length
+      const memories = await assetStore.listMemories(sessionId)
+      const lastSummarizedFloor = memories
+        .filter(m => m.kind === 'summary')
+        .reduce((max, m) => Math.max(max, m.floorEnd ?? 0), 0)
+      const unsummarizedFloors = Math.max(0, totalFloors - lastSummarizedFloor)
+      const cast = await assetStore.listCast(sessionId)
+      const settings = resolveSessionSettings(events)
+      const scenario = await resolveScenarioForSession(ctx.get('workspaceRegistry')?.list(), session, assetStore)
+      const recentTexts = floors.map(floor => stripMvuProtocolBlocks(floor.raw))
+      const skillsEnabled = settings.promptMode !== 'minimal' && settings.injectWritingSkills !== false
+      const posture = resolveSessionPosture(events)
+      const activeIds = formatIncrementalCastPrompt({
+        cast,
+        recentTexts,
+        postureCharacters: posture?.characters,
+        maxFullProfiles: config.castTopN,
+      }).activeIds
+      const castById = new Map(cast.map(member => [member.id, member]))
+      const activeCast: TavernSessionRadar['activeCast'] = activeIds
+        .map(id => castById.get(id))
+        .filter((member): member is NonNullable<typeof member> => member !== undefined)
+        .map(member => ({
+          id: member.id,
+          name: member.name,
+          ...(member.relationshipStage ? { relationshipStage: member.relationshipStage } : {}),
+          ...(member.currentState?.mood ? { mood: member.currentState.mood } : {}),
+          ...(member.currentState?.location ? { location: member.currentState.location } : {}),
+        }))
+      const activatedSkills: TavernSessionRadar['activatedSkills'] = skillsEnabled
+        ? evaluateWritingSkills({
+          skills: mergeWithBuiltinWritingSkills(await assetStore.listWritingSkills()),
+          recentTexts,
+          postureSummary: posture?.summary,
+          scenarioId: scenario?.workspaceId,
+          maxActive: config.writingSkillsMaxActive,
+          scanMessages: config.writingSkillsScanMessages,
+        }).activated.map(skill => ({
+          id: skill.id,
+          name: skill.name,
+          sceneType: skill.sceneType,
+        }))
+        : []
+      sendJson(res, 200, {
+        totalFloors,
+        lastSummarizedFloor,
+        unsummarizedFloors,
+        activeCast,
+        activatedSkills,
+      } satisfies TavernSessionRadar)
       return true
     }
 

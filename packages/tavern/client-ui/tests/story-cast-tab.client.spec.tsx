@@ -472,6 +472,91 @@ describe('memory save and AI summary', () => {
   })
 })
 
+describe('chapter timeline', () => {
+  it('summarizes a chapter through the API, reloads, and shows the floor status', async () => {
+    const fetchMock = stubFetch(() => Promise.resolve(new Response(JSON.stringify({
+      memory: { id: 'm-sum', floorStart: 1, floorEnd: 10 },
+      totalFloors: 10,
+      lastSummarizedFloor: 10,
+    }), { status: 200 })))
+    const { container, onStatus, onReload, onError } = renderTab()
+
+    await act(async () => {
+      fireEvent.click(buttonWith(container, '立即生成章节摘要'))
+      await Promise.resolve()
+    })
+
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(fetchMock.mock.calls[0]![0] as string).toContain('/chapters/summarize')
+    expect((fetchMock.mock.calls[0]![1] as RequestInit).method).toBe('POST')
+    expect(JSON.parse((fetchMock.mock.calls[0]![1] as RequestInit).body as string)).toEqual({ force: true })
+    expect(onStatus).toHaveBeenCalledWith('已生成章节摘要（第 1–10 楼）')
+    expect(onReload).toHaveBeenCalled()
+    expect(onError).not.toHaveBeenCalled()
+    expect(buttonWith(container, '立即生成章节摘要').disabled).toBe(false)
+  })
+
+  it('shows the no-new-floors status when the chapter summary is null', async () => {
+    const fetchMock = stubFetch(() => Promise.resolve(new Response(JSON.stringify({
+      memory: null, totalFloors: 4, lastSummarizedFloor: 4,
+    }), { status: 200 })))
+    const { container, onStatus, onReload, onError } = renderTab()
+
+    await act(async () => {
+      fireEvent.click(buttonWith(container, '立即生成章节摘要'))
+      await Promise.resolve()
+    })
+
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(onStatus).toHaveBeenCalledWith('暂无未摘要的新增楼层')
+    expect(onReload).not.toHaveBeenCalled()
+    expect(onError).not.toHaveBeenCalled()
+  })
+
+  it('reports a failed chapter summary through onError', async () => {
+    stubFetch(() => Promise.resolve(new Response('{"error":"摘要生成失败"}', { status: 500 })))
+    const { container, onError } = renderTab()
+
+    await act(async () => {
+      fireEvent.click(buttonWith(container, '立即生成章节摘要'))
+      await Promise.resolve()
+    })
+    await waitFor(() => { expect(onError).toHaveBeenCalledWith('摘要生成失败') })
+  })
+
+  it('renders the chapter floor badge and expands and collapses long summaries', () => {
+    const longContent = '甲'.repeat(200) + '结尾标记'
+    const { container } = renderTab({
+      memories: [memory({
+        id: 'm-sum', title: '第一章', kind: 'summary', content: longContent,
+        floorStart: 1, floorEnd: 10,
+      })],
+    })
+
+    const badge = container.querySelector('[data-testid="chapter-floor-badge"]')
+    expect(badge?.textContent).toBe('第 1–10 楼')
+    expect(container.textContent).toContain(`${'甲'.repeat(180)}…`)
+    expect(container.textContent).not.toContain('结尾标记')
+
+    fireEvent.click(buttonWith(container, '展开全文'))
+    expect(container.textContent).toContain('结尾标记')
+    expect(buttonWith(container, '收起')).toBeDefined()
+
+    fireEvent.click(buttonWith(container, '收起'))
+    expect(container.textContent).not.toContain('结尾标记')
+    expect(buttonWith(container, '展开全文')).toBeDefined()
+  })
+
+  it('does not truncate or add a toggle for memories of 180 characters or fewer', () => {
+    const { container } = renderTab({
+      memories: [memory({ id: 'm-short', title: '短摘要', kind: 'summary', content: '乙'.repeat(180) })],
+    })
+    expect(container.textContent).toContain('乙'.repeat(180))
+    expect(container.textContent).not.toContain('展开全文')
+    expect(container.querySelector('[data-testid="chapter-floor-badge"]')).toBeNull()
+  })
+})
+
 describe('cast save and AI extraction', () => {
   it('saves a cast member and clears the form', async () => {
     const fetchMock = stubFetch(() => Promise.resolve(new Response('{"member":{}}', { status: 200 })))

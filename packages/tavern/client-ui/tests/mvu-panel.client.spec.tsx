@@ -1445,3 +1445,62 @@ describe('MVU meter filtering and full prompt inspection', () => {
     await waitFor(() => { expect(document.body.textContent).toContain('FULL-TEXT') })
   })
 })
+
+describe('scene radar', () => {
+  const radar = {
+    totalFloors: 24,
+    lastSummarizedFloor: 10,
+    unsummarizedFloors: 14,
+    activeCast: [
+      { id: 'c1', name: '守钟人', relationshipStage: '熟识', mood: '警惕', location: '钟楼' },
+      { id: 'c2', name: '旅人' },
+    ],
+    activatedSkills: [
+      { id: 'sk1', name: '慢节奏对话', sceneType: 'dialogue' },
+    ],
+  }
+
+  it('renders floor counts, active cast chips, and activated skills when /radar answers', async () => {
+    stubFetch((url) => {
+      if (url.includes('/radar')) return Promise.resolve(new Response(JSON.stringify(radar), { status: 200 }))
+      if (url.endsWith('/mvu')) return Promise.resolve(new Response(JSON.stringify(DEFAULTS.mvu), { status: 200 }))
+      if (url.includes('/background')) return Promise.resolve(new Response(JSON.stringify(DEFAULTS.background), { status: 200 }))
+      if (url.includes('/guide')) return Promise.resolve(new Response(JSON.stringify({ guides: [] }), { status: 200 }))
+      if (url.includes('/player-name')) return Promise.resolve(new Response(JSON.stringify({ userName: '旅行者' }), { status: 200 }))
+      if (url.includes('/scripts')) return Promise.resolve(new Response(JSON.stringify({ scripts: [] }), { status: 200 }))
+      return Promise.resolve(new Response('{}', { status: 200 }))
+    })
+    const view = renderPanel()
+    await settled(view.container)
+    await waitFor(() => { expect(view.container.querySelector('[data-testid="scene-radar"]')).not.toBeNull() })
+
+    const section = view.container.querySelector('[data-testid="scene-radar"]') as HTMLElement
+    expect(section.textContent).toContain('本场景雷达')
+    expect(section.textContent).toContain('剧情 24 楼 · 已摘要至第 10 楼')
+    expect(section.textContent).toContain('在场人物')
+    expect(section.textContent).toContain('激活写作技巧')
+    expect(section.textContent).toContain('守钟人')
+    expect(section.textContent).toContain('旅人')
+    expect(section.textContent).toContain('慢节奏对话')
+    const chip = [...section.querySelectorAll('span')].find(s => s.textContent === '守钟人')
+    expect(chip?.getAttribute('title')).toContain('警惕')
+    expect(chip?.getAttribute('title')).toContain('钟楼')
+  })
+
+  it('hides the radar gracefully when /radar fails or answers without radar fields', async () => {
+    stubFetch((url) => {
+      if (url.includes('/radar')) return Promise.resolve(new Response('{"error":"radar failed"}', { status: 404 }))
+      if (url.endsWith('/mvu')) return Promise.resolve(new Response(JSON.stringify(DEFAULTS.mvu), { status: 200 }))
+      if (url.includes('/background')) return Promise.resolve(new Response(JSON.stringify(DEFAULTS.background), { status: 200 }))
+      if (url.includes('/guide')) return Promise.resolve(new Response(JSON.stringify({ guides: [] }), { status: 200 }))
+      if (url.includes('/player-name')) return Promise.resolve(new Response(JSON.stringify({ userName: '旅行者' }), { status: 200 }))
+      if (url.includes('/scripts')) return Promise.resolve(new Response(JSON.stringify({ scripts: [] }), { status: 200 }))
+      return Promise.resolve(new Response('{}', { status: 200 }))
+    })
+    const view = renderPanel()
+    await settled(view.container)
+    expect(view.container.querySelector('[data-testid="scene-radar"]')).toBeNull()
+    expect(view.container.textContent).not.toContain('radar failed')
+    expect(view.container.textContent).not.toContain('本场景雷达')
+  })
+})

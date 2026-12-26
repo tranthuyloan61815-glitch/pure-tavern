@@ -33,6 +33,11 @@ afterEach(() => {
 
 const t = makeTranslate(zh)
 
+/** Mirror the locale runtime's `{{param}}` interpolation over the test `t` stub. */
+const tLocale = (key: 'candidates.focusCastPrompt', params: Record<string, unknown>): string =>
+  t(key, params).replace(/\{\{(\w+)\}\}/g, (match, name: string) =>
+    name in params ? String(params[name]) : match)
+
 /** A hook a dock slot never calls, so reaching it is a test defect. */
 const unusedHook = (): never => { throw new Error('unused slot runtime hook') }
 
@@ -116,6 +121,11 @@ function backgroundResponse(options: {
       settlement: { status: options.settlementRunning === true ? 'running' : 'done' },
     },
   }), { status: 200 })
+}
+
+/** The `/cast` route answer a test controls. */
+function castResponse(members: readonly Record<string, unknown>[]): Response {
+  return new Response(JSON.stringify({ cast: members }), { status: 200 })
 }
 
 /** A file whose text a test controls. */
@@ -761,6 +771,57 @@ describe('candidate panel (TavernNextStepSuggestions in composer toolbar)', () =
     await act(async () => { fireEvent.click(Array.from(document.querySelectorAll('button')).find(b => b.textContent === '推开门')!) })
 
     await waitFor(() => { expect(document.body.textContent).toContain('裸发送错误') })
+  })
+
+  it('renders focus chips only for cast members present in the scene', async () => {
+    stubFetch(url => url.includes('/cast')
+      ? Promise.resolve(castResponse([
+        { id: 'npc-1', name: '林晚', roleSummary: '酒馆老板', presentInScene: true },
+        { id: 'npc-2', name: '路人甲', roleSummary: '远处路人', presentInScene: false },
+        { id: 'npc-3', name: '沈砚', roleSummary: '剑客', presentInScene: true, currentState: { mood: '警惕' } },
+      ]))
+      : Promise.resolve(backgroundResponse({ candidates })))
+    renderWithCandidates()
+    await waitFor(() => { expect(document.querySelector('[aria-haspopup="dialog"]')).not.toBeNull() })
+    await act(async () => { fireEvent.click(chipButton()) })
+
+    await waitFor(() => { expect(document.body.textContent).toContain(t('candidates.focusCastLabel')) })
+    const panel = document.querySelector('[role="dialog"]')!
+    const buttons = Array.from(panel.querySelectorAll('button'))
+    const focusChips = buttons.filter(b => b.textContent === '林晚' || b.textContent === '沈砚' || b.textContent === '路人甲')
+    expect(focusChips.map(b => b.textContent)).toEqual(['林晚', '沈砚'])
+    expect(panel.querySelector('button[title="警惕"]')?.textContent).toBe('沈砚')
+    expect(panel.querySelector('button[title="酒馆老板"]')?.textContent).toBe('林晚')
+  })
+
+  it('regenerates candidates with the focused character name when a focus chip is clicked', async () => {
+    const fetchMock = stubFetch(url => url.includes('/cast')
+      ? Promise.resolve(castResponse([
+        { id: 'npc-1', name: '林晚', roleSummary: '酒馆老板', presentInScene: true },
+      ]))
+      : url.includes('/candidates')
+        ? Promise.resolve(new Response(JSON.stringify({ candidates: [{ id: 'c3', kind: 'action', text: '与林晚攀谈' }] }), { status: 200 }))
+        : Promise.resolve(backgroundResponse({ candidates })))
+    renderWithCandidates()
+    await waitFor(() => { expect(document.querySelector('[aria-haspopup="dialog"]')).not.toBeNull() })
+    await act(async () => { fireEvent.click(chipButton()) })
+
+    const expected = tLocale('candidates.focusCastPrompt', { name: '林晚' })
+    const panel = document.querySelector('[role="dialog"]')!
+    await waitFor(() => {
+      expect(Array.from(panel.querySelectorAll('button')).some(b => b.textContent === '林晚')).toBe(true)
+    })
+    const chip = Array.from(panel.querySelectorAll('button')).find(b => b.textContent === '林晚')!
+    await act(async () => {
+      fireEvent.click(chip)
+      await Promise.resolve()
+    })
+
+    const post = fetchMock.mock.calls.find(c => String(c[0]).includes('/candidates') && (c[1] as RequestInit | undefined)?.method === 'POST')
+    expect(post).toBeDefined()
+    expect(String(post![0])).toContain('/api/tavern/sessions/sess-dock/candidates')
+    expect(JSON.parse((post![1] as RequestInit).body as string)).toEqual({ guidance: expected })
+    await waitFor(() => { expect(document.body.textContent).toContain('与林晚攀谈') })
   })
 })
 

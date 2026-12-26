@@ -58,6 +58,7 @@ export function StoryCastTab({
   const [editingCastId, setEditingCastId] = useState<string | null>(null)
   const [milestoneDrafts, setMilestoneDrafts] = useState<Record<string, string | undefined>>({})
   const [secretDrafts, setSecretDrafts] = useState<Record<string, string | undefined>>({})
+  const [expandedMemoryIds, setExpandedMemoryIds] = useState<Set<string>>(() => new Set())
   const [busy, setBusy] = useState(false)
 
   const openScriptChunks = (sc: TavernScriptRecord) => {
@@ -195,6 +196,26 @@ export function StoryCastTab({
         setCastForm(prev => ({ ...prev, roleSummary: out }))
       }
       onStatus(t('studio.aiAssistDone'))
+    } catch (error: unknown) {
+      onError(error instanceof Error ? error.message : String(error))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleSummarizeChapter = async () => {
+    setBusy(true)
+    try {
+      const result = await tavernApi.summarizeChapter(sessionId, true)
+      if (result.memory !== null) {
+        onStatus(t('story.summarizeChapterDone', {
+          start: String(result.memory.floorStart ?? 1),
+          end: String(result.memory.floorEnd ?? result.totalFloors),
+        }))
+        await onReload()
+      } else {
+        onStatus(t('story.summarizeChapterNone'))
+      }
     } catch (error: unknown) {
       onError(error instanceof Error ? error.message : String(error))
     } finally {
@@ -426,37 +447,77 @@ export function StoryCastTab({
           >
             {t('story.aiSummarize')}
           </button>
+          <button
+            type="button"
+            className={css.btn}
+            disabled={busy}
+            onClick={() => { void handleSummarizeChapter() }}
+          >
+            {t('story.summarizeChapterNow')}
+          </button>
         </div>
-        {memories.map(mem => (
-          <div key={mem.id} className={css.cardRow}>
-            <div className={css.cardInfo}>
-              <div className={css.cardName}>{mem.title}</div>
-              <div className={css.cardPreview}>{mem.content}</div>
+        {memories.map((mem) => {
+          const expanded = expandedMemoryIds.has(mem.id)
+          const long = mem.content.length > 180
+          return (
+            <div key={mem.id} className={css.cardRow}>
+              <div className={css.cardInfo}>
+                <div className={css.cardName}>{mem.title}</div>
+                {mem.kind === 'summary' && mem.floorStart !== undefined && mem.floorEnd !== undefined && (
+                  <span
+                    className={css.pillBtn}
+                    data-testid="chapter-floor-badge"
+                    data-start={mem.floorStart}
+                    data-end={mem.floorEnd}
+                  >
+                    {t('story.chapterFloorRange', { start: mem.floorStart, end: mem.floorEnd })}
+                  </span>
+                )}
+                <div className={css.cardPreview}>
+                  {long && !expanded ? `${mem.content.slice(0, 180)}…` : mem.content}
+                  {long && (
+                    <button
+                      type="button"
+                      className={css.btn}
+                      onClick={() => {
+                        setExpandedMemoryIds((prev) => {
+                          const next = new Set(prev)
+                          if (next.has(mem.id)) next.delete(mem.id)
+                          else next.add(mem.id)
+                          return next
+                        })
+                      }}
+                    >
+                      {expanded ? t('story.collapseMemory') : t('story.expandMemory')}
+                    </button>
+                  )}
+                </div>
+              </div>
+              <button
+                type="button"
+                className={css.btn}
+                disabled={busy}
+                onClick={() => {
+                  setEditingMemoryId(mem.id)
+                  setMemoryTitle(mem.title)
+                  setMemoryContent(mem.content)
+                  setMemoryKind(mem.kind)
+                  setMemoryPinned(mem.pinned)
+                }}
+              >
+                {t('story.edit')}
+              </button>
+              <button
+                type="button"
+                className={`${css.btn} ${css.btnDanger}`}
+                aria-label={t('status.remove')}
+                onClick={() => { handleSettle(tavernApi.deleteMemory(sessionId, mem.id)) }}
+              >
+                {t('common.removeGlyph')}
+              </button>
             </div>
-            <button
-              type="button"
-              className={css.btn}
-              disabled={busy}
-              onClick={() => {
-                setEditingMemoryId(mem.id)
-                setMemoryTitle(mem.title)
-                setMemoryContent(mem.content)
-                setMemoryKind(mem.kind)
-                setMemoryPinned(mem.pinned)
-              }}
-            >
-              {t('story.edit')}
-            </button>
-            <button
-              type="button"
-              className={`${css.btn} ${css.btnDanger}`}
-              aria-label={t('status.remove')}
-              onClick={() => { handleSettle(tavernApi.deleteMemory(sessionId, mem.id)) }}
-            >
-              {t('common.removeGlyph')}
-            </button>
-          </div>
-        ))}
+          )
+        })}
       </div>
 
       <div className={css.section}>

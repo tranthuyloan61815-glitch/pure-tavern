@@ -23,9 +23,11 @@ import type {
   MvuCommand,
   TavernBackgroundView,
   TavernCandidateItem,
+  TavernChapterSummaryResult,
   TavernPromptPreview,
   TavernSessionGuideItem,
   TavernSessionMvuProjection,
+  TavernSessionRadar,
   TavernSessionSettings,
   TavernVarMap,
 } from '@deepseek-ai/dsh-tavern-domain-engine/types'
@@ -431,6 +433,13 @@ export const tavernApi = {
     })).settings,
   exportStory: async (sessionId: string): Promise<{ filename: string; markdown: string }> =>
     apiRequest<{ filename: string; markdown: string }>(`api/tavern/sessions/${encodeURIComponent(sessionId)}/export-story`),
+  summarizeChapter: async (sessionId: string, force = true): Promise<TavernChapterSummaryResult> =>
+    apiRequest<TavernChapterSummaryResult>(`api/tavern/sessions/${encodeURIComponent(sessionId)}/chapters/summarize`, {
+      method: 'POST',
+      body: JSON.stringify({ force }),
+    }),
+  getSessionRadar: async (sessionId: string): Promise<TavernSessionRadar> =>
+    apiRequest<TavernSessionRadar>(`api/tavern/sessions/${encodeURIComponent(sessionId)}/radar`),
   searchSessionHistory: async (sessionId: string, query: string, limit = 20): Promise<{
     readonly totalFloors: number
     readonly matches: readonly {

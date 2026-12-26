@@ -39,6 +39,7 @@ import {
 } from './prompt-assembler.ts'
 import type {
   TavernCandidateItem,
+  TavernChapterSummaryResult,
   TavernPostureCharacter,
 } from './types.ts'
 
@@ -604,9 +605,7 @@ export class TavernBackgroundRunner {
         const hasCastUpdates = this.config.autoCastSettlement
           && existingCast.length > 0
           && rawCastUpdates.length > 0
-        const visibleFloors = (hasCastUpdates || this.config.chapterSummaryInterval > 0)
-          ? collectVisibleStoryFloors(session)
-          : undefined
+        const visibleFloors = hasCastUpdates ? collectVisibleStoryFloors(session) : undefined
 
         if (hasCastUpdates) {
           const floorNumber = visibleFloors !== undefined && visibleFloors.length > 0
@@ -634,7 +633,7 @@ export class TavernBackgroundRunner {
           }
         }
 
-        await this.maybeSummarizeChapter(session, visibleFloors)
+        await this.maybeSummarizeChapter(session)
 
         session.append('tavern/background-status', {
           targetSeq,
@@ -663,51 +662,67 @@ export class TavernBackgroundRunner {
     await task
   }
 
-  /** Summarize accumulated unsummarized story floors when the configured interval is reached. */
-  private async maybeSummarizeChapter(
+  /**
+   * Summarize unsummarized story floors into a rolling chapter memory.
+   * @param session - Session whose visible floors are summarized.
+   * @param options - `force` bypasses `chapterSummaryInterval`; defaults to `true`.
+   * @returns The saved memory (or `null` when no summary was produced) and floor counts.
+   */
+  async summarizeChapterNow(
     session: Session,
-    precomputedFloors?: readonly { readonly seq: number; readonly text: string }[],
-  ): Promise<void> {
+    options: { readonly force?: boolean } = {},
+  ): Promise<TavernChapterSummaryResult> {
+    const force = options.force ?? true
+    const floors = collectVisibleStoryFloors(session)
+    const totalFloors = floors.length
+    const existingMemories = await this.assetStore.listMemories(session.id)
+    const lastSummarizedFloor = existingMemories
+      .filter(m => m.kind === 'summary')
+      .reduce((max, m) => Math.max(max, m.floorEnd ?? 0), 0)
+    const idle = (): TavernChapterSummaryResult => ({ memory: null, totalFloors, lastSummarizedFloor })
+    if (totalFloors === 0 || totalFloors <= lastSummarizedFloor) return idle()
+    if (!force && (
+      this.config.chapterSummaryInterval <= 0
+      || totalFloors - lastSummarizedFloor < this.config.chapterSummaryInterval
+    )) return idle()
+
+    const floorStart = lastSummarizedFloor + 1
+    const maxChapterChars = Math.max(4000, this.config.settlementFloorChars * 3)
+    const chapterText = floors
+      .slice(floorStart - 1, totalFloors)
+      .map(f => f.text)
+      .join('\n\n')
+      .slice(0, maxChapterChars)
+    const sysPrompt = [
+      '你是纯酒馆章节摘要助手。根据给出的剧情片段撰写一段简洁的中文章节摘要，突出关键事件、人物关系变化与悬念。',
+      '只输出合法 JSON：{"title":"章节标题","content":"章节摘要"}，不要输出多余解释或 Markdown 前后缀。',
+    ].join('\n')
+    const raw = await this.callBackgroundLlm(
+      session,
+      sysPrompt,
+      `第 ${String(floorStart)} 至第 ${String(totalFloors)} 楼剧情:\n${chapterText}`,
+    )
+    if (classifyAssistantFloorResponse(raw).kind === 'upstream_blocked') return idle()
+    const parsed = parseJsonObjectLoose(raw)
+    const title = typeof parsed?.['title'] === 'string' ? parsed['title'].trim() : ''
+    const content = typeof parsed?.['content'] === 'string' ? parsed['content'].trim() : ''
+    if (title === '' || content === '') return idle()
+    const saved = await this.assetStore.upsertMemory(session.id, {
+      kind: 'summary',
+      title,
+      content,
+      floorStart,
+      floorEnd: totalFloors,
+      pinned: false,
+    })
+    return { memory: saved, totalFloors, lastSummarizedFloor: totalFloors }
+  }
+
+  /** Summarize when the configured interval is reached without failing automatic settlement. */
+  private async maybeSummarizeChapter(session: Session): Promise<void> {
     if (this.config.chapterSummaryInterval <= 0) return
     try {
-      const floors = precomputedFloors ?? collectVisibleStoryFloors(session)
-      const totalFloors = floors.length
-      if (totalFloors === 0) return
-      const existingMemories = await this.assetStore.listMemories(session.id)
-      const lastSummarizedFloor = existingMemories
-        .filter(m => m.kind === 'summary')
-        .reduce((max, m) => Math.max(max, m.floorEnd ?? 0), 0)
-      if (totalFloors - lastSummarizedFloor < this.config.chapterSummaryInterval) return
-
-      const floorStart = lastSummarizedFloor + 1
-      const maxChapterChars = Math.max(4000, this.config.settlementFloorChars * 3)
-      const chapterText = floors
-        .slice(floorStart - 1, totalFloors)
-        .map(f => f.text)
-        .join('\n\n')
-        .slice(0, maxChapterChars)
-      const sysPrompt = [
-        '你是纯酒馆章节摘要助手。根据给出的剧情片段撰写一段简洁的中文章节摘要，突出关键事件、人物关系变化与悬念。',
-        '只输出合法 JSON：{"title":"章节标题","content":"章节摘要"}，不要输出多余解释或 Markdown 前后缀。',
-      ].join('\n')
-      const raw = await this.callBackgroundLlm(
-        session,
-        sysPrompt,
-        `第 ${String(floorStart)} 至第 ${String(totalFloors)} 楼剧情:\n${chapterText}`,
-      )
-      if (classifyAssistantFloorResponse(raw).kind === 'upstream_blocked') return
-      const parsed = parseJsonObjectLoose(raw)
-      const title = typeof parsed?.['title'] === 'string' ? parsed['title'].trim() : ''
-      const content = typeof parsed?.['content'] === 'string' ? parsed['content'].trim() : ''
-      if (title === '' || content === '') return
-      await this.assetStore.upsertMemory(session.id, {
-        kind: 'summary',
-        title,
-        content,
-        floorStart,
-        floorEnd: totalFloors,
-        pinned: false,
-      })
+      await this.summarizeChapterNow(session, { force: false })
     } catch (error: unknown) {
       // A chapter summary is supplementary: a failed summary must never fail settlement.
       this.ctx.logger('tavern').warn(

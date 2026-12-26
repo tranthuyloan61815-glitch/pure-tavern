@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import type { ISession, ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { HostObservable, InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
-import type { TavernQuickReply, TavernScenarioProfile } from '@deepseek-ai/dsh-tavern-asset-library/types'
+import type { TavernCastMember, TavernQuickReply, TavernScenarioProfile } from '@deepseek-ai/dsh-tavern-asset-library/types'
 import type { TavernCandidateItem } from '@deepseek-ai/dsh-tavern-domain-engine/types'
 import { parseClassicChatClientText, tavernApi } from './api.ts'
 import type { TAVERN_UI_NS } from './locales.ts'
@@ -213,6 +213,7 @@ export function TavernNextStepSuggestions({
   const [candGuideOpen, setCandGuideOpen] = useState(false)
   const [candGuidance, setCandGuidance] = useState('')
   const [candFeedback, setCandFeedback] = useState<string | null>(null)
+  const [inSceneCast, setInSceneCast] = useState<readonly TavernCastMember[]>([])
   const [panelStyle, setPanelStyle] = useState<CSSProperties | null>(null)
   const prevRunningRef = useRef(false)
   const triggerRef = useRef<HTMLButtonElement | null>(null)
@@ -251,6 +252,19 @@ export function TavernNextStepSuggestions({
       if (timer !== undefined) clearTimeout(timer)
     }
   }, [isCreatorMode, sessionId, sessionRunning])
+
+  useEffect(() => {
+    if (!candOpen || isCreatorMode) return
+    let cancelled = false
+    void tavernApi.listCast(sessionId)
+      .then((list) => {
+        if (cancelled) return
+        setInSceneCast(Array.isArray(list) ? list.filter(m => m.presentInScene === true) : [])
+      })
+      // `/cast` is optional; a failed lookup leaves the focus row hidden.
+      .catch(() => {})
+    return () => { cancelled = true }
+  }, [candOpen, isCreatorMode, sessionId])
 
   useLayoutEffect(() => {
     if (!candOpen) {
@@ -410,6 +424,29 @@ export function TavernNextStepSuggestions({
             >
               {t('candidates.refresh')}
             </button>
+          </div>
+        )}
+        {inSceneCast.length > 0 && (
+          <div className={css.row}>
+            <span>{t('candidates.focusCastLabel')}</span>
+            {inSceneCast.slice(0, 6).map((member) => {
+              const prompt = t('candidates.focusCastPrompt', { name: member.name })
+              return (
+                <button
+                  key={member.id}
+                  type="button"
+                  className={css.dockPill}
+                  disabled={candBusy}
+                  title={member.currentState?.mood || member.roleSummary || undefined}
+                  onClick={() => {
+                    setCandGuidance(prompt)
+                    void regenerateCandidates(prompt)
+                  }}
+                >
+                  {member.name}
+                </button>
+              )
+            })}
           </div>
         )}
         <div className={css.candidatesList}>

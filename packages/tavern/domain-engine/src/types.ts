@@ -4,6 +4,8 @@
  * @module @deepseek-ai/dsh-tavern-domain-engine/types
  */
 
+import type { TavernMemoryEntry, TavernWritingSceneType } from '@deepseek-ai/dsh-tavern-asset-library/types'
+
 export * from '@deepseek-ai/dsh-tavern-asset-library/types'
 
 /** Individual MVU mutation command. */
@@ -33,9 +35,19 @@ export interface TavernWorldTimedState {
   readonly entries: Readonly<Record<string, TavernWorldTimedEntryState>>
 }
 
+/** Trigger reason explaining why a World Info entry activated. */
+export interface WorldInfoActivationDetail {
+  readonly id: string
+  readonly comment: string
+  readonly reason: 'constant' | 'sticky' | 'keyword' | 'recursion'
+  readonly matchedKey?: string | undefined
+  readonly chars: number
+}
+
 /** World Info activation result sorted by insertion order and depth. */
 export interface WorldInfoEvaluationResult {
   readonly activatedIds: readonly string[]
+  readonly activationDetails?: readonly WorldInfoActivationDetail[] | undefined
   readonly beforeChar: readonly string[]
   readonly afterChar: readonly string[]
   readonly beforeAn: readonly string[]
@@ -156,6 +168,18 @@ export interface TavernPromptPreviewBreakdown {
   readonly mesExampleChars: number
   readonly postHistoryChars: number
   readonly worldInfoChars: number
+  readonly castChars?: number | undefined
+  readonly writingSkillsChars?: number | undefined
+  readonly memoriesChars?: number | undefined
+  readonly historyChars?: number | undefined
+}
+
+/** Per-skill trigger attribution returned in prompt preview diagnostics. */
+export interface TavernWritingSkillActivationDetail {
+  readonly id: string
+  readonly name: string
+  readonly sceneType: TavernWritingSceneType
+  readonly matchedTriggers: readonly string[]
 }
 
 /** 供客户端调试区展示的出站请求结构与采样参数快照（不含敏感正文与密钥）。 */
@@ -175,10 +199,13 @@ export interface TavernPromptPreview {
     readonly reasoningEffort?: string | undefined
   }
   readonly activatedWorldInfoIds: readonly string[]
+  readonly activatedWorldInfoDetails?: readonly WorldInfoActivationDetail[] | undefined
   readonly activatedWritingSkillIds?: readonly string[] | undefined
+  readonly activatedWritingSkillDetails?: readonly TavernWritingSkillActivationDetail[] | undefined
   readonly activeCastIds?: readonly string[] | undefined
   readonly breakdown: TavernPromptPreviewBreakdown
   readonly totalChars: number
+  readonly estimatedTokens?: number | undefined
   readonly messages: readonly TavernPromptPreviewMessage[]
 }
 
@@ -193,4 +220,30 @@ export interface TavernBackgroundView {
     readonly settlement?: TavernBackgroundTaskStatus | undefined
   }
   readonly settings: TavernSessionSettings
+}
+
+/** 轻量级本场景状态雷达：在场人物、激活写作技巧与章节摘要进度。 */
+export interface TavernSessionRadar {
+  readonly totalFloors: number
+  readonly lastSummarizedFloor: number
+  readonly unsummarizedFloors: number
+  readonly activeCast: readonly {
+    readonly id: string
+    readonly name: string
+    readonly relationshipStage?: string | undefined
+    readonly mood?: string | undefined
+    readonly location?: string | undefined
+  }[]
+  readonly activatedSkills: readonly {
+    readonly id: string
+    readonly name: string
+    readonly sceneType: TavernWritingSceneType
+  }[]
+}
+
+/** 手动或自动触发章节滚动摘要后的返回结果。 */
+export interface TavernChapterSummaryResult {
+  readonly memory: TavernMemoryEntry | null
+  readonly totalFloors: number
+  readonly lastSummarizedFloor: number
 }
