@@ -173,6 +173,8 @@ export interface TavernPromptPreview {
     readonly reasoningEffort?: string | undefined
   }
   readonly activatedWorldInfoIds: readonly string[]
+  readonly activatedWritingSkillIds?: readonly string[] | undefined
+  readonly activeCastIds?: readonly string[] | undefined
   readonly breakdown: TavernPromptPreviewBreakdown
   readonly totalChars: number
   readonly messages: readonly TavernPromptPreviewMessage[]

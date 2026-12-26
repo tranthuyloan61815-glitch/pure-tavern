@@ -13,6 +13,7 @@ import type {
   TavernThemeRecord,
   TavernUserProfile,
   TavernWorldInfoBook,
+  TavernWritingSkill,
 } from '@deepseek-ai/dsh-tavern-asset-library/types'
 import { tavernApi } from './api.ts'
 import type { TAVERN_UI_NS } from './locales.ts'
@@ -21,6 +22,7 @@ import { PresetsTab } from './studio/PresetsTab.tsx'
 import { ProfileThemeTab } from './studio/ProfileThemeTab.tsx'
 import { StoryCastTab } from './studio/StoryCastTab.tsx'
 import { WorldRegexTab } from './studio/WorldRegexTab.tsx'
+import { WritingSkillsSection } from './studio/WritingSkillsSection.tsx'
 import css from './tavern-ui.module.css'
 
 /** Studio 子页签标识。 */
@@ -78,6 +80,7 @@ export function TavernStudioPanel({
   const [profile, setProfile] = useState<TavernUserProfile | null>(null)
   const [themes, setThemes] = useState<TavernThemeRecord[]>([])
   const [quickReplies, setQuickReplies] = useState<TavernQuickReply[]>([])
+  const [writingSkills, setWritingSkills] = useState<TavernWritingSkill[]>([])
   const [statusMsg, setStatusMsg] = useState<string | null>(null)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const reloadSeq = useRef(0)
@@ -94,7 +97,7 @@ export function TavernStudioPanel({
     try {
       const [
         nextCards, nextPresets, nextBooks, nextRules, nextScripts,
-        nextMemories, nextCast, nextProfile, nextThemes, nextQr,
+        nextMemories, nextCast, nextProfile, nextThemes, nextQr, nextSkills,
       ] = await Promise.all([
         tavernApi.listCards(),
         tavernApi.listPresets(),
@@ -106,6 +109,7 @@ export function TavernStudioPanel({
         tavernApi.getUserProfile(),
         tavernApi.listThemes(),
         tavernApi.listQuickReplies(),
+        tavernApi.listWritingSkills().catch(() => []),
       ])
       if (requestId !== reloadSeq.current) return
       setCards(nextCards)
@@ -118,6 +122,7 @@ export function TavernStudioPanel({
       setProfile(nextProfile)
       setThemes(nextThemes)
       setQuickReplies(nextQr)
+      setWritingSkills(Array.isArray(nextSkills) ? nextSkills : [])
       onQuickRepliesChanged?.(nextQr)
       void onAssetsChanged?.()
     } catch (error: unknown) {
@@ -243,16 +248,25 @@ export function TavernStudioPanel({
           />
         )}
         {subTab === 'story' && (
-          <StoryCastTab
-            sessionId={activeSessionId}
-            scripts={scripts}
-            memories={memories}
-            cast={cast}
-            t={t}
-            onReload={reloadAll}
-            onStatus={setStatusMsg}
-            onError={setErrorMsg}
-          />
+          <>
+            <StoryCastTab
+              sessionId={activeSessionId}
+              scripts={scripts}
+              memories={memories}
+              cast={cast}
+              t={t}
+              onReload={reloadAll}
+              onStatus={setStatusMsg}
+              onError={setErrorMsg}
+            />
+            <WritingSkillsSection
+              skills={writingSkills}
+              t={t}
+              onReload={reloadAll}
+              onStatus={setStatusMsg}
+              onError={setErrorMsg}
+            />
+          </>
         )}
         {subTab === 'profile' && (
           <ProfileThemeTab

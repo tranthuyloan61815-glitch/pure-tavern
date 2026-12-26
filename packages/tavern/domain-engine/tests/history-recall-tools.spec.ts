@@ -14,7 +14,7 @@ import LlmRuntime, {
   type GenerateOptions,
   type StreamChunk,
 } from '@deepseek-ai/dsh-llm'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore, { SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime, { type ToolExecutionToken, type ToolRunContext } from '@deepseek-ai/dsh-tools'
@@ -341,5 +341,80 @@ describe('history recall tools', () => {
       runCtx,
     ) as string) as { floors: { floor: number }[] }
     expect(zero.floors.map(f => f.floor)).toEqual([1, 2])
+  })
+
+  it('strips MVU protocol XML from recalled assistant prose', async () => {
+    const { runCtx, tools } = await bootWithFloors([
+      { role: 'user', text: '钟楼的门开了吗？' },
+      {
+        role: 'assistant',
+        text: '守钟人推开门，<UpdateVariable><SetVariable path="$stats.trust" value="2" /></UpdateVariable>尘土在光里浮动。<mvu><SetVariable path="$flags.bell" value="true" /></mvu>',
+      },
+    ])
+
+    const searched = JSON.parse(await tools.get('tavern_search_history')!.execute(
+      { query: '尘土' },
+      runCtx,
+    ) as string) as { totalFloors: number; matches: { floor: number; role: string; snippet: string }[] }
+    expect(searched.totalFloors).toBe(2)
+    expect(searched.matches).toHaveLength(1)
+    expect(searched.matches[0]!.floor).toBe(2)
+    expect(searched.matches[0]!.snippet).toBe('守钟人推开门，尘土在光里浮动。')
+    expect(searched.matches[0]!.snippet).not.toContain('<UpdateVariable>')
+    expect(searched.matches[0]!.snippet).not.toContain('<mvu>')
+
+    // Searching for protocol text itself finds no hidden XML.
+    const protocol = JSON.parse(await tools.get('tavern_search_history')!.execute(
+      { query: 'SetVariable' },
+      runCtx,
+    ) as string) as { matches: unknown[] }
+    expect(protocol.matches).toEqual([])
+
+    const read = JSON.parse(await tools.get('tavern_read_history_floor')!.execute(
+      { fromFloor: 2 },
+      runCtx,
+    ) as string) as { floors: { floor: number; role: string; text: string }[] }
+    expect(read.floors).toEqual([{
+      floor: 2,
+      role: 'assistant',
+      text: '守钟人推开门，尘土在光里浮动。',
+    }])
+  })
+
+  it('keeps user prose as-is while not counting injected user-role messages as floors', async () => {
+    const { agent, runCtx, tools } = await bootWithFloors([
+      { role: 'user', text: '第一层正文' },
+      { role: 'assistant', text: '第二层正文' },
+    ])
+    agent.session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: '触发指令，不是故事楼层' }],
+      source: { kind: 'tavern-trigger', mode: 'regenerate', targetSeq: SessionSeq(2), swipeIndex: 0 },
+    }), { surfaceOp: 'append' })
+    agent.session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: '快照注入，也不是故事楼层' }],
+      source: { kind: 'system-prompt' },
+    }), { surfaceOp: 'append' })
+    agent.session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: '第三层正文' }],
+      source: { kind: 'user' },
+    }), { surfaceOp: 'append' })
+
+    const read = JSON.parse(await tools.get('tavern_read_history_floor')!.execute(
+      { fromFloor: 1, toFloor: 9 },
+      runCtx,
+    ) as string) as { totalFloors: number; floors: { floor: number; role: string; text: string }[] }
+    expect(read.totalFloors).toBe(3)
+    expect(read.floors.map(f => [f.floor, f.role, f.text])).toEqual([
+      [1, 'user', '第一层正文'],
+      [2, 'assistant', '第二层正文'],
+      [3, 'user', '第三层正文'],
+    ])
+
+    const searched = JSON.parse(await tools.get('tavern_search_history')!.execute(
+      { query: '不是故事楼层' },
+      runCtx,
+    ) as string) as { totalFloors: number; matches: unknown[] }
+    expect(searched.totalFloors).toBe(3)
+    expect(searched.matches).toEqual([])
   })
 })

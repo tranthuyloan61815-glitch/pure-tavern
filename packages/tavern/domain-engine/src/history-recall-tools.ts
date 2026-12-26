@@ -8,7 +8,8 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { foldSurface, SessionId, tavernMessageProjections } from '@deepseek-ai/dsh-session'
 import { defineTool, type ToolRunContext } from '@deepseek-ai/dsh-tools'
-import { resolveFoldedFloorMessage } from './prompt-assembler.ts'
+import { stripMvuProtocolBlocks } from './mvu-engine.ts'
+import { indexEventsBySeq, resolveFoldedFloorMessage } from './prompt-assembler.ts'
 
 function extractMessageText(content: readonly { readonly type: string; readonly text?: string }[]): string {
   return content.map(b => b.type === 'text' && typeof b.text === 'string' ? b.text : '').join('')
@@ -22,17 +23,20 @@ function collectFloors(ctx: Context, runCtx: ToolRunContext): Array<{ floor: num
   // oxlint-disable-next-line typescript/no-deprecated -- 按需读取完整表面楼层原文供历史回忆
   const events = session.snapshotEvents()
   const folded = foldSurface(events, [...tavernMessageProjections])
+  const eventBySeq = indexEventsBySeq(events)
   const out: Array<{ floor: number; seq: number; role: string; text: string }> = []
   let floorNo = 0
   for (const seq of folded.nodes) {
-    const msg = resolveFoldedFloorMessage(events, folded, seq)
+    const msg = resolveFoldedFloorMessage(events, folded, seq, eventBySeq)
     if (msg === undefined || (msg.role !== 'user' && msg.role !== 'assistant')) continue
+    if (msg.role === 'user' && msg.source.kind !== 'user') continue
     floorNo += 1
+    const rawText = extractMessageText(msg.content)
     out.push({
       floor: floorNo,
       seq,
       role: msg.role,
-      text: extractMessageText(msg.content),
+      text: msg.role === 'assistant' ? stripMvuProtocolBlocks(rawText).trim() : rawText,
     })
   }
   return out

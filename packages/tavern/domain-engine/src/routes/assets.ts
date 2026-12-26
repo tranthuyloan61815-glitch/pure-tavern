@@ -13,7 +13,9 @@ import type {
   TavernQuickReply,
   TavernReasoningEffort,
   TavernRegexRule,
+  TavernWritingSceneType,
 } from '@deepseek-ai/dsh-tavern-asset-library/types'
+import { mergeWithBuiltinWritingSkills } from '../writing-skills.ts'
 import {
   asOptionalBoolean,
   asOptionalNumber,
@@ -698,6 +700,68 @@ export async function handleAssetRoutes(route: TavernRouteContext): Promise<bool
     }
     if (method === 'DELETE' && segs.length === 2) {
       const deleted = await assetStore.deleteScript(seg1)
+      sendJson(res, deleted ? 200 : 404, { deleted })
+      return true
+    }
+  }
+
+  // ---- Writing Skills ----
+  if (segs[0] === 'writing-skills') {
+    if (method === 'GET' && segs.length === 1) {
+      const stored = await assetStore.listWritingSkills()
+      sendJson(res, 200, { skills: mergeWithBuiltinWritingSkills(stored) })
+      return true
+    }
+    if (method === 'POST' && segs.length === 1) {
+      const body = await readBoundedJson(req, res)
+      if (body === null) return true
+      const name = asString(body['name']).trim()
+      const instructions = asString(body['instructions']).trim()
+      if (!name || !instructions) {
+        sendJson(res, 400, { code: 'BAD_REQUEST', error: 'name and instructions are required' })
+        return true
+      }
+      const allowedSceneTypes = new Set<string>(['dialogue', 'combat', 'mystery', 'romance', 'atmosphere', 'crisis', 'custom'])
+      const readSceneType = (v: unknown): TavernWritingSceneType | undefined =>
+        typeof v === 'string' && allowedSceneTypes.has(v) ? (v as TavernWritingSceneType) : undefined
+      const rejected = rejectedFields(body, [
+        { name: 'id', read: asOptionalString },
+        { name: 'sceneType', read: readSceneType },
+        { name: 'description', read: asOptionalString },
+        { name: 'triggers', read: asOptionalStringArray },
+        { name: 'priority', read: asOptionalNumber },
+        { name: 'enabled', read: asOptionalBoolean },
+        { name: 'scenarioId', read: asOptionalStringOrNull },
+        { name: 'isBuiltin', read: asOptionalBoolean },
+      ])
+      if (rejected.length > 0) {
+        sendJson(res, 400, { code: 'BAD_REQUEST', error: `Invalid field(s): ${rejected.join(', ')}` })
+        return true
+      }
+      const sceneType = readSceneType(body['sceneType'])
+      const triggers = asOptionalStringArray(body['triggers'])
+      const priority = asOptionalNumber(body['priority'])
+      const enabled = asOptionalBoolean(body['enabled'])
+      const isBuiltin = asOptionalBoolean(body['isBuiltin'])
+      const rawScenarioId = body['scenarioId']
+      const scenarioId = rawScenarioId === null ? '' : asOptionalString(rawScenarioId)
+      const skill = await assetStore.upsertWritingSkill({
+        ...(typeof body['id'] === 'string' ? { id: body['id'] } : {}),
+        name,
+        instructions,
+        ...(sceneType !== undefined ? { sceneType } : {}),
+        ...(typeof body['description'] === 'string' ? { description: body['description'] } : {}),
+        ...(triggers !== undefined ? { triggers } : {}),
+        ...(priority !== undefined ? { priority } : {}),
+        ...(enabled !== undefined ? { enabled } : {}),
+        ...(scenarioId !== undefined ? { scenarioId } : {}),
+        ...(isBuiltin !== undefined ? { isBuiltin } : {}),
+      })
+      sendJson(res, 200, { skill })
+      return true
+    }
+    if (method === 'DELETE' && segs.length === 2) {
+      const deleted = await assetStore.deleteWritingSkill(seg1)
       sendJson(res, deleted ? 200 : 404, { deleted })
       return true
     }

@@ -25,13 +25,17 @@ export interface StoryCastTabProps {
 type MemoryKind = 'note' | 'summary' | 'pinned'
 
 /** The editable cast fields, in the order the form renders them. */
-type CastField = 'name' | 'aliases' | 'roleSummary' | 'motivation' | 'personality' | 'appearance' | 'outfit' | 'speechStyle' | 'relationships'
+type CastField =
+  | 'name' | 'aliases' | 'roleSummary' | 'motivation' | 'personality'
+  | 'appearance' | 'outfit' | 'speechStyle' | 'relationships'
+  | 'relationshipStage' | 'mood' | 'location' | 'condition'
 
 /** An empty cast form. */
 function emptyCastForm(): Record<CastField, string> {
   return {
     name: '', aliases: '', roleSummary: '', motivation: '', personality: '',
     appearance: '', outfit: '', speechStyle: '', relationships: '',
+    relationshipStage: '', mood: '', location: '', condition: '',
   }
 }
 
@@ -50,7 +54,10 @@ export function StoryCastTab({
   const [memoryPinned, setMemoryPinned] = useState(true)
   const [editingMemoryId, setEditingMemoryId] = useState<string | null>(null)
   const [castForm, setCastForm] = useState<Record<CastField, string>>(emptyCastForm)
+  const [castPresentInScene, setCastPresentInScene] = useState<boolean | undefined>(undefined)
   const [editingCastId, setEditingCastId] = useState<string | null>(null)
+  const [milestoneDrafts, setMilestoneDrafts] = useState<Record<string, string | undefined>>({})
+  const [secretDrafts, setSecretDrafts] = useState<Record<string, string | undefined>>({})
   const [busy, setBusy] = useState(false)
 
   const openScriptChunks = (sc: TavernScriptRecord) => {
@@ -79,11 +86,13 @@ export function StoryCastTab({
 
   const resetCastForm = () => {
     setCastForm(emptyCastForm())
+    setCastPresentInScene(undefined)
     setEditingCastId(null)
   }
 
   const startEditCast = (member: TavernCastMember) => {
     setEditingCastId(member.id)
+    setCastPresentInScene(member.presentInScene)
     setCastForm({
       name: member.name,
       aliases: member.aliases.join(', '),
@@ -94,6 +103,10 @@ export function StoryCastTab({
       outfit: member.outfit,
       speechStyle: member.speechStyle,
       relationships: member.relationships,
+      relationshipStage: member.relationshipStage ?? '',
+      mood: member.currentState?.mood ?? '',
+      location: member.currentState?.location ?? '',
+      condition: member.currentState?.condition ?? '',
     })
   }
 
@@ -193,6 +206,11 @@ export function StoryCastTab({
     if (!castForm.name.trim()) return
     setBusy(true)
     try {
+      const currentState = {
+        ...(castForm.mood.trim() ? { mood: castForm.mood.trim() } : {}),
+        ...(castForm.location.trim() ? { location: castForm.location.trim() } : {}),
+        ...(castForm.condition.trim() ? { condition: castForm.condition.trim() } : {}),
+      }
       await tavernApi.upsertCast(sessionId, {
         ...(editingCastId !== null ? { id: editingCastId } : {}),
         name: castForm.name.trim(),
@@ -204,6 +222,9 @@ export function StoryCastTab({
         outfit: castForm.outfit,
         speechStyle: castForm.speechStyle,
         relationships: castForm.relationships,
+        ...(castPresentInScene !== undefined ? { presentInScene: castPresentInScene } : {}),
+        ...(castForm.relationshipStage.trim() ? { relationshipStage: castForm.relationshipStage.trim() } : {}),
+        ...(Object.keys(currentState).length > 0 ? { currentState } : {}),
       })
       resetCastForm()
       onStatus(t('studio.castSaved'))
@@ -513,6 +534,50 @@ export function StoryCastTab({
           placeholder={t('story.castRelationships')}
         />
         <div className={css.row}>
+          <input
+            type="text"
+            className={`${css.input} ${css.inputGrow}`}
+            value={castForm.relationshipStage}
+            onChange={(e) => { setCastField('relationshipStage', e.target.value) }}
+            aria-label={t('story.castStage')}
+            placeholder={t('story.castStage')}
+          />
+          <label className={css.row}>
+            <input
+              type="checkbox"
+              checked={castPresentInScene === true}
+              onChange={(e) => { setCastPresentInScene(e.target.checked) }}
+            />
+            <span>{t('story.castPresent')}</span>
+          </label>
+        </div>
+        <div className={css.row}>
+          <input
+            type="text"
+            className={`${css.input} ${css.inputGrow}`}
+            value={castForm.mood}
+            onChange={(e) => { setCastField('mood', e.target.value) }}
+            aria-label={t('story.castMood')}
+            placeholder={t('story.castMood')}
+          />
+          <input
+            type="text"
+            className={`${css.input} ${css.inputGrow}`}
+            value={castForm.location}
+            onChange={(e) => { setCastField('location', e.target.value) }}
+            aria-label={t('story.castLocation')}
+            placeholder={t('story.castLocation')}
+          />
+          <input
+            type="text"
+            className={`${css.input} ${css.inputGrow}`}
+            value={castForm.condition}
+            onChange={(e) => { setCastField('condition', e.target.value) }}
+            aria-label={t('story.castCondition')}
+            placeholder={t('story.castCondition')}
+          />
+        </div>
+        <div className={css.row}>
           <button type="button" className={`${css.btn} ${css.btnPrimary}`} disabled={busy} onClick={() => { void handleSaveCast() }}>
             {t('story.addCast')}
           </button>
@@ -531,23 +596,113 @@ export function StoryCastTab({
           </button>
         </div>
         {cast.map(member => (
-          <div key={member.id} className={css.cardRow}>
-            <div className={css.cardInfo}>
-              <div className={css.cardName}>{member.name}</div>
-              <div className={css.cardPreview}>{member.roleSummary || member.speechStyle}</div>
+          <div key={member.id} className={css.promptBlockCard}>
+            <div className={css.cardRow}>
+              <div className={css.cardInfo}>
+                <div className={css.cardName}>
+                  {member.name}
+                  {member.relationshipStage ? ` · ${member.relationshipStage}` : ''}
+                </div>
+                <div className={css.cardPreview}>
+                  {[
+                    member.roleSummary || member.speechStyle,
+                    member.currentState?.mood,
+                    member.currentState?.location,
+                    member.currentState?.condition,
+                  ].filter(Boolean).join(' · ')}
+                </div>
+              </div>
+              <button
+                type="button"
+                className={css.btn}
+                disabled={busy}
+                onClick={() => {
+                  handleSettle(tavernApi.patchCast(sessionId, member.id, { presentInScene: member.presentInScene !== true }))
+                }}
+              >
+                {member.presentInScene === true ? t('story.castPresent') : t('story.castOffScene')}
+              </button>
+              <button type="button" className={css.btn} disabled={busy} onClick={() => { startEditCast(member) }}>
+                {t('story.edit')}
+              </button>
+              <button
+                type="button"
+                className={`${css.btn} ${css.btnDanger}`}
+                aria-label={t('status.remove')}
+                disabled={busy}
+                onClick={() => { handleSettle(tavernApi.deleteCast(sessionId, member.id)) }}
+              >
+                {t('common.removeGlyph')}
+              </button>
             </div>
-            <button type="button" className={css.btn} disabled={busy} onClick={() => { startEditCast(member) }}>
-              {t('story.edit')}
-            </button>
-            <button
-              type="button"
-              className={`${css.btn} ${css.btnDanger}`}
-              aria-label={t('status.remove')}
-              disabled={busy}
-              onClick={() => { handleSettle(tavernApi.deleteCast(sessionId, member.id)) }}
-            >
-              {t('common.removeGlyph')}
-            </button>
+            {(member.secrets ?? []).length > 0 && (
+              <div className={css.row} style={{ flexWrap: 'wrap' }}>
+                {(member.secrets ?? []).map(secret => (
+                  <button
+                    key={secret.id}
+                    type="button"
+                    className={css.dockPill}
+                    disabled={busy}
+                    onClick={() => {
+                      handleSettle(tavernApi.patchCast(sessionId, member.id, {
+                        upsertSecrets: [{ id: secret.id, text: secret.text, revealed: !secret.revealed }],
+                      }))
+                    }}
+                  >
+                    {secret.revealed ? t('story.castSecretRevealed') : t('story.castSecretHidden')}: {secret.text}
+                  </button>
+                ))}
+              </div>
+            )}
+            {(member.milestones ?? []).length > 0 && (
+              <div className={css.cardPreview}>
+                {(member.milestones ?? []).slice(-3).map(ms => (
+                  <div key={ms.id}>• {ms.summary}</div>
+                ))}
+              </div>
+            )}
+            <div className={css.row}>
+              <input
+                type="text"
+                className={`${css.input} ${css.inputGrow}`}
+                value={milestoneDrafts[member.id] ?? ''}
+                onChange={(e) => { setMilestoneDrafts(prev => ({ ...prev, [member.id]: e.target.value })) }}
+                placeholder={t('story.castMilestonePlaceholder')}
+              />
+              <button
+                type="button"
+                className={css.btn}
+                disabled={busy || !(milestoneDrafts[member.id] ?? '').trim()}
+                onClick={() => {
+                  const summary = (milestoneDrafts[member.id] ?? '').trim()
+                  setMilestoneDrafts(prev => ({ ...prev, [member.id]: '' }))
+                  handleSettle(tavernApi.patchCast(sessionId, member.id, { addMilestones: [{ summary }] }))
+                }}
+              >
+                {t('story.castAddMilestone')}
+              </button>
+            </div>
+            <div className={css.row}>
+              <input
+                type="text"
+                className={`${css.input} ${css.inputGrow}`}
+                value={secretDrafts[member.id] ?? ''}
+                onChange={(e) => { setSecretDrafts(prev => ({ ...prev, [member.id]: e.target.value })) }}
+                placeholder={t('story.castSecretPlaceholder')}
+              />
+              <button
+                type="button"
+                className={css.btn}
+                disabled={busy || !(secretDrafts[member.id] ?? '').trim()}
+                onClick={() => {
+                  const text = (secretDrafts[member.id] ?? '').trim()
+                  setSecretDrafts(prev => ({ ...prev, [member.id]: '' }))
+                  handleSettle(tavernApi.patchCast(sessionId, member.id, { upsertSecrets: [{ text, revealed: false }] }))
+                }}
+              >
+                {t('story.castAddSecret')}
+              </button>
+            </div>
           </div>
         ))}
       </div>

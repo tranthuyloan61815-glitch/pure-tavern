@@ -269,6 +269,34 @@
   text-align: right;
 }
 
+.mvuStatusValWrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.mvuMeterTrack {
+  display: inline-block;
+  width: 56px;
+  height: 4px;
+  border-radius: 999px;
+  corner-shape: round;
+  background: color-mix(in srgb, var(--dsw-alias-label-tertiary) 22%, transparent);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.mvuMeterFill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  corner-shape: round;
+  background: var(--tavern-accent, var(--dsw-alias-state-business-primary));
+}
+
 .editorBox {
   display: flex;
   flex-direction: column;

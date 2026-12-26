@@ -90,6 +90,12 @@ function buildPromptPreviewLines(preview: TavernPromptPreview, detailed: boolean
       `sampling=${JSON.stringify(preview.sampling)}`,
     ]
   lines.push(`WI(${String(preview.activatedWorldInfoIds.length)}):${preview.activatedWorldInfoIds.join(',') || '-'}`)
+  if (preview.activatedWritingSkillIds !== undefined && preview.activatedWritingSkillIds.length > 0) {
+    lines.push(`Skills(${String(preview.activatedWritingSkillIds.length)}):${preview.activatedWritingSkillIds.join(',')}`)
+  }
+  if (preview.activeCastIds !== undefined && preview.activeCastIds.length > 0) {
+    lines.push(`Cast(${String(preview.activeCastIds.length)}):${preview.activeCastIds.join(',')}`)
+  }
   lines.push(
     `parts:profile=${String(breakdown.userProfileChars)}|cardSys=${String(breakdown.cardSystemChars)}|ex=${String(breakdown.mesExampleChars)}|post=${String(breakdown.postHistoryChars)}|wi=${String(breakdown.worldInfoChars)}`,
   )

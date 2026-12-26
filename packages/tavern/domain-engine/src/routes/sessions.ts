@@ -7,6 +7,7 @@
 import type {} from '@deepseek-ai/dsh-agent-default-model'
 import type {} from '@deepseek-ai/dsh-workspace'
 import { foldSurface, SessionId, SessionSeq, tavernMessageProjections, type SessionEvent } from '@deepseek-ai/dsh-session'
+import { applyCastIncrementalPatch, type TavernCastIncrementalPatch } from '../cast-profile.ts'
 import { applyMvuCommands, parseInlineMvuCommands, stripMvuProtocolBlocks, toTavernVarMap } from '../mvu-engine.ts'
 import {
   deriveSessionMvuProjection,
@@ -198,11 +199,46 @@ export async function handleSessionRoutes(route: TavernRouteContext): Promise<bo
         const rejected = rejectedFields(body, [
           { name: 'id', read: asOptionalString },
           { name: 'aliases', read: asOptionalStringArray },
+          { name: 'presentInScene', read: asOptionalBoolean },
+          { name: 'relationshipStage', read: asOptionalString },
         ])
         if (rejected.length > 0) {
           sendJson(res, 400, { code: 'BAD_REQUEST', error: `Invalid field(s): ${rejected.join(', ')}` })
           return true
         }
+        const presentInScene = asOptionalBoolean(body['presentInScene'])
+        const relationshipStage = asOptionalString(body['relationshipStage'])
+        const rawState = body['currentState']
+        const currentState = rawState !== null && typeof rawState === 'object' && !Array.isArray(rawState)
+          ? (() => {
+            const rec = rawState as Record<string, unknown>
+            return {
+              ...(typeof rec['mood'] === 'string' ? { mood: rec['mood'] } : {}),
+              ...(typeof rec['location'] === 'string' ? { location: rec['location'] } : {}),
+              ...(typeof rec['outfitOverride'] === 'string' ? { outfitOverride: rec['outfitOverride'] } : {}),
+              ...(typeof rec['condition'] === 'string' ? { condition: rec['condition'] } : {}),
+            }
+          })()
+          : undefined
+        const rawMilestones = Array.isArray(body['milestones']) ? body['milestones'] : undefined
+        const milestones = rawMilestones
+          ?.filter((item): item is Record<string, unknown> => item !== null && typeof item === 'object' && !Array.isArray(item))
+          .map((item, idx) => ({
+            id: asString(item['id'], `ms-${Date.now()}-${idx}`),
+            ...(typeof item['floor'] === 'number' && Number.isFinite(item['floor']) ? { floor: item['floor'] } : {}),
+            summary: asString(item['summary']).trim(),
+            createdAt: typeof item['createdAt'] === 'number' && Number.isFinite(item['createdAt']) ? item['createdAt'] : Date.now(),
+          }))
+          .filter(item => item.summary !== '')
+        const rawSecrets = Array.isArray(body['secrets']) ? body['secrets'] : undefined
+        const secrets = rawSecrets
+          ?.filter((item): item is Record<string, unknown> => item !== null && typeof item === 'object' && !Array.isArray(item))
+          .map((item, idx) => ({
+            id: asString(item['id'], `sec-${Date.now()}-${idx}`),
+            text: asString(item['text']).trim(),
+            revealed: item['revealed'] === true,
+          }))
+          .filter(item => item.text !== '')
         const member = await assetStore.upsertCastMember(sessionId, {
           ...(typeof body['id'] === 'string' ? { id: body['id'] } : {}),
           name: asString(body['name'], 'NPC'),
@@ -214,8 +250,74 @@ export async function handleSessionRoutes(route: TavernRouteContext): Promise<bo
           outfit: asString(body['outfit']),
           speechStyle: asString(body['speechStyle']),
           relationships: asString(body['relationships']),
+          ...(presentInScene !== undefined ? { presentInScene } : {}),
+          ...(relationshipStage !== undefined ? { relationshipStage } : {}),
+          ...(currentState !== undefined ? { currentState } : {}),
+          ...(milestones !== undefined ? { milestones } : {}),
+          ...(secrets !== undefined ? { secrets } : {}),
         })
         sendJson(res, 200, { member })
+        return true
+      }
+      if (method === 'PATCH' && segs.length === 4) {
+        const body = await readBoundedJson(req, res)
+        if (body === null) return true
+        const rejected = rejectedFields(body, [
+          { name: 'presentInScene', read: asOptionalBoolean },
+          { name: 'relationshipStage', read: asOptionalString },
+        ])
+        if (rejected.length > 0) {
+          sendJson(res, 400, { code: 'BAD_REQUEST', error: `Invalid field(s): ${rejected.join(', ')}` })
+          return true
+        }
+        const existing = (await assetStore.listCast(sessionId)).find(m => m.id === seg3)
+        if (existing === undefined) {
+          sendJson(res, 404, { error: 'CAST_MEMBER_NOT_FOUND' })
+          return true
+        }
+        const rawState = body['currentState']
+        const currentState = rawState !== null && typeof rawState === 'object' && !Array.isArray(rawState)
+          ? (() => {
+            const rec = rawState as Record<string, unknown>
+            return {
+              ...(typeof rec['mood'] === 'string' ? { mood: rec['mood'] } : {}),
+              ...(typeof rec['location'] === 'string' ? { location: rec['location'] } : {}),
+              ...(typeof rec['outfitOverride'] === 'string' ? { outfitOverride: rec['outfitOverride'] } : {}),
+              ...(typeof rec['condition'] === 'string' ? { condition: rec['condition'] } : {}),
+            }
+          })()
+          : undefined
+        const addMilestones = Array.isArray(body['addMilestones'])
+          ? body['addMilestones']
+            .filter((item): item is Record<string, unknown> => item !== null && typeof item === 'object' && !Array.isArray(item))
+            .map(item => ({
+              ...(typeof item['floor'] === 'number' && Number.isFinite(item['floor']) ? { floor: item['floor'] } : {}),
+              summary: asString(item['summary']).trim(),
+            }))
+            .filter(item => item.summary !== '')
+          : undefined
+        const upsertSecrets = Array.isArray(body['upsertSecrets'])
+          ? body['upsertSecrets']
+            .filter((item): item is Record<string, unknown> => item !== null && typeof item === 'object' && !Array.isArray(item))
+            .map(item => ({
+              ...(typeof item['id'] === 'string' ? { id: item['id'] } : {}),
+              text: asString(item['text']).trim(),
+              ...(typeof item['revealed'] === 'boolean' ? { revealed: item['revealed'] } : {}),
+            }))
+            .filter(item => item.text !== '')
+          : undefined
+        const presentInScene = asOptionalBoolean(body['presentInScene'])
+        const relationshipStage = asOptionalString(body['relationshipStage'])
+        const patch: TavernCastIncrementalPatch = {
+          ...(presentInScene !== undefined ? { presentInScene } : {}),
+          ...(relationshipStage !== undefined ? { relationshipStage } : {}),
+          ...(currentState !== undefined ? { currentState } : {}),
+          ...(addMilestones !== undefined ? { addMilestones } : {}),
+          ...(upsertSecrets !== undefined ? { upsertSecrets } : {}),
+        }
+        const merged = applyCastIncrementalPatch(existing, patch)
+        const saved = await assetStore.upsertCastMember(sessionId, merged)
+        sendJson(res, 200, { member: saved })
         return true
       }
       if (method === 'DELETE' && segs.length === 4) {

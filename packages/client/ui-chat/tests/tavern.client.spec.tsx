@@ -9,7 +9,7 @@ import type { ChatNodeViewProps } from '../src/client/contract/slots.ts'
 import type { ChatNodeStore } from '../src/client/contract/snapshot.ts'
 import { AssistantMarkdown } from '../src/client/chat/AssistantMarkdown.tsx'
 import { TavernCardBannerView, TavernGreetingNodeView, type TavernFloorHost } from '../src/client/chat/TavernNodes.tsx'
-import { flattenMvuVariables, TavernMvuStatus } from '../src/client/chat/TavernMvuStatus.tsx'
+import { flattenMvuVariables, meterPercentForMvuRow, TavernMvuStatus } from '../src/client/chat/TavernMvuStatus.tsx'
 import { TavernFloorProjector } from '../src/client/conversation-nodes/tavern.ts'
 import { zh } from '../src/client/locale.ts'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
@@ -402,6 +402,48 @@ describe('Pure Tavern ui-chat components & projector', () => {
     expect(varsOnly.getByText('变量已更新')).toBeDefined()
     expect(varsOnly.getByText('$.affection')).toBeDefined()
     expect(varsOnly.getByText('42')).toBeDefined()
+  })
+
+  it('computes meter percentages only for explicit gauge leaves with finite values in [0, 100]', () => {
+    expect(meterPercentForMvuRow('$.hp', '82')).toBe(82)
+    expect(meterPercentForMvuRow('$.好感度', '65')).toBe(65)
+    expect(meterPercentForMvuRow('$.stats.MP', '0')).toBe(0)
+    expect(meterPercentForMvuRow('$.stats.[HP]', '100')).toBe(100)
+    expect(meterPercentForMvuRow('$.character.happiness_percent', '37.5')).toBe(37.5)
+    expect(meterPercentForMvuRow('$.好感', '10')).toBe(10)
+    expect(meterPercentForMvuRow('$.gold', '50')).toBeNull()
+    expect(meterPercentForMvuRow('$.hp', '150')).toBeNull()
+    expect(meterPercentForMvuRow('$.hp', '-1')).toBeNull()
+    expect(meterPercentForMvuRow('$.hp', '"full"')).toBeNull()
+    expect(meterPercentForMvuRow('$.hp', '')).toBeNull()
+    expect(meterPercentForMvuRow('$.hp', 'NaN')).toBeNull()
+    expect(meterPercentForMvuRow('$.hp', 'Infinity')).toBeNull()
+  })
+
+  it('renders progressbar meters alongside scalar values for gauge variables only', () => {
+    const t = makeTranslate(zh)
+    const view = render(
+      <TavernMvuStatus
+        variables={{ hp: 82, 好感度: 65, gold: 50, stamina: 150 }}
+        t={t}
+      />,
+    )
+    const meters = [...view.container.querySelectorAll('[data-tavern-mvu-meter]')]
+    expect(meters.map(meter => meter.getAttribute('data-tavern-mvu-meter'))).toEqual(['82', '65'])
+    expect(meters.map(meter => meter.getAttribute('role'))).toEqual(['progressbar', 'progressbar'])
+    expect(meters.map(meter => meter.getAttribute('aria-valuenow'))).toEqual(['82', '65'])
+    expect(meters.map(meter => meter.getAttribute('aria-valuemin'))).toEqual(['0', '0'])
+    expect(meters.map(meter => meter.getAttribute('aria-valuemax'))).toEqual(['100', '100'])
+
+    // Scalar text stays intact in the value cell, including non-gauge and out-of-range rows.
+    expect(view.getByText('82')).toBeDefined()
+    expect(view.getByText('65')).toBeDefined()
+    expect(view.getByText('50')).toBeDefined()
+    expect(view.getByText('150')).toBeDefined()
+    expect(view.getByText('$.hp')).toBeDefined()
+    expect(view.getByText('$.好感度')).toBeDefined()
+    expect(view.getByText('$.gold')).toBeDefined()
+    expect(view.getByText('$.stamina')).toBeDefined()
   })
 })
 

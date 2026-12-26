@@ -14,6 +14,12 @@ import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/p
 import { join, resolve } from 'node:path'
 import { parseCharacterCardBuffer } from './card-parser.ts'
 import {
+  deleteWritingSkillInDir,
+  listWritingSkillsFromDir,
+  upsertWritingSkillInDir,
+  type TavernWritingSkillInput,
+} from './writing-skills-store.ts'
+import {
   stripTavernPreviewMarkup,
   type TavernCardBaselineKind,
   type TavernCardPatch,
@@ -28,12 +34,13 @@ import {
   type TavernRegexRule,
   type TavernScenarioProfile,
   type TavernScriptChunk,
-  TavernScriptRecord,
-  TavernSessionProfileSnapshot,
-  TavernThemeRecord,
-  TavernUserProfile,
-  TavernWorldInfoBook,
-  TavernWorldInfoEntry,
+  type TavernScriptRecord,
+  type TavernSessionProfileSnapshot,
+  type TavernThemeRecord,
+  type TavernUserProfile,
+  type TavernWorldInfoBook,
+  type TavernWorldInfoEntry,
+  type TavernWritingSkill,
 } from './types.ts'
 
 /**
@@ -429,6 +436,7 @@ export class TavernAssetStore {
     readonly regex: string
     readonly themes: string
     readonly quickReplies: string
+    readonly writingSkills: string
     readonly scripts: string
     readonly scenarios: string
     readonly memories: string
@@ -451,6 +459,7 @@ export class TavernAssetStore {
       regex: join(rootDir, 'regex'),
       themes: join(rootDir, 'themes'),
       quickReplies: join(rootDir, 'quick-replies'),
+      writingSkills: join(rootDir, 'writing-skills'),
       scripts: join(rootDir, 'scripts'),
       scenarios: join(rootDir, 'scenarios'),
       memories: join(rootDir, 'memories'),
@@ -1139,6 +1148,34 @@ export class TavernAssetStore {
     return items.sort((a, b) => b.updatedAt - a.updatedAt)
   }
 
+  // ---- Per-Scene Writing Skills ----
+
+  /** List all persisted per-scene writing skills, ordered by priority descending. */
+  async listWritingSkills(): Promise<TavernWritingSkill[]> {
+    await this.ensureReady()
+    return listWritingSkillsFromDir(this.dirs.writingSkills)
+  }
+
+  /** Create or update a per-scene writing skill atomically. */
+  async upsertWritingSkill(input: TavernWritingSkillInput): Promise<TavernWritingSkill> {
+    await this.ensureReady()
+    return withFileLock(this.fileLocks, this.dirs.writingSkills, async () => {
+      const saved = await upsertWritingSkillInDir(this.dirs.writingSkills, input)
+      this.invalidateCache(this.dirs.writingSkills)
+      return saved
+    })
+  }
+
+  /** Delete one per-scene writing skill by id. */
+  async deleteWritingSkill(skillId: string): Promise<boolean> {
+    await this.ensureReady()
+    return withFileLock(this.fileLocks, this.dirs.writingSkills, async () => {
+      const deleted = await deleteWritingSkillInDir(this.dirs.writingSkills, skillId)
+      this.invalidateCache(this.dirs.writingSkills)
+      return deleted
+    })
+  }
+
   /** Get one story script by id or by bound cardId. */
   async getScript(scriptId: string): Promise<TavernScriptRecord | null> {
     await this.ensureReady()
@@ -1295,6 +1332,11 @@ export class TavernAssetStore {
         : all.findIndex(m => m.id === id || m.name === member.name)
       const existing = idx >= 0 ? all[idx] : undefined
       const next: TavernCastMember = {
+        ...(existing?.presentInScene !== undefined ? { presentInScene: existing.presentInScene } : {}),
+        ...(existing?.relationshipStage !== undefined ? { relationshipStage: existing.relationshipStage } : {}),
+        ...(existing?.currentState !== undefined ? { currentState: existing.currentState } : {}),
+        ...(existing?.milestones !== undefined ? { milestones: existing.milestones } : {}),
+        ...(existing?.secrets !== undefined ? { secrets: existing.secrets } : {}),
         ...member,
         id: existing !== undefined ? existing.id : id,
         sessionId,

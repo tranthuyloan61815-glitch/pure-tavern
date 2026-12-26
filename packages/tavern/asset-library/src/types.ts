@@ -336,6 +336,29 @@ export interface TavernMemoryEntry {
   readonly updatedAt: number
 }
 
+/** Dynamic in-scene state tracked incrementally for a cast member. */
+export interface TavernCastState {
+  readonly mood?: string | undefined
+  readonly location?: string | undefined
+  readonly outfitOverride?: string | undefined
+  readonly condition?: string | undefined
+}
+
+/** One incremental story milestone attached to a cast member's evolving profile. */
+export interface TavernCastMilestone {
+  readonly id: string
+  readonly floor?: number | undefined
+  readonly summary: string
+  readonly createdAt: number
+}
+
+/** One secret fact tracked for progressive revelation during roleplay. */
+export interface TavernCastSecret {
+  readonly id: string
+  readonly text: string
+  readonly revealed: boolean
+}
+
 /** NPC cast sheet tracked per roleplay session. */
 export interface TavernCastMember {
   readonly id: string
@@ -349,6 +372,42 @@ export interface TavernCastMember {
   readonly outfit: string
   readonly speechStyle: string
   readonly relationships: string
+  /** Whether this character is currently present in the active scene. */
+  readonly presentInScene?: boolean | undefined
+  /** Current relationship stage with the player (e.g. stranger, wary ally, confidant). */
+  readonly relationshipStage?: string | undefined
+  /** Incremental state overlay updated as scenes progress. */
+  readonly currentState?: TavernCastState | undefined
+  /** Chronological milestones accumulated during the session. */
+  readonly milestones?: readonly TavernCastMilestone[] | undefined
+  /** Progressive secrets distinguishing hidden vs revealed facts. */
+  readonly secrets?: readonly TavernCastSecret[] | undefined
+  readonly updatedAt: number
+}
+
+/** Supported scene categories for per-scene writing skills. */
+export type TavernWritingSceneType =
+  | 'dialogue'
+  | 'combat'
+  | 'mystery'
+  | 'romance'
+  | 'atmosphere'
+  | 'crisis'
+  | 'custom'
+
+/** Reusable per-scene writing guidance injected dynamically into tail prompt context. */
+export interface TavernWritingSkill extends TavernDerivedId {
+  readonly id: string
+  readonly name: string
+  readonly sceneType: TavernWritingSceneType
+  readonly description: string
+  readonly triggers: readonly string[]
+  readonly instructions: string
+  readonly priority: number
+  readonly enabled: boolean
+  readonly scenarioId?: string | undefined
+  readonly isBuiltin?: boolean | undefined
+  readonly createdAt: number
   readonly updatedAt: number
 }
 

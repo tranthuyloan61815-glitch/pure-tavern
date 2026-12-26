@@ -31,6 +31,7 @@ import {
   type TavernWorldInfoEntry,
 } from '@deepseek-ai/dsh-tavern-asset-library/types'
 import type { Workspace } from '@deepseek-ai/dsh-workspace'
+import { formatIncrementalCastPrompt } from './cast-profile.ts'
 import type { ResolvedConfig } from './config.ts'
 import { expandDynamicMacros } from './macro-slash.ts'
 import {
@@ -48,6 +49,7 @@ import {
   mergeWorldInfoEntries,
 } from './preset-engine.ts'
 import { applyTavernRegex } from './regex-engine.ts'
+import { evaluateWritingSkills, mergeWithBuiltinWritingSkills } from './writing-skills.ts'
 import type {
   MvuCommand,
   MvuDiffEntry,
@@ -535,6 +537,8 @@ export interface TavernAssemblyDiagnostic {
   readonly assets: ActiveTavernRuntimeAssets
   readonly settings: TavernSessionSettings
   readonly activatedWorldInfoIds: readonly string[]
+  readonly activatedWritingSkillIds: readonly string[]
+  readonly activeCastIds: readonly string[]
   readonly worldInfoChars: number
   readonly userProfileChars: number
   readonly cardSystemChars: number
@@ -648,7 +652,7 @@ export async function assembleTavernMessages(opts: {
     mvuContextLines.push(`[Variable Update Protocol (<UpdateVariable>)]\n${mvuRules}`)
   }
 
-  const [scriptBlock, frozenProfile, memories, cast] = await Promise.all([
+  const [scriptBlock, frozenProfile, memories, cast, storedWritingSkills] = await Promise.all([
     !isMinimal
       ? (scenario?.scriptId
         ? opts.assetStore.buildScriptPromptBlockById(scenario.scriptId)
@@ -659,6 +663,9 @@ export async function assembleTavernMessages(opts: {
     !isMinimal ? opts.assetStore.getSessionUserProfile(opts.session.id) : Promise.resolve(null),
     effectiveMemoryCast ? opts.assetStore.listMemories(opts.session.id) : Promise.resolve([]),
     effectiveMemoryCast ? opts.assetStore.listCast(opts.session.id) : Promise.resolve([]),
+    !isMinimal && typeof opts.assetStore.listWritingSkills === 'function'
+      ? opts.assetStore.listWritingSkills()
+      : Promise.resolve([]),
   ])
   const activeGuides = effectiveGuides ? resolveSessionGuides(events, true) : []
   const posture = effectivePosture ? resolveSessionPosture(events) : null
@@ -686,10 +693,27 @@ export async function assembleTavernMessages(opts: {
       `[Long-Term Story Memory]\n${pinnedFirst.slice(0, opts.config.memoryTopN).map(m => `- ${m.title}: ${m.content}`).join('\n')}`,
     )
   }
-  if (cast.length > 0) {
-    tailIncrementalBlocks.push(
-      `[Active Cast Profiles]\n${cast.slice(0, opts.config.castTopN).map(c => `- ${c.name}: ${c.roleSummary} (${c.speechStyle})`).join('\n')}`,
-    )
+  const castResult = cast.length > 0
+    ? formatIncrementalCastPrompt({
+      cast,
+      recentTexts,
+      postureCharacters: posture?.characters,
+      maxFullProfiles: opts.config.castTopN,
+    })
+    : { activeIds: [], indexedIds: [], promptBlock: '' }
+  if (castResult.promptBlock) {
+    tailIncrementalBlocks.push(castResult.promptBlock)
+  }
+  const writingSkillsResult = !isMinimal
+    ? evaluateWritingSkills({
+      skills: mergeWithBuiltinWritingSkills(storedWritingSkills),
+      recentTexts,
+      postureSummary: posture?.summary,
+      scenarioId: scenario?.workspaceId,
+    })
+    : { activated: [], activatedIds: [], matchedSceneTypes: [], promptBlock: '' }
+  if (writingSkillsResult.promptBlock) {
+    tailIncrementalBlocks.push(writingSkillsResult.promptBlock)
   }
 
   const applyPromptRegex = (text: string): string =>
@@ -867,6 +891,8 @@ export async function assembleTavernMessages(opts: {
     assets,
     settings: sessionSettings,
     activatedWorldInfoIds: wi.activatedIds,
+    activatedWritingSkillIds: writingSkillsResult.activatedIds,
+    activeCastIds: castResult.activeIds,
     worldInfoChars: wi.combinedText.length,
     userProfileChars: frozenProfile?.enabled && frozenProfile.frozenText ? frozenProfile.frozenText.length : 0,
     cardSystemChars: !isMinimal ? (card?.data.system_prompt?.length ?? 0) : 0,
@@ -1011,6 +1037,12 @@ export async function inspectTavernPromptAssembly(opts: {
           : {}),
     },
     activatedWorldInfoIds: diag?.activatedWorldInfoIds ?? [],
+    ...(diag !== undefined && diag.activatedWritingSkillIds.length > 0
+      ? { activatedWritingSkillIds: diag.activatedWritingSkillIds }
+      : {}),
+    ...(diag !== undefined && diag.activeCastIds.length > 0
+      ? { activeCastIds: diag.activeCastIds }
+      : {}),
     breakdown: {
       userProfileChars: diag?.userProfileChars ?? 0,
       cardSystemChars: diag?.cardSystemChars ?? 0,

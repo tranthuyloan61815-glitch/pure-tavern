@@ -34,6 +34,29 @@ export function flattenMvuVariables(variables: Readonly<Record<string, unknown>>
   return rows
 }
 
+const PERCENT_PATH_SEGMENT = new RegExp(
+  '(?:^(?:hp|mp|sp|san|percent|percentage|exp|favorability|affection|'
+  + '好感|好感度|体力|生命|魔力|精神|理智|经验|进度|血|饱腹|心情|士气|忠诚|信任)$)'
+  + '|(?:percent|percentage|好感度?|体力|生命|魔力|精神|理智|经验|进度|饱腹|心情|士气|忠诚|信任)$',
+  'iu',
+)
+
+/**
+ * Return the 0–100 gauge value only when the leaf variable name explicitly names
+ * a percentage-like gauge and the scalar parses as a finite number in `[0, 100]`.
+ * @param path - flattened MVU variable path, e.g. `$.stats.hp`.
+ * @param valueText - JSON literal of the scalar leaf.
+ * @returns the gauge percentage, or `null` when the row is not a gauge.
+ */
+export function meterPercentForMvuRow(path: string, valueText: string): number | null {
+  const leaf = (path.split('.').pop() ?? path).replaceAll(/[()（）[\]]/gu, '').trim()
+  if (!PERCENT_PATH_SEGMENT.test(leaf)) return null
+  if (valueText.trim() === '') return null
+  const num = Number(valueText)
+  if (!Number.isFinite(num) || num < 0 || num > 100) return null
+  return num
+}
+
 /** Props of the in-flow MVU status panel rendered at an assistant floor's tail. */
 export interface TavernMvuStatusProps {
   /** Summary line recorded with the latest committed state, when present. */
@@ -71,12 +94,31 @@ export function TavernMvuStatus({ summary, variables, t }: TavernMvuStatusProps)
             </tr>
           </thead>
           <tbody>
-            {rows.map(row => (
-              <tr key={row.path}>
-                <td className={css.mvuStatusKey}>{row.path}</td>
-                <td className={css.mvuStatusVal}>{row.value}</td>
-              </tr>
-            ))}
+            {rows.map((row) => {
+              const pct = meterPercentForMvuRow(row.path, row.value)
+              return (
+                <tr key={row.path}>
+                  <td className={css.mvuStatusKey}>{row.path}</td>
+                  <td className={css.mvuStatusVal}>
+                    <span className={css.mvuStatusValWrap}>
+                      <span>{row.value}</span>
+                      {pct !== null && (
+                        <span
+                          className={css.mvuMeterTrack}
+                          data-tavern-mvu-meter={String(pct)}
+                          role="progressbar"
+                          aria-valuenow={pct}
+                          aria-valuemin={0}
+                          aria-valuemax={100}
+                        >
+                          <span className={css.mvuMeterFill} style={{ width: `${String(pct)}%` }} />
+                        </span>
+                      )}
+                    </span>
+                  </td>
+                </tr>
+              )
+            })}
           </tbody>
         </table>
       )}

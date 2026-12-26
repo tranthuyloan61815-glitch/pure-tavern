@@ -15,6 +15,9 @@ import type {
   TavernThemeRecord,
   TavernUserProfile,
   TavernWorldInfoBook,
+  TavernWritingSceneType,
+  TavernWritingSkill,
+  TavernCastState,
 } from '@deepseek-ai/dsh-tavern-asset-library/types'
 import type {
   MvuCommand,
@@ -333,6 +336,42 @@ export const tavernApi = {
     })).member,
   deleteCast: async (sessionId: string, memberId: string): Promise<boolean> =>
     (await apiRequest<{ deleted: boolean }>(`api/tavern/sessions/${encodeURIComponent(sessionId)}/cast/${encodeURIComponent(memberId)}`, { method: 'DELETE' })).deleted,
+  patchCast: async (sessionId: string, memberId: string, patch: {
+    readonly presentInScene?: boolean | undefined
+    readonly relationshipStage?: string | undefined
+    readonly currentState?: TavernCastState | undefined
+    readonly addMilestones?: readonly { readonly floor?: number | undefined; readonly summary: string }[] | undefined
+    readonly upsertSecrets?: readonly {
+      readonly id?: string | undefined
+      readonly text: string
+      readonly revealed?: boolean | undefined
+    }[] | undefined
+  }): Promise<TavernCastMember> =>
+    (await apiRequest<{ member: TavernCastMember }>(
+      `api/tavern/sessions/${encodeURIComponent(sessionId)}/cast/${encodeURIComponent(memberId)}`,
+      { method: 'PATCH', body: JSON.stringify(patch) },
+    )).member,
+
+  listWritingSkills: async (): Promise<TavernWritingSkill[]> =>
+    (await apiRequest<{ skills?: TavernWritingSkill[] }>('api/tavern/writing-skills')).skills ?? [],
+  upsertWritingSkill: async (skill: {
+    readonly id?: string | undefined
+    readonly name: string
+    readonly instructions: string
+    readonly sceneType?: TavernWritingSceneType | undefined
+    readonly description?: string | undefined
+    readonly triggers?: readonly string[] | undefined
+    readonly priority?: number | undefined
+    readonly enabled?: boolean | undefined
+    readonly scenarioId?: string | null | undefined
+    readonly isBuiltin?: boolean | undefined
+  }): Promise<TavernWritingSkill> =>
+    (await apiRequest<{ skill: TavernWritingSkill }>('api/tavern/writing-skills', {
+      method: 'POST',
+      body: JSON.stringify(skill),
+    })).skill,
+  deleteWritingSkill: async (skillId: string): Promise<boolean> =>
+    (await apiRequest<{ deleted: boolean }>(`api/tavern/writing-skills/${encodeURIComponent(skillId)}`, { method: 'DELETE' })).deleted,
 
   executeSlash: async (command: string, sessionId?: string): Promise<TavernSlashResult> =>
     (await apiRequest<{ result: TavernSlashResult }>('api/tavern/slash', {
