@@ -464,11 +464,29 @@ export interface TavernContextBudget {
   readonly trimStrategy: 'oldest_first' | 'keep_greeting_and_tail'
 }
 
-/** Per-session persisted rich configuration (Author's Note, Context Budget, etc.). */
+/** Strategy used to select the next active speaker in a multi-character group room. */
+export type TavernGroupStrategy = 'natural' | 'round_robin' | 'manual' | 'random'
+
+/** Persisted per-session multi-character group cast room configuration. */
+export interface TavernGroupConfig {
+  readonly sessionId: string
+  readonly enabled: boolean
+  readonly memberCardIds: readonly string[]
+  readonly strategy: TavernGroupStrategy
+  readonly talkativenessByCardId: Readonly<Record<string, number>>
+  readonly mutedCardIds: readonly string[]
+  readonly allowSelfResponse: boolean
+  readonly nextSpeakerCardId?: string | null | undefined
+  readonly lastSpeakerCardId?: string | null | undefined
+  readonly updatedAt: number
+}
+
+/** Per-session persisted rich configuration (Author's Note, Context Budget, Group Cast, etc.). */
 export interface TavernSessionConfigRecord {
   readonly sessionId: string
   readonly authorsNote?: TavernAuthorsNote | undefined
   readonly contextBudget?: TavernContextBudget | undefined
+  readonly groupConfig?: TavernGroupConfig | undefined
   readonly autoRecallRelevantFloors?: boolean | undefined
   readonly autoRecallTopK?: number | undefined
   readonly updatedAt: number

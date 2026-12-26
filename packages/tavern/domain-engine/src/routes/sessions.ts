@@ -8,6 +8,7 @@ import type {} from '@deepseek-ai/dsh-agent-default-model'
 import type {} from '@deepseek-ai/dsh-workspace'
 import { foldSurface, SessionId, SessionSeq, tavernMessageProjections, type SessionEvent } from '@deepseek-ai/dsh-session'
 import { applyCastIncrementalPatch, formatIncrementalCastPrompt, type TavernCastIncrementalPatch } from '../cast-profile.ts'
+import { createDefaultGroupConfig } from '../group-chat.ts'
 import { getOrBuildBm25Index, type Bm25FloorDocument } from '../history-bm25.ts'
 import { applyMvuCommands, parseInlineMvuCommands, stripMvuProtocolBlocks, toTavernVarMap } from '../mvu-engine.ts'
 import {
@@ -837,6 +838,73 @@ export async function handleSessionRoutes(route: TavernRouteContext): Promise<bo
           },
         })
         sendJson(res, 200, { contextBudget: updated.contextBudget })
+        return true
+      }
+    }
+
+    if (resource === 'group') {
+      if (segs.length === 3 && method === 'GET') {
+        const cfg = await assetStore.getSessionConfig(sessionId)
+        sendJson(res, 200, { group: cfg?.groupConfig ?? createDefaultGroupConfig(sessionId) })
+        return true
+      }
+      if (segs.length === 3 && (method === 'PUT' || method === 'PATCH')) {
+        const body = await readBoundedJson(req, res)
+        if (body === null) return true
+        const strategyReader = (v: unknown) => (
+          v === 'natural' || v === 'round_robin' || v === 'manual' || v === 'random' ? v : undefined
+        )
+        const talkReader = (v: unknown): Readonly<Record<string, number>> | undefined => {
+          if (v === null || typeof v !== 'object' || Array.isArray(v)) return undefined
+          const entries = Object.entries(v as Record<string, unknown>)
+          return entries.every(([, val]) => typeof val === 'number' && Number.isFinite(val))
+            ? (v as Record<string, number>)
+            : undefined
+        }
+        const bad = rejectedFields(body, [
+          { name: 'enabled', read: asOptionalBoolean },
+          { name: 'memberCardIds', read: asOptionalStringArray },
+          { name: 'mutedCardIds', read: asOptionalStringArray },
+          { name: 'strategy', read: strategyReader },
+          { name: 'allowSelfResponse', read: asOptionalBoolean },
+          { name: 'talkativenessByCardId', read: talkReader },
+          { name: 'nextSpeakerCardId', read: v => (v === null || typeof v === 'string' ? v : undefined) },
+        ])
+        if (bad.length > 0) {
+          sendJson(res, 400, { code: 'BAD_REQUEST', error: `Invalid field(s): ${bad.join(', ')}` })
+          return true
+        }
+        const rawStrategy = strategyReader(body['strategy'])
+        const rawMembers = asOptionalStringArray(body['memberCardIds'])
+        const rawMuted = asOptionalStringArray(body['mutedCardIds'])
+        const rawTalk = talkReader(body['talkativenessByCardId'])
+        const rawNext = body['nextSpeakerCardId']
+        const updated = await assetStore.updateSessionConfig(sessionId, {
+          groupConfig: {
+            ...(typeof body['enabled'] === 'boolean' ? { enabled: body['enabled'] } : {}),
+            ...(rawMembers !== undefined ? { memberCardIds: rawMembers } : {}),
+            ...(rawMuted !== undefined ? { mutedCardIds: rawMuted } : {}),
+            ...(rawStrategy !== undefined ? { strategy: rawStrategy } : {}),
+            ...(typeof body['allowSelfResponse'] === 'boolean' ? { allowSelfResponse: body['allowSelfResponse'] } : {}),
+            ...(rawTalk !== undefined ? { talkativenessByCardId: rawTalk } : {}),
+            ...(rawNext === null || typeof rawNext === 'string' ? { nextSpeakerCardId: rawNext } : {}),
+          },
+        })
+        sendJson(res, 200, { group: updated.groupConfig })
+        return true
+      }
+      if (segs[3] === 'next-speaker' && method === 'POST') {
+        const body = await readBoundedJson(req, res)
+        if (body === null) return true
+        const cardId = body['cardId']
+        if (cardId !== null && typeof cardId !== 'string') {
+          sendJson(res, 400, { code: 'BAD_REQUEST', error: 'Invalid field(s): cardId' })
+          return true
+        }
+        const updated = await assetStore.updateSessionConfig(sessionId, {
+          groupConfig: { nextSpeakerCardId: cardId },
+        })
+        sendJson(res, 200, { group: updated.groupConfig })
         return true
       }
     }

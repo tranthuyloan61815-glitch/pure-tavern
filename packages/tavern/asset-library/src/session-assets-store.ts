@@ -16,6 +16,7 @@ import type {
   TavernAuthorsNote,
   TavernCastMember,
   TavernContextBudget,
+  TavernGroupConfig,
   TavernMemoryEntry,
   TavernProfileAnswer,
   TavernSessionConfigRecord,
@@ -36,6 +37,7 @@ export type SessionAssetDirs = {
 export interface SessionConfigPatch {
   readonly authorsNote?: { readonly [K in keyof TavernAuthorsNote]?: TavernAuthorsNote[K] | undefined } | null | undefined
   readonly contextBudget?: { readonly [K in keyof TavernContextBudget]?: TavernContextBudget[K] | undefined } | null | undefined
+  readonly groupConfig?: { readonly [K in keyof TavernGroupConfig]?: TavernGroupConfig[K] | undefined } | null | undefined
   readonly autoRecallRelevantFloors?: boolean | undefined
   readonly autoRecallTopK?: number | undefined
 }
@@ -403,6 +405,58 @@ export async function updateSessionConfigInDir(
       }
     }
 
+    let nextGroup = existing?.groupConfig
+    if (patch.groupConfig === null) {
+      nextGroup = undefined
+    } else if (patch.groupConfig !== undefined) {
+      const baseGroup: TavernGroupConfig = existing?.groupConfig ?? {
+        sessionId,
+        enabled: false,
+        memberCardIds: [],
+        strategy: 'natural',
+        talkativenessByCardId: {},
+        mutedCardIds: [],
+        allowSelfResponse: false,
+        nextSpeakerCardId: null,
+        lastSpeakerCardId: null,
+        updatedAt: now,
+      }
+      const dedupe = (ids: readonly string[] | undefined): string[] => {
+        const seen = new Set<string>()
+        const out: string[] = []
+        for (const id of ids ?? []) {
+          const clean = id.trim()
+          if (clean !== '' && !seen.has(clean)) { seen.add(clean); out.push(clean) }
+        }
+        return out
+      }
+      const rawTalk = patch.groupConfig.talkativenessByCardId ?? baseGroup.talkativenessByCardId
+      const talkativenessByCardId: Record<string, number> = {}
+      for (const [k, v] of Object.entries(rawTalk)) {
+        if (k.trim() !== '') {
+          talkativenessByCardId[k.trim()] = Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0.5
+        }
+      }
+      const nextSpeaker = patch.groupConfig.nextSpeakerCardId !== undefined
+        ? patch.groupConfig.nextSpeakerCardId
+        : baseGroup.nextSpeakerCardId
+      const lastSpeaker = patch.groupConfig.lastSpeakerCardId !== undefined
+        ? patch.groupConfig.lastSpeakerCardId
+        : baseGroup.lastSpeakerCardId
+      nextGroup = {
+        sessionId,
+        enabled: patch.groupConfig.enabled ?? baseGroup.enabled,
+        memberCardIds: dedupe(patch.groupConfig.memberCardIds ?? baseGroup.memberCardIds),
+        strategy: patch.groupConfig.strategy ?? baseGroup.strategy,
+        talkativenessByCardId,
+        mutedCardIds: dedupe(patch.groupConfig.mutedCardIds ?? baseGroup.mutedCardIds),
+        allowSelfResponse: patch.groupConfig.allowSelfResponse ?? baseGroup.allowSelfResponse,
+        ...(nextSpeaker !== undefined ? { nextSpeakerCardId: nextSpeaker } : {}),
+        ...(lastSpeaker !== undefined ? { lastSpeakerCardId: lastSpeaker } : {}),
+        updatedAt: now,
+      }
+    }
+
     const nextAutoRecall = patch.autoRecallRelevantFloors !== undefined
       ? patch.autoRecallRelevantFloors
       : existing?.autoRecallRelevantFloors
@@ -414,6 +468,7 @@ export async function updateSessionConfigInDir(
       sessionId,
       ...(nextNote !== undefined ? { authorsNote: nextNote } : {}),
       ...(nextBudget !== undefined ? { contextBudget: nextBudget } : {}),
+      ...(nextGroup !== undefined ? { groupConfig: nextGroup } : {}),
       ...(nextAutoRecall !== undefined ? { autoRecallRelevantFloors: nextAutoRecall } : {}),
       ...(nextTopK !== undefined ? { autoRecallTopK: nextTopK } : {}),
       updatedAt: now,

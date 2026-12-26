@@ -31,6 +31,7 @@ import {
   type TavernWorldInfoEntry,
 } from '@deepseek-ai/dsh-tavern-asset-library/types'
 import { formatIncrementalCastPrompt } from './cast-profile.ts'
+import { buildGroupCastPromptBlock, selectNextGroupSpeaker } from './group-chat.ts'
 import { getOrBuildBm25Index, type Bm25FloorDocument } from './history-bm25.ts'
 import type { Workspace } from '@deepseek-ai/dsh-workspace'
 import type { ResolvedConfig } from './config.ts'
@@ -670,6 +671,8 @@ export interface TavernAssemblyDiagnostic {
   readonly activatedWritingSkillDetails: readonly TavernWritingSkillActivationDetail[]
   readonly activeCastIds: readonly string[]
   readonly recalledFloorNumbers: readonly number[]
+  readonly groupSpeakerCardId?: string | undefined
+  readonly groupSpeakerName?: string | undefined
   readonly worldInfoChars: number
   readonly castChars: number
   readonly writingSkillsChars: number
@@ -954,6 +957,37 @@ export async function assembleTavernMessages(opts: {
       break
     }
   }
+  let groupSpeakerCardId: string | undefined
+  let groupSpeakerName: string | undefined
+  let activeCard = card
+  let activeCharName = charName
+  if (!isMinimal && sessionConfig?.groupConfig?.enabled === true && sessionConfig.groupConfig.memberCardIds.length > 0) {
+    const loadedCards = (await Promise.all(
+      sessionConfig.groupConfig.memberCardIds.map(id => opts.assetStore.getCard(id)),
+    )).filter((c): c is TavernCardRecord => c !== null)
+    const selection = selectNextGroupSpeaker({
+      config: sessionConfig.groupConfig,
+      cards: loadedCards,
+      latestUserText: lastUserMsg !== undefined ? extractMessageText(lastUserMsg) : '',
+      turnSeed: completedAssistantTurns,
+    })
+    if (selection.speakerCardId !== null) {
+      const picked = loadedCards.find(c => c.cardId === selection.speakerCardId)
+      if (picked !== undefined) {
+        activeCard = picked
+        activeCharName = picked.name
+        groupSpeakerCardId = picked.cardId
+        groupSpeakerName = picked.name
+        const others = loadedCards.filter(c => c.cardId !== picked.cardId)
+        const groupBlock = buildGroupCastPromptBlock({
+          speakerCard: picked,
+          otherMembers: others,
+          mutedCardIds: sessionConfig.groupConfig.mutedCardIds,
+        })
+        if (groupBlock) tailIncrementalBlocks.push(groupBlock)
+      }
+    }
+  }
   const damper = !isMinimal && lastUserMsg !== undefined
     ? evaluateNarrativeDamper(extractMessageText(lastUserMsg), userName, opts.config)
     : undefined
@@ -991,16 +1025,16 @@ export async function assembleTavernMessages(opts: {
 
   const compiled = compilePresetSegments({
     preset: activePreset,
-    charName,
+    charName: activeCharName,
     userName,
-    charDescription: card?.data.description ?? '',
-    charPersonality: isMinimal ? '' : (card?.data.personality ?? ''),
+    charDescription: activeCard?.data.description ?? '',
+    charPersonality: isMinimal ? '' : (activeCard?.data.personality ?? ''),
     scenario: scenarioText,
     personaDescription: stablePrefixBlocks.join('\n\n'),
-    dialogueExamples: isMinimal ? '' : (card?.data.mes_example ?? ''),
+    dialogueExamples: isMinimal ? '' : (activeCard?.data.mes_example ?? ''),
     worldInfoBefore: expandWorldText([...wi.beforeChar, ...wi.beforeAn].join('\n\n')),
     worldInfoAfter: expandWorldText([...wi.afterChar, ...wi.afterAn].join('\n\n')),
-    postHistoryCardInstructions: isMinimal ? '' : (card?.data.post_history_instructions ?? ''),
+    postHistoryCardInstructions: isMinimal ? '' : (activeCard?.data.post_history_instructions ?? ''),
     mvuSummary: [
       ...tailIncrementalBlocks,
       ...mvuContextLines,
@@ -1167,6 +1201,8 @@ export async function assembleTavernMessages(opts: {
     activatedWritingSkillDetails,
     activeCastIds: castResult.activeIds,
     recalledFloorNumbers,
+    ...(groupSpeakerCardId !== undefined ? { groupSpeakerCardId } : {}),
+    ...(groupSpeakerName !== undefined ? { groupSpeakerName } : {}),
     worldInfoChars: wi.combinedText.length,
     castChars: castResult.promptBlock.length,
     writingSkillsChars: writingSkillsResult.promptBlock.length,
@@ -1335,6 +1371,8 @@ export async function inspectTavernPromptAssembly(opts: {
     ...(diag !== undefined && diag.recalledFloorNumbers.length > 0
       ? { recalledFloorNumbers: diag.recalledFloorNumbers }
       : {}),
+    ...(diag?.groupSpeakerCardId !== undefined ? { groupSpeakerCardId: diag.groupSpeakerCardId } : {}),
+    ...(diag?.groupSpeakerName !== undefined ? { groupSpeakerName: diag.groupSpeakerName } : {}),
     breakdown: {
       userProfileChars: diag?.userProfileChars ?? 0,
       cardSystemChars: diag?.cardSystemChars ?? 0,

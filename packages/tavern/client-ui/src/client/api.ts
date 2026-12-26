@@ -5,6 +5,7 @@ import type {
   TavernCardSummary,
   TavernCastMember,
   TavernContextBudget,
+  TavernGroupConfig,
   TavernMemoryEntry,
   TavernPreset,
   TavernPresetSampling,
@@ -465,6 +466,20 @@ export const tavernApi = {
       `api/tavern/sessions/${encodeURIComponent(sessionId)}/context-budget`,
       { method: 'PATCH', body: JSON.stringify(patch) },
     )).contextBudget,
+  getGroupConfig: async (sessionId: string): Promise<TavernGroupConfig> =>
+    (await apiRequest<{ group: TavernGroupConfig }>(
+      `api/tavern/sessions/${encodeURIComponent(sessionId)}/group`,
+    )).group,
+  updateGroupConfig: async (sessionId: string, patch: Partial<TavernGroupConfig>): Promise<TavernGroupConfig> =>
+    (await apiRequest<{ group: TavernGroupConfig }>(
+      `api/tavern/sessions/${encodeURIComponent(sessionId)}/group`,
+      { method: 'PUT', body: JSON.stringify(patch) },
+    )).group,
+  setNextGroupSpeaker: async (sessionId: string, cardId: string | null): Promise<TavernGroupConfig> =>
+    (await apiRequest<{ group: TavernGroupConfig }>(
+      `api/tavern/sessions/${encodeURIComponent(sessionId)}/group/next-speaker`,
+      { method: 'POST', body: JSON.stringify({ cardId }) },
+    )).group,
   searchSessionHistory: async (sessionId: string, query: string, limit = 20): Promise<{
     readonly totalFloors: number
     readonly matches: readonly {

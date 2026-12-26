@@ -671,6 +671,10 @@ export interface SlashCommandResult {
     readonly interval?: number | undefined
     readonly role?: 'system' | 'user' | 'assistant' | undefined
   } | undefined
+  readonly groupAction?: {
+    readonly kind: 'speak' | 'mute' | 'unmute'
+    readonly target: string
+  } | undefined
 }
 
 /**
@@ -699,6 +703,7 @@ export function executeSlashCommand(
     interval?: number
     role?: 'system' | 'user' | 'assistant'
   } | undefined
+  let groupAction: { readonly kind: 'speak' | 'mute' | 'unmute'; readonly target: string } | undefined
   let systemNotice = ''
   let pipe = ''
 
@@ -804,16 +809,28 @@ export function executeSlashCommand(
         pipe = arg
         outputs.push(`Author's Note updated (${String(arg.length)} chars)`)
       }
+    } else if (cmd === 'speak' || cmd === 'mute' || cmd === 'unmute') {
+      if (arg) {
+        groupAction = { kind: cmd, target: arg }
+        pipe = arg
+        outputs.push(`Group ${cmd}: ${arg}`)
+      }
     }
   }
 
   return {
-    handled: outputs.length > 0 || varOps.length > 0 || triggers.length > 0 || authorsNotePatch !== undefined || pipe !== '',
+    handled: outputs.length > 0
+      || varOps.length > 0
+      || triggers.length > 0
+      || authorsNotePatch !== undefined
+      || groupAction !== undefined
+      || pipe !== '',
     output: outputs.join('\n'),
     pipe,
     systemNotice,
     varOps,
     triggers,
     ...(authorsNotePatch !== undefined ? { authorsNotePatch } : {}),
+    ...(groupAction !== undefined ? { groupAction } : {}),
   }
 }

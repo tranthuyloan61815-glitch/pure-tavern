@@ -66,6 +66,30 @@ export async function handleActionRoutes(route: TavernRouteContext): Promise<boo
     if (session !== undefined && result.authorsNotePatch !== undefined) {
       await assetStore.updateSessionConfig(session.id, { authorsNote: result.authorsNotePatch })
     }
+    if (session !== undefined && result.groupAction !== undefined) {
+      const cards = await assetStore.listCards()
+      const targetLower = result.groupAction.target.trim().toLowerCase()
+      const matched = cards.find(c => c.cardId === result.groupAction?.target || c.name.trim().toLowerCase() === targetLower)
+      if (matched !== undefined) {
+        const cfg = await assetStore.getSessionConfig(session.id)
+        const muted = new Set(cfg?.groupConfig?.mutedCardIds ?? [])
+        if (result.groupAction.kind === 'speak') {
+          await assetStore.updateSessionConfig(session.id, {
+            groupConfig: { nextSpeakerCardId: matched.cardId },
+          })
+        } else if (result.groupAction.kind === 'mute') {
+          muted.add(matched.cardId)
+          await assetStore.updateSessionConfig(session.id, {
+            groupConfig: { mutedCardIds: [...muted] },
+          })
+        } else {
+          muted.delete(matched.cardId)
+          await assetStore.updateSessionConfig(session.id, {
+            groupConfig: { mutedCardIds: [...muted] },
+          })
+        }
+      }
+    }
     sendJson(res, 200, { result })
     return true
   }
