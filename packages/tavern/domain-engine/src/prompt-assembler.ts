@@ -31,6 +31,7 @@ import {
   type TavernWorldInfoEntry,
 } from '@deepseek-ai/dsh-tavern-asset-library/types'
 import { formatIncrementalCastPrompt } from './cast-profile.ts'
+import { getOrBuildBm25Index, type Bm25FloorDocument } from './history-bm25.ts'
 import type { Workspace } from '@deepseek-ai/dsh-workspace'
 import type { ResolvedConfig } from './config.ts'
 import { expandDynamicMacros } from './macro-slash.ts'
@@ -668,6 +669,7 @@ export interface TavernAssemblyDiagnostic {
   readonly activatedWritingSkillIds: readonly string[]
   readonly activatedWritingSkillDetails: readonly TavernWritingSkillActivationDetail[]
   readonly activeCastIds: readonly string[]
+  readonly recalledFloorNumbers: readonly number[]
   readonly worldInfoChars: number
   readonly castChars: number
   readonly writingSkillsChars: number
@@ -901,6 +903,39 @@ export async function assembleTavernMessages(opts: {
     matchedTriggers: writingSkillsResult.matchedTriggersById?.[skill.id] ?? [],
   }))
 
+  let recalledFloorNumbers: readonly number[] = []
+  if (!isMinimal && sessionConfig?.autoRecallRelevantFloors === true && rawTranscript.length > 6) {
+    const recentWindow = 6
+    const docs: Bm25FloorDocument[] = rawTranscript.map((msg, idx) => {
+      const raw = extractMessageText(msg)
+      return {
+        floor: idx + 1,
+        seq: idx + 1,
+        role: msg.role,
+        text: msg.role === 'assistant' ? stripMvuProtocolBlocks(raw).trim() : raw.trim(),
+      }
+    })
+    const querySeed = docs.slice(-2).map(d => d.text).join('\n')
+    const excludeFloors = new Set<number>()
+    for (let f = Math.max(1, docs.length - recentWindow + 1); f <= docs.length; f++) {
+      excludeFloors.add(f)
+    }
+    const latestSeq = events.at(-1)?.seq ?? 0
+    const bm25 = getOrBuildBm25Index(`auto:${opts.session.id}:${String(latestSeq)}:${String(docs.length)}`, docs)
+    const hits = bm25.search({
+      query: querySeed,
+      limit: sessionConfig.autoRecallTopK ?? 3,
+      excludeFloors,
+      recencyBoost: 0.1,
+    })
+    if (hits.length > 0) {
+      recalledFloorNumbers = hits.map(h => h.floor)
+      tailIncrementalBlocks.push(
+        `[Auto-Recalled Earlier Story Context (BM25)]\n${hits.map(h => `- [Floor #${String(h.floor)} (${h.role})]: ${h.snippet}`).join('\n')}`,
+      )
+    }
+  }
+
   const applyPromptRegex = (text: string): string =>
     applyTavernRegex({
       text,
@@ -1131,6 +1166,7 @@ export async function assembleTavernMessages(opts: {
     activatedWritingSkillIds: writingSkillsResult.activatedIds,
     activatedWritingSkillDetails,
     activeCastIds: castResult.activeIds,
+    recalledFloorNumbers,
     worldInfoChars: wi.combinedText.length,
     castChars: castResult.promptBlock.length,
     writingSkillsChars: writingSkillsResult.promptBlock.length,
@@ -1295,6 +1331,9 @@ export async function inspectTavernPromptAssembly(opts: {
       : {}),
     ...(diag !== undefined && diag.activeCastIds.length > 0
       ? { activeCastIds: diag.activeCastIds }
+      : {}),
+    ...(diag !== undefined && diag.recalledFloorNumbers.length > 0
+      ? { recalledFloorNumbers: diag.recalledFloorNumbers }
       : {}),
     breakdown: {
       userProfileChars: diag?.userProfileChars ?? 0,

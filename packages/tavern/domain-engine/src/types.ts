@@ -217,6 +217,7 @@ export interface TavernPromptPreview {
   readonly activatedWritingSkillIds?: readonly string[] | undefined
   readonly activatedWritingSkillDetails?: readonly TavernWritingSkillActivationDetail[] | undefined
   readonly activeCastIds?: readonly string[] | undefined
+  readonly recalledFloorNumbers?: readonly number[] | undefined
   readonly breakdown: TavernPromptPreviewBreakdown
   readonly totalChars: number
   readonly estimatedTokens?: number | undefined

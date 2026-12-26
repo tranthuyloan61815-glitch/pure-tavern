@@ -471,10 +471,28 @@ export const tavernApi = {
       readonly floor: number
       readonly seq: number
       readonly role: string
+      readonly score?: number | undefined
       readonly snippet: string
+      readonly matchedTerms?: readonly string[] | undefined
     }[]
   }> =>
     apiRequest(`api/tavern/sessions/${encodeURIComponent(sessionId)}/history-search?q=${encodeURIComponent(query)}&limit=${String(limit)}`),
+  getAutoRecall: async (sessionId: string): Promise<{
+    readonly autoRecallRelevantFloors: boolean
+    readonly autoRecallTopK: number
+  }> =>
+    apiRequest(`api/tavern/sessions/${encodeURIComponent(sessionId)}/auto-recall`),
+  updateAutoRecall: async (sessionId: string, patch: {
+    readonly autoRecallRelevantFloors?: boolean
+    readonly autoRecallTopK?: number
+  }): Promise<{
+    readonly autoRecallRelevantFloors: boolean
+    readonly autoRecallTopK: number
+  }> =>
+    apiRequest(`api/tavern/sessions/${encodeURIComponent(sessionId)}/auto-recall`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
 
   runAiAssist: async (task: 'summarize' | 'cast', input: string): Promise<string> =>
     (await apiRequest<{ text: string }>('api/tavern/ai/assist', {

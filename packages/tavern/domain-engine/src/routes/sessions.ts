@@ -8,6 +8,7 @@ import type {} from '@deepseek-ai/dsh-agent-default-model'
 import type {} from '@deepseek-ai/dsh-workspace'
 import { foldSurface, SessionId, SessionSeq, tavernMessageProjections, type SessionEvent } from '@deepseek-ai/dsh-session'
 import { applyCastIncrementalPatch, formatIncrementalCastPrompt, type TavernCastIncrementalPatch } from '../cast-profile.ts'
+import { getOrBuildBm25Index, type Bm25FloorDocument } from '../history-bm25.ts'
 import { applyMvuCommands, parseInlineMvuCommands, stripMvuProtocolBlocks, toTavernVarMap } from '../mvu-engine.ts'
 import {
   deriveSessionMvuProjection,
@@ -560,37 +561,107 @@ export async function handleSessionRoutes(route: TavernRouteContext): Promise<bo
       const limit = Number.isFinite(rawLimit) ? Math.min(50, Math.max(1, Math.floor(rawLimit))) : 20
       // oxlint-disable-next-line typescript/no-deprecated -- 按需检索本局可见楼层正文
       const events = session.snapshotEvents()
-      const matches: Array<{ floor: number; seq: number; role: string; snippet: string }> = []
+      const roleParam = url.searchParams.get('role')
+      const roleFilter = roleParam === 'user' || roleParam === 'assistant' ? roleParam : undefined
+      const docs: Bm25FloorDocument[] = []
       let floorNo = 0
       for (const floor of iterVisibleRoleplayFloors(events)) {
         floorNo += 1
         const clean = (floor.role === 'assistant' ? stripMvuProtocolBlocks(floor.raw) : floor.raw).trim()
         if (!clean) continue
-        if (q !== '') {
-          const idx = clean.toLowerCase().indexOf(q)
+        docs.push({ floor: floorNo, seq: floor.seq, role: floor.role, text: clean })
+      }
+      if (q !== '') {
+        const latestSeq = events.at(-1)?.seq ?? 0
+        const index = getOrBuildBm25Index(`route:${sessionId}:${String(latestSeq)}:${String(docs.length)}`, docs)
+        const bm25Hits = index.search({
+          query: q,
+          limit: Math.min(20, limit),
+          role: roleFilter,
+          recencyBoost: 0.15,
+        })
+        if (bm25Hits.length > 0) {
+          sendJson(res, 200, {
+            totalFloors: floorNo,
+            matches: bm25Hits.map(hit => ({
+              floor: hit.floor,
+              seq: hit.seq,
+              role: hit.role,
+              score: Number(hit.score.toFixed(3)),
+              snippet: hit.snippet,
+              matchedTerms: hit.matchedTerms,
+            })),
+          })
+          return true
+        }
+        const fallback: Array<{ floor: number; seq: number; role: string; snippet: string }> = []
+        for (let i = docs.length - 1; i >= 0; i--) {
+          const d = docs[i]
+          if (d === undefined) continue
+          if (roleFilter !== undefined && d.role !== roleFilter) continue
+          const idx = d.text.toLowerCase().indexOf(q)
           if (idx < 0) continue
           const start = Math.max(0, idx - 60)
-          const end = Math.min(clean.length, idx + q.length + 140)
-          matches.push({
-            floor: floorNo,
-            seq: floor.seq,
-            role: floor.role,
-            snippet: (start > 0 ? '…' : '') + clean.slice(start, end) + (end < clean.length ? '…' : ''),
+          const end = Math.min(d.text.length, idx + q.length + 140)
+          fallback.push({
+            floor: d.floor,
+            seq: d.seq,
+            role: d.role,
+            snippet: (start > 0 ? '…' : '') + d.text.slice(start, end) + (end < d.text.length ? '…' : ''),
           })
-        } else {
-          matches.push({
-            floor: floorNo,
-            seq: floor.seq,
-            role: floor.role,
-            snippet: clean.length > 180 ? `${clean.slice(0, 180)}…` : clean,
-          })
+          if (fallback.length >= limit) break
         }
+        sendJson(res, 200, { totalFloors: floorNo, matches: fallback })
+        return true
       }
-      sendJson(res, 200, {
-        totalFloors: floorNo,
-        matches: matches.reverse().slice(0, limit),
-      })
+      const recent = docs
+        .filter(d => roleFilter === undefined || d.role === roleFilter)
+        .reverse()
+        .slice(0, limit)
+        .map(d => ({
+          floor: d.floor,
+          seq: d.seq,
+          role: d.role,
+          snippet: d.text.length > 180 ? `${d.text.slice(0, 180)}…` : d.text,
+        }))
+      sendJson(res, 200, { totalFloors: floorNo, matches: recent })
       return true
+    }
+
+    if (resource === 'auto-recall') {
+      if (method === 'GET') {
+        const cfg = await assetStore.getSessionConfig(sessionId)
+        sendJson(res, 200, {
+          autoRecallRelevantFloors: cfg?.autoRecallRelevantFloors === true,
+          autoRecallTopK: cfg?.autoRecallTopK ?? 3,
+        })
+        return true
+      }
+      if (method === 'PATCH' || method === 'PUT') {
+        const body = await readBoundedJson(req, res)
+        if (body === null) return true
+        const bad = rejectedFields(body, [
+          { name: 'autoRecallRelevantFloors', read: asOptionalBoolean },
+          { name: 'autoRecallTopK', read: asOptionalNumber },
+        ])
+        if (bad.length > 0) {
+          sendJson(res, 400, { code: 'BAD_REQUEST', error: `Invalid field(s): ${bad.join(', ')}` })
+          return true
+        }
+        const updated = await assetStore.updateSessionConfig(sessionId, {
+          ...(typeof body['autoRecallRelevantFloors'] === 'boolean'
+            ? { autoRecallRelevantFloors: body['autoRecallRelevantFloors'] }
+            : {}),
+          ...(typeof body['autoRecallTopK'] === 'number'
+            ? { autoRecallTopK: body['autoRecallTopK'] }
+            : {}),
+        })
+        sendJson(res, 200, {
+          autoRecallRelevantFloors: updated.autoRecallRelevantFloors === true,
+          autoRecallTopK: updated.autoRecallTopK ?? 3,
+        })
+        return true
+      }
     }
 
     if (resource === 'chapters' && segs[3] === 'summarize' && method === 'POST') {
