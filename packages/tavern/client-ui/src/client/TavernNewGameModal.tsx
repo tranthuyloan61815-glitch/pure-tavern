@@ -217,8 +217,8 @@ export function TavernNewGameOverlay({
       onClose={onClose}
       title={t('newGame.title')}
       closeLabel={t('scenario.cancel')}
-      className={css.quickStartModal}
-      contentClassName={css.quickStartModalContent}
+      {...(css.quickStartModal !== undefined ? { className: css.quickStartModal } : {})}
+      {...(css.quickStartModalContent !== undefined ? { contentClassName: css.quickStartModalContent } : {})}
       footer={footer}
     >
       <div className={css.quickStartLayout}>

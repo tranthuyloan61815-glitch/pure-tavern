@@ -481,17 +481,36 @@ describe('MVU status marker in display', () => {
       anchorSeq: 1,
       location: { kind: 'session' },
       visibility: 'visible',
-      data: { cardId, cardName, cardRevisionId: 'r1' },
+      data: {
+        seq: 1,
+        time: 1_700_000_000_000,
+        cardId,
+        cardName,
+        cardRevisionId: 'r1',
+        greetings: ['开场白'],
+      },
     })
+    const bannerProps = {
+      ...STANDARD_NODE_RUNTIME,
+      t,
+      openFile: () => {},
+      inspectCall: undefined,
+      forkAt: () => {},
+      loadImage: dummyLoadImage,
+      renderFactorySlot: () => null,
+      useTurnData: DUMMY_USE_TURN_DATA,
+      useDisclosure: DUMMY_USE_DISCLOSURE,
+      useGroupAction: DUMMY_USE_GROUP_ACTION,
+    }
 
-    const view = render(<TavernCardBannerView {...STANDARD_NODE_RUNTIME} node={makeBanner('missing', 'Alice')} t={t} />)
+    const view = render(<TavernCardBannerView {...bannerProps} node={makeBanner('missing', 'Alice')} />)
     const img1 = view.container.querySelector('img') as HTMLImageElement
     expect(img1).not.toBeNull()
     fireEvent.error(img1)
     expect(view.container.querySelector('img')).toBeNull()
     expect(view.container.querySelector('[data-avatar-initial="A"]')).not.toBeNull()
 
-    view.rerender(<TavernCardBannerView {...STANDARD_NODE_RUNTIME} node={makeBanner('valid', 'Bob')} t={t} />)
+    view.rerender(<TavernCardBannerView {...bannerProps} node={makeBanner('valid', 'Bob')} />)
     const img2 = view.container.querySelector('img') as HTMLImageElement
     expect(img2).not.toBeNull()
     expect(img2.getAttribute('src')).toBe('./api/tavern/cards/valid/avatar')
