@@ -127,4 +127,40 @@ describe('TavernNewGameButton and TavernNewGameOverlay', () => {
     })
     expect(onStartCard).toHaveBeenCalledWith(expect.objectContaining({ cardId: 'c1' }), 1, '阿星')
   })
+
+  it('auto-selects scenarios and cards that arrive asynchronously after the modal opens', async () => {
+    const scenariosStore = createSnapshotStore<readonly TavernScenarioProfile[]>([])
+    const cardsStore = createSnapshotStore<readonly TavernCardSummary[]>([])
+    const onStartScenario = vi.fn(async () => {})
+    render(
+      <TavernNewGameOverlay
+        useOpen={bindSnapshotSelector(createSnapshotStore(true))}
+        useScenarios={bindSnapshotSelector(scenariosStore)}
+        useCards={bindSnapshotSelector(cardsStore)}
+        sessions={{}}
+        onClose={vi.fn()}
+        onStartScenario={onStartScenario}
+        onStartCard={vi.fn(async () => {})}
+        onOpenLibrary={vi.fn()}
+        onCardsChanged={vi.fn(async () => {})}
+        t={t}
+      />,
+    )
+
+    // Initially empty -> card tab shown. Once scenarios arrive, modal switches to scenario tab and preselects the newest one.
+    await act(async () => {
+      scenariosStore.set([
+        scenario({ workspaceId: 'ws-old', title: '旧剧本', updatedAt: 1 }),
+        scenario({ workspaceId: 'ws-new', title: '新剧本', updatedAt: 5 }),
+      ])
+      cardsStore.set([summary({ cardId: 'c-late', name: '迟来角色' })])
+    })
+
+    await waitFor(() => { expect(document.body.textContent).toContain('新剧本') })
+    await act(async () => {
+      fireEvent.click(Array.from(document.querySelectorAll('button')).find(b => b.textContent?.includes('以此剧本开始新局'))!)
+      await Promise.resolve()
+    })
+    expect(onStartScenario).toHaveBeenCalledWith('ws-new')
+  })
 })

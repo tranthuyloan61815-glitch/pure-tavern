@@ -458,9 +458,9 @@ const TavernCardAvatar = memo(function TavernCardAvatar({
   readonly cardName: string
   readonly size: 'sm' | 'md'
 }) {
-  const [failed, setFailed] = useState(false)
+  const [failedCardId, setFailedCardId] = useState<string | null>(null)
   const cls = size === 'md' ? css.avatarMd : css.avatarSm
-  if (failed || cardId.trim() === '') {
+  if (failedCardId === cardId || cardId.trim() === '') {
     return (
       <span className={`${css.avatarFallback} ${cls}`} data-avatar-initial={Array.from(cardName.trim())[0]?.toUpperCase() ?? ''} aria-hidden="true" />
     )
@@ -470,7 +470,7 @@ const TavernCardAvatar = memo(function TavernCardAvatar({
       src={`./api/tavern/cards/${encodeURIComponent(cardId)}/avatar`}
       alt={cardName}
       className={`${css.avatarImg} ${cls}`}
-      onError={() => { setFailed(true) }}
+      onError={() => { setFailedCardId(cardId) }}
     />
   )
 })

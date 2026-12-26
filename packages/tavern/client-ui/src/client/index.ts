@@ -362,7 +362,7 @@ export function apply(ctx: ClientContext): void {
   /** 在指定剧本工作区强制新建一条全新会话（不复用空白会话），由后端自动绑默认卡/世界书/预设。 */
   const startFreshScenarioSession = async (workspaceId: string): Promise<void> => {
     const ws = ctx.workspaces.list.getSnapshot().items.find(w => String(w.workspaceId) === workspaceId)
-    if (ws === undefined) throw new Error('所选剧本工作区不存在')
+    if (ws === undefined) throw new Error(t('newGame.scenarioNotFound'))
     const sessionId = await ctx.sessions.create({ workspaceId: ws.workspaceId, agentPreset: 'standard' })
     ctx.uiWorkspace.openSession(sessionId)
   }
@@ -380,7 +380,7 @@ export function apply(ctx: ClientContext): void {
   ): Promise<void> => {
     const items = ctx.workspaces.list.getSnapshot().items
     const target = items.find(w => isDefaultWorkshopPath(w.path)) ?? await ctx.workspaces.initializeDefault()
-    if (target === undefined) throw new Error('默认自由工坊不可用')
+    if (target === undefined) throw new Error(t('newGame.workshopUnavailable'))
     // Note: if a scenario profile with defaultCardId somehow points at the workshop directory,
     // we create with cwd instead of workspaceId to skip scenario auto-bind? Better: bindCard handles override.
     const api = ctx.sessions.tavern

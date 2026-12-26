@@ -470,4 +470,30 @@ describe('MVU status marker in display', () => {
     const box = view.container.querySelector('textarea') as HTMLTextAreaElement
     expect(box.value).toBe('{{char}}只是站在那儿，等{{user}}先开口。')
   })
+
+  it('recovers character avatar image when cardId changes after a prior load error', () => {
+    const t = makeTranslate(zh)
+    const makeBanner = (cardId: string, cardName: string): ChatNode<'tavern-card'> => ({
+      key: 'tavern-card:1',
+      kind: 'tavern-card',
+      id: '1',
+      target: 'chat',
+      anchorSeq: 1,
+      location: { kind: 'session' },
+      visibility: 'visible',
+      data: { cardId, cardName, cardRevisionId: 'r1' },
+    })
+
+    const view = render(<TavernCardBannerView {...STANDARD_NODE_RUNTIME} node={makeBanner('missing', 'Alice')} t={t} />)
+    const img1 = view.container.querySelector('img') as HTMLImageElement
+    expect(img1).not.toBeNull()
+    fireEvent.error(img1)
+    expect(view.container.querySelector('img')).toBeNull()
+    expect(view.container.querySelector('[data-avatar-initial="A"]')).not.toBeNull()
+
+    view.rerender(<TavernCardBannerView {...STANDARD_NODE_RUNTIME} node={makeBanner('valid', 'Bob')} t={t} />)
+    const img2 = view.container.querySelector('img') as HTMLImageElement
+    expect(img2).not.toBeNull()
+    expect(img2.getAttribute('src')).toBe('./api/tavern/cards/valid/avatar')
+  })
 })

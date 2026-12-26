@@ -93,19 +93,37 @@ export function TavernNewGameOverlay({
   const [busy, setBusy] = useState(false)
   const [errorText, setErrorText] = useState<string | null>(null)
   const fileRef = useRef<HTMLInputElement | null>(null)
+  const userPickedTabRef = useRef(false)
 
   useEffect(() => {
     if (!open) return
+    userPickedTabRef.current = false
     setErrorText(null)
     setBusy(false)
     setTab(scenarioEntries.length > 0 ? 'scenario' : 'card')
+    // Only reset modal state on a fresh open.
+  }, [open])
+
+  useEffect(() => {
+    if (!open) return
     const firstScenario = scenarioEntries[0]
     if (firstScenario !== undefined) {
       setSelectedWsId(prev => scenarioEntries.some(s => s.workspaceId === prev) ? prev : firstScenario.workspaceId)
+      if (!userPickedTabRef.current) setTab('scenario')
+    } else {
+      setSelectedWsId('')
     }
-    if (!selectedCardId && cards[0] !== undefined) setSelectedCardId(cards[0].cardId)
-    // Only reset defaults on a fresh open.
-  }, [open])
+  }, [open, scenarioEntries])
+
+  useEffect(() => {
+    if (!open) return
+    const firstCard = cards[0]
+    if (firstCard !== undefined) {
+      setSelectedCardId(prev => cards.some(c => c.cardId === prev) ? prev : firstCard.cardId)
+    } else {
+      setSelectedCardId('')
+    }
+  }, [open, cards])
 
   useEffect(() => {
     if (!open || !selectedCardId) {
@@ -211,7 +229,7 @@ export function TavernNewGameOverlay({
             aria-selected={tab === 'scenario'}
             data-active={tab === 'scenario'}
             className={css.tabBtn}
-            onClick={() => { setTab('scenario') }}
+            onClick={() => { userPickedTabRef.current = true; setTab('scenario') }}
           >
             {t('newGame.tabScenario')}
           </button>
@@ -221,7 +239,7 @@ export function TavernNewGameOverlay({
             aria-selected={tab === 'card'}
             data-active={tab === 'card'}
             className={css.tabBtn}
-            onClick={() => { setTab('card') }}
+            onClick={() => { userPickedTabRef.current = true; setTab('card') }}
           >
             {t('newGame.tabCard')}
           </button>
@@ -253,7 +271,9 @@ export function TavernNewGameOverlay({
                       {sc.defaultCardId !== undefined ? (
                         <img src={tavernCardAvatarUrl(sc.defaultCardId)} alt="" className={css.avatar} onError={(e) => { e.currentTarget.style.visibility = 'hidden' }} />
                       ) : (
-                        <span className={css.avatarFallback} aria-hidden="true" />
+                        <span className={css.avatarFallback} aria-hidden="true">
+                          {sc.title.trim().slice(0, 1).toUpperCase() || t('scenariosPage.fallbackInitial')}
+                        </span>
                       )}
                       <div className={css.cardInfo}>
                         <div className={css.cardName}>
@@ -312,7 +332,9 @@ export function TavernNewGameOverlay({
                       {card.hasAvatar ? (
                         <img src={tavernCardAvatarUrl(card.cardId)} alt={card.name} className={css.avatar} />
                       ) : (
-                        <span className={css.avatarFallback} aria-hidden="true" />
+                        <span className={css.avatarFallback} aria-hidden="true">
+                          {card.name.trim().slice(0, 1).toUpperCase() || '?'}
+                        </span>
                       )}
                       <div className={css.cardInfo}>
                         <div className={css.cardName}>{card.name}</div>
@@ -328,9 +350,9 @@ export function TavernNewGameOverlay({
                         <strong className={css.quickStartCardTitle}>{fullCard.name}</strong>
                         {greetings.length > 0 && (
                           <div className={css.row}>
-                            <button type="button" className={css.btn} disabled={clampedGreetingIdx <= 0} onClick={() => { setGreetingIndex(i => Math.max(0, i - 1)) }}>‹</button>
+                            <button type="button" className={css.btn} disabled={clampedGreetingIdx <= 0} aria-label={t('quickstart.prevGreeting')} onClick={() => { setGreetingIndex(i => Math.max(0, i - 1)) }}>‹</button>
                             <span className={css.fieldLabel}>{t('quickstart.greetingLabel', { index: clampedGreetingIdx + 1, total: greetings.length })}</span>
-                            <button type="button" className={css.btn} disabled={clampedGreetingIdx + 1 >= greetings.length} onClick={() => { setGreetingIndex(i => Math.min(greetings.length - 1, i + 1)) }}>›</button>
+                            <button type="button" className={css.btn} disabled={clampedGreetingIdx + 1 >= greetings.length} aria-label={t('quickstart.nextGreeting')} onClick={() => { setGreetingIndex(i => Math.min(greetings.length - 1, i + 1)) }}>›</button>
                           </div>
                         )}
                       </div>
