@@ -223,6 +223,30 @@ export function StoryCastTab({
     }
   }
 
+  const handleExportStory = async (format: 'markdown' | 'txt') => {
+    setBusy(true)
+    try {
+      const exported = await tavernApi.exportStory(sessionId, format)
+      const text = exported.content ?? exported.markdown
+      const mime = format === 'txt' ? 'text/plain;charset=utf-8' : 'text/markdown;charset=utf-8'
+      const blob = new Blob([text], { type: mime })
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = exported.filename
+      link.click()
+      URL.revokeObjectURL(url)
+      onStatus(t('story.exportDone', {
+        filename: exported.filename,
+        floors: String(exported.floorCount ?? 0),
+      }))
+    } catch (error: unknown) {
+      onError(error instanceof Error ? error.message : String(error))
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const handleSaveCast = async () => {
     if (!castForm.name.trim()) return
     setBusy(true)
@@ -454,6 +478,22 @@ export function StoryCastTab({
             onClick={() => { void handleSummarizeChapter() }}
           >
             {t('story.summarizeChapterNow')}
+          </button>
+          <button
+            type="button"
+            className={css.btn}
+            disabled={busy}
+            onClick={() => { void handleExportStory('markdown') }}
+          >
+            {t('story.exportMarkdown')}
+          </button>
+          <button
+            type="button"
+            className={css.btn}
+            disabled={busy}
+            onClick={() => { void handleExportStory('txt') }}
+          >
+            {t('story.exportTxt')}
           </button>
         </div>
         {memories.map((mem) => {

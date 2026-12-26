@@ -72,7 +72,12 @@ export function parseSillyTavernChat(raw: string): TavernClassicChat {
           }
         }
         const single = normalizeMessage(obj)
-        return { messages: single ? [single] : [] }
+        if (single !== null) return { messages: [single] }
+        return {
+          ...(typeof obj['character_name'] === 'string' ? { characterName: obj['character_name'] } : {}),
+          ...(typeof obj['user_name'] === 'string' ? { userName: obj['user_name'] } : {}),
+          messages: [],
+        }
       }
     } catch {
       // Fall through to JSONL line-by-line parsing when multiple lines begin with `{`.

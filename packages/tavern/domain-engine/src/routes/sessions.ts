@@ -25,6 +25,7 @@ import {
   resolveSessionUserName,
 } from '../prompt-assembler.ts'
 import type { TavernSessionRadar, TavernVarMap } from '../types.ts'
+import { formatTavernStoryExport } from '../story-exporter.ts'
 import { evaluateWritingSkills, mergeWithBuiltinWritingSkills } from '../writing-skills.ts'
 import {
   asOptionalBoolean,
@@ -527,27 +528,26 @@ export async function handleSessionRoutes(route: TavernRouteContext): Promise<bo
     if (resource === 'export-story' && method === 'GET') {
       const session = ctx.sessions.get(sessionId)
       if (session === undefined) { sendJson(res, 404, { error: 'SESSION_NOT_FOUND' }); return true }
-      // oxlint-disable-next-line typescript/no-deprecated -- 导出纯净故事 Markdown
+      // oxlint-disable-next-line typescript/no-deprecated -- 导出纯净故事 Markdown/TXT
       const events = session.snapshotEvents()
       const scenario = await resolveScenarioForSession(ctx.get('workspaceRegistry')?.list(), session, assetStore)
       const assets = await resolveSessionTavernAssets(events, assetStore, scenario)
+      const memories = await assetStore.listMemories(sessionId)
       const charName = assets.card?.name ?? scenario?.title ?? 'Character'
       const userName = resolveSessionUserName(events)
-      const paragraphs: string[] = [`# ${scenario?.title ?? charName}\n`]
-      for (const floor of iterVisibleRoleplayFloors(events)) {
-        const withoutReminder = floor.raw
-          .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/gi, '')
-          // Line-bounded on purpose: `[\s\S]*$` under the multiline flag let
-          // `$` match any line end, so the greedy run swallowed the whole
-          // message and a user turn carrying this preamble exported empty.
-          .replace(/^Time sampled while preparing turn.*$/gim, '')
-        const clean = (floor.role === 'assistant' ? stripMvuProtocolBlocks(withoutReminder) : withoutReminder).trim()
-        if (!clean) continue
-        paragraphs.push(`**${floor.role === 'user' ? userName : charName}:**\n\n${clean}`)
-      }
-      const markdown = paragraphs.join('\n\n---\n\n') + '\n'
-      const safeTitle = (scenario?.title ?? charName).replace(/[\\/:*?"<>|]+/g, '_')
-      sendJson(res, 200, { filename: `${safeTitle}.md`, markdown })
+      const rawFormat = url.searchParams.get('format')
+      const format = rawFormat === 'txt' ? 'txt' : 'markdown'
+      const includeChapterSummaries = url.searchParams.get('chapters') !== '0'
+      const result = formatTavernStoryExport({
+        title: scenario?.title ?? charName,
+        charName,
+        userName,
+        floors: [...iterVisibleRoleplayFloors(events)],
+        memories,
+        format,
+        includeChapterSummaries,
+      })
+      sendJson(res, 200, result)
       return true
     }
 

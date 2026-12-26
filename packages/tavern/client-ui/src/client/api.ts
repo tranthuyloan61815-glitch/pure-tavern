@@ -431,8 +431,13 @@ export const tavernApi = {
       method: 'PATCH',
       body: JSON.stringify(patch),
     })).settings,
-  exportStory: async (sessionId: string): Promise<{ filename: string; markdown: string }> =>
-    apiRequest<{ filename: string; markdown: string }>(`api/tavern/sessions/${encodeURIComponent(sessionId)}/export-story`),
+  exportStory: async (
+    sessionId: string,
+    format: 'markdown' | 'txt' = 'markdown',
+  ): Promise<{ filename: string; markdown: string; content?: string; floorCount?: number; chapterCount?: number }> =>
+    apiRequest<{ filename: string; markdown: string; content?: string; floorCount?: number; chapterCount?: number }>(
+      `api/tavern/sessions/${encodeURIComponent(sessionId)}/export-story${format === 'txt' ? '?format=txt' : ''}`,
+    ),
   summarizeChapter: async (sessionId: string, force = true): Promise<TavernChapterSummaryResult> =>
     apiRequest<TavernChapterSummaryResult>(`api/tavern/sessions/${encodeURIComponent(sessionId)}/chapters/summarize`, {
       method: 'POST',

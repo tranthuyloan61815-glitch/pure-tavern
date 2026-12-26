@@ -5,6 +5,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import { exportSillyTavernJsonl, parseSillyTavernChat } from '../src/jsonl.ts'
+import type { TavernClassicChatExport, TavernClassicMessage } from '../src/types.ts'
 
 describe('parseSillyTavernChat', () => {
   it('reads a JSONL transcript with a header line', () => {
@@ -233,5 +234,189 @@ describe('exportSillyTavernJsonl', () => {
     expect(parsed.messages.map(m => ({ name: m.name, swipes: m.swipes, activeSwipe: m.activeSwipe }))).toEqual(
       messages.map(m => ({ name: m.name, swipes: m.swipes, activeSwipe: m.activeSwipe })),
     )
+  })
+})
+
+describe('SillyTavern .jsonl round-trip', () => {
+  const roundTrip = (input: TavernClassicChatExport) => {
+    const exported = exportSillyTavernJsonl(input)
+    return { exported, parsed: parseSillyTavernChat(exported) }
+  }
+
+  const lineCount = (jsonl: string) => jsonl.trimEnd().split('\n').length
+
+  it('preserves multi-swipe assistant turns alongside user and system turns', () => {
+    const messages: TavernClassicMessage[] = [
+      {
+        name: 'System',
+        isUser: false,
+        isSystem: true,
+        swipes: ['场景：雨夜的旧书店。'],
+        activeSwipe: 0,
+        sendDate: '2026-01-01T00:00:00.000Z',
+      },
+      {
+        name: 'Traveler',
+        isUser: true,
+        isSystem: false,
+        swipes: ['灯还亮着吗？'],
+        activeSwipe: 0,
+        sendDate: '2026-01-01T00:00:05.000Z',
+      },
+      {
+        name: 'Lyra',
+        isUser: false,
+        isSystem: false,
+        swipes: [
+          '亮着，门没锁。',
+          '亮着。风把招牌吹得咯吱作响，进来吧。',
+          '灯笼在雨里晃了两下，她把门推开一条缝：「进来。」',
+          '她没有抬头，只把桌上的map挪开了一寸。',
+        ],
+        activeSwipe: 2,
+        sendDate: '2026-01-01T00:00:12.000Z',
+      },
+      {
+        name: 'Traveler',
+        isUser: true,
+        isSystem: false,
+        swipes: ['你等我做什么？'],
+        activeSwipe: 0,
+        sendDate: '2026-01-01T00:00:20.000Z',
+      },
+      {
+        name: 'Lyra',
+        isUser: false,
+        isSystem: false,
+        swipes: ['等你把伞放下。', '等一个不会把书弄湿的人。', '等雨停，或者等你开口。'],
+        activeSwipe: 1,
+        sendDate: '2026-01-01T00:00:31.000Z',
+      },
+      {
+        name: 'System',
+        isUser: false,
+        isSystem: true,
+        swipes: ['[场景切换：柜台后方的楼梯]'],
+        activeSwipe: 0,
+        sendDate: '2026-01-01T00:00:40.000Z',
+      },
+    ]
+    const input: TavernClassicChatExport = {
+      characterName: 'Lyra',
+      userName: 'Traveler',
+      chatName: '夜航',
+      messages,
+    }
+
+    const { exported, parsed } = roundTrip(input)
+    expect(lineCount(exported)).toBe(messages.length + 1)
+    expect(exported.endsWith('\n')).toBe(true)
+    expect(parsed.characterName).toBe('Lyra')
+    expect(parsed.userName).toBe('Traveler')
+    expect(parsed.messages).toEqual(messages)
+    expect(parsed.messages[2]!.swipes).toHaveLength(4)
+    expect(parsed.messages[2]!.activeSwipe).toBe(2)
+    expect(parsed.messages[2]!.swipes[2]).toBe('灯笼在雨里晃了两下，她把门推开一条缝：「进来。」')
+    // `mes` on each JSONL line reflects the active swipe only; full swipes stay in the array.
+    const rows = exported.trimEnd().split('\n').slice(1).map(l => JSON.parse(l) as Record<string, unknown>)
+    expect(rows[2]!['mes']).toBe(messages[2]!.swipes[2])
+    expect(rows[4]!['mes']).toBe(messages[4]!.swipes[1])
+  })
+
+  it('preserves Unicode, escapes, newlines, JSON-like strings, and MVU blocks byte-for-byte', () => {
+    const mvuBlock = '<UpdateVariable>\n{"mood": "平静\\n", "affection": 3, "note": "「别走」"}\n</UpdateVariable>'
+    const specialBodies = [
+      '中文・日本語・한국어・Эмодзи 🌧️✨🗡️ "quoted" \'single\' \\backslash\\\\end',
+      '第一行\n第二行\r\n第三行\t制表符',
+      '{"name": "Lyra", "mes": "nested \\"quote\\"", "swipes": ["a\\nb"], "swipe_id": 0}',
+      '[{"a":1},{"b":2}]\n<UpdateVariable>\n{"stat": "::set::", "quotes": "\\""}\n</UpdateVariable>',
+      mvuBlock,
+    ]
+    const messages: TavernClassicMessage[] = [
+      {
+        name: '旅人 "A"\\B',
+        isUser: true,
+        isSystem: false,
+        swipes: [specialBodies[0]!, specialBodies[1]!],
+        activeSwipe: 1,
+        sendDate: '2026-02-02T02:02:02.002Z',
+      },
+      {
+        name: 'Lyra 🗡️',
+        isUser: false,
+        isSystem: false,
+        swipes: specialBodies,
+        activeSwipe: 4,
+        sendDate: '2026-02-02T02:02:12.002Z',
+      },
+    ]
+    const input: TavernClassicChatExport = {
+      characterName: 'Lyra 🗡️',
+      userName: '旅人 "A"\\B',
+      chatName: '夜航 "第一章" \\ 雨',
+      messages,
+    }
+
+    const { exported, parsed } = roundTrip(input)
+    // Every message must occupy exactly one JSONL line: embedded \n and \r\n are escaped, not literal.
+    expect(lineCount(exported)).toBe(3)
+    expect(parsed.characterName).toBe(input.characterName)
+    expect(parsed.userName).toBe(input.userName)
+    expect(parsed.messages).toEqual(messages)
+    for (const body of specialBodies) {
+      expect(parsed.messages[1]!.swipes).toContain(body)
+    }
+    expect(parsed.messages[1]!.swipes[4]).toBe(mvuBlock)
+    expect(parsed.messages[1]!.activeSwipe).toBe(4)
+  })
+
+  it('exports a header-only .jsonl for an empty message list', () => {
+    const input: TavernClassicChatExport = {
+      characterName: 'Lyra',
+      userName: 'Traveler',
+      chatName: '夜航',
+      messages: [],
+    }
+    const { exported, parsed } = roundTrip(input)
+    expect(exported.endsWith('\n')).toBe(true)
+    expect(lineCount(exported)).toBe(1)
+    const header = JSON.parse(exported.trimEnd()) as Record<string, unknown>
+    expect(header['character_name']).toBe('Lyra')
+    expect(header['user_name']).toBe('Traveler')
+    expect(header['chat_metadata']).toEqual({ chat_name: '夜航' })
+    expect(parsed.characterName).toBe('Lyra')
+    expect(parsed.userName).toBe('Traveler')
+    expect(parsed.messages).toEqual([])
+  })
+
+  it('round-trips a 150-message transcript with 3 swipes each', () => {
+    const messages: TavernClassicMessage[] = Array.from({ length: 150 }, (_, i) => {
+      const isUser = i % 2 === 0
+      const isSystem = i % 15 === 0
+      const base = isUser ? `玩家第 ${i} 句 "引号" \\ 路径\n下一行` : `Lyra 第 ${i} 句 ✨\r\n<UpdateVariable>\n{"step": ${i}}\n</UpdateVariable>`
+      return {
+        name: isUser ? 'Traveler' : 'Lyra',
+        isUser,
+        isSystem,
+        swipes: [base, `${base} [swipe 1]`, `${base} [swipe 2]`],
+        activeSwipe: i % 3,
+        sendDate: `2026-03-01T00:${String(Math.floor(i / 60)).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}.000Z`,
+      }
+    })
+    const start = performance.now()
+    const { exported, parsed } = roundTrip({
+      characterName: 'Lyra',
+      userName: 'Traveler',
+      chatName: '长夜',
+      messages,
+    })
+    const elapsedMs = performance.now() - start
+
+    expect(lineCount(exported)).toBe(151)
+    expect(parsed.characterName).toBe('Lyra')
+    expect(parsed.userName).toBe('Traveler')
+    expect(parsed.messages).toHaveLength(150)
+    expect(parsed.messages).toEqual(messages)
+    expect(elapsedMs).toBeLessThan(2000)
   })
 })

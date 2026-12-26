@@ -951,4 +951,39 @@ describe('script rename and delete', () => {
     })
     await waitFor(() => { expect(onError).toHaveBeenCalledWith('裸剧本删除错误') })
   })
+
+  it('exports story transcripts in markdown and txt formats', async () => {
+    const createUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:story')
+    const revokeUrl = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    const fetchMock = stubFetch((url) => {
+      const isTxt = url.includes('format=txt')
+      return Promise.resolve(new Response(JSON.stringify({
+        filename: isTxt ? '夜航.txt' : '夜航.md',
+        markdown: isTxt ? '夜航' : '# 夜航',
+        content: isTxt ? '夜航' : '# 夜航',
+        floorCount: 6,
+        chapterCount: 1,
+      }), { status: 200 }))
+    })
+
+    const { container, onStatus } = renderTab()
+    await act(async () => {
+      fireEvent.click(buttonWith(container, '导出 Markdown 小说稿 (.md)'))
+      await Promise.resolve()
+    })
+    await waitFor(() => { expect(onStatus).toHaveBeenCalledWith('已导出 夜航.md（共 6 楼）') })
+    expect(fetchMock.mock.calls[0]![0] as string).toContain('/export-story')
+    expect(fetchMock.mock.calls[0]![0] as string).not.toContain('format=txt')
+
+    await act(async () => {
+      fireEvent.click(buttonWith(container, '导出纯文本小说稿 (.txt)'))
+      await Promise.resolve()
+    })
+    await waitFor(() => { expect(onStatus).toHaveBeenCalledWith('已导出 夜航.txt（共 6 楼）') })
+    expect(fetchMock.mock.calls[1]![0] as string).toContain('/export-story?format=txt')
+    expect(createUrl).toHaveBeenCalledTimes(2)
+    expect(revokeUrl).toHaveBeenCalledTimes(2)
+    expect(clickSpy).toHaveBeenCalledTimes(2)
+  })
 })
