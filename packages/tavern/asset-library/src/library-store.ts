@@ -12,7 +12,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readFile, readdir, rm, stat } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { parseCharacterCardBuffer } from './card-parser.ts'
+import { normalizeWorldInfoEntry, parseCharacterCardBuffer } from './card-parser.ts'
 import {
   deleteCastMemberInDir,
   deleteMemoryInDir,
@@ -585,6 +585,40 @@ export class TavernAssetStore {
       const next: TavernCardRecord = {
         ...existing,
         hasAvatar: true,
+        updatedAt: Date.now(),
+      }
+      await atomicWriteFile(join(this.dirs.cards, `${id}.json`), JSON.stringify(next, null, 2))
+      this.invalidateCache(this.dirs.cards)
+      return next
+    })
+  }
+
+  /**
+   * Replace the embedded World Info (`character_book`) entries on an existing card.
+   * @param cardId - Target card identifier.
+   * @param rawEntries - Raw or normalized World Info entries to store.
+   * @returns Updated card record, or `null` when the card does not exist.
+   */
+  async updateCardEmbeddedBook(
+    cardId: string,
+    rawEntries: readonly unknown[],
+  ): Promise<TavernCardRecord | null> {
+    await this.ensureReady()
+    const id = safeId(cardId)
+    return withFileLock(this.fileLocks, join(this.dirs.cards, `${id}.json`), async () => {
+      const existing = await this.getCard(id)
+      if (existing === null) return null
+      const entries = rawEntries.map((raw, idx) => normalizeWorldInfoEntry(raw, idx))
+      const next: TavernCardRecord = {
+        ...existing,
+        data: {
+          ...existing.data,
+          character_book: {
+            ...(existing.data.character_book?.name !== undefined ? { name: existing.data.character_book.name } : {}),
+            entries,
+          },
+        },
+        worldInfoEntries: entries,
         updatedAt: Date.now(),
       }
       await atomicWriteFile(join(this.dirs.cards, `${id}.json`), JSON.stringify(next, null, 2))

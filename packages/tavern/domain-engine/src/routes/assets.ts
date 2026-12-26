@@ -6,6 +6,12 @@
  */
 
 import type { TavernAssetStore } from '@deepseek-ai/dsh-tavern-asset-library'
+import {
+  buildCardV2Json,
+  buildCardV3Json,
+  exportCardToPng,
+  sanitizeCardFilename,
+} from '@deepseek-ai/dsh-tavern-asset-library/card-exporter'
 import { normalizeWorldInfoEntry } from '@deepseek-ai/dsh-tavern-asset-library/card-parser'
 import type {
   TavernPreset,
@@ -330,21 +336,46 @@ export async function handleAssetRoutes(route: TavernRouteContext): Promise<bool
     if (method === 'GET' && segs.length === 3 && seg2 === 'export') {
       const card = await assetStore.getCard(seg1)
       if (card === null) { sendJson(res, 404, { error: 'CARD_NOT_FOUND' }); return true }
-      const exported = {
-        spec: 'chara_card_v2',
-        spec_version: '2.0',
-        data: {
-          ...card.data,
-          name: card.name,
-          creator: card.creator,
-          tags: [...card.tags],
-          first_mes: card.greetings[0] ?? card.data.first_mes,
-          alternate_greetings: card.greetings.slice(1),
-        },
+      const format = (url.searchParams.get('format') ?? 'json').toLowerCase()
+      if (format === 'png') {
+        const avatarBytes = await assetStore.getCardAvatar(seg1)
+        const pngBuf = exportCardToPng(card, avatarBytes !== null ? Buffer.from(avatarBytes) : null)
+        const filename = sanitizeCardFilename(card.name || card.cardId, 'png')
+        res.statusCode = 200
+        res.setHeader('content-type', 'image/png')
+        res.setHeader('content-disposition', `attachment; filename="${filename}"`)
+        res.end(pngBuf)
+        return true
       }
+      const spec = (url.searchParams.get('spec') ?? 'v2').toLowerCase()
+      const exported = spec === 'v3' ? buildCardV3Json(card) : buildCardV2Json(card)
       sendJson(res, 200, {
         filename: `${card.name.replace(/[^\p{L}\p{N}_-]+/gu, '_') || card.cardId}.card.json`,
         card: exported,
+      })
+      return true
+    }
+    if (method === 'PUT' && segs.length === 3 && seg2 === 'embedded-book') {
+      const body = await readBoundedJson(req, res)
+      if (body === null) return true
+      const entries = asOptionalWorldEntries(body['entries'])
+      if (entries === undefined) {
+        sendJson(res, 400, { code: 'BAD_REQUEST', error: 'Invalid field(s): entries' })
+        return true
+      }
+      const updated = await assetStore.updateCardEmbeddedBook(seg1, entries)
+      if (updated === null) { sendJson(res, 404, { error: 'CARD_NOT_FOUND' }); return true }
+      const promoteName = asOptionalString(body['promoteToGlobalBookName'])?.trim()
+      const promotedBook = promoteName
+        ? await assetStore.upsertWorldBook({
+          name: promoteName,
+          enabled: true,
+          entries: updated.worldInfoEntries,
+        })
+        : undefined
+      sendJson(res, 200, {
+        card: updated,
+        ...(promotedBook !== undefined ? { promotedBook } : {}),
       })
       return true
     }

@@ -26,6 +26,10 @@
       "types": "./lib/types/card-parser.d.ts",
       "default": "./lib/types/card-parser.js"
     },
+    "./card-exporter": {
+      "types": "./lib/types/card-exporter.d.ts",
+      "default": "./lib/types/card-exporter.js"
+    },
     "./jsonl": {
       "types": "./lib/types/jsonl.d.ts",
       "default": "./lib/types/jsonl.js"

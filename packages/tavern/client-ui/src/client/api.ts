@@ -212,8 +212,27 @@ export const tavernApi = {
       },
     )).card
   },
-  exportCardJson: async (cardId: string): Promise<{ filename: string; card: Record<string, unknown> }> =>
-    apiRequest<{ filename: string; card: Record<string, unknown> }>(`api/tavern/cards/${encodeURIComponent(cardId)}/export`),
+  exportCardJson: async (
+    cardId: string,
+    spec: 'v2' | 'v3' = 'v2',
+  ): Promise<{ filename: string; card: Record<string, unknown> }> =>
+    apiRequest<{ filename: string; card: Record<string, unknown> }>(
+      `api/tavern/cards/${encodeURIComponent(cardId)}/export${spec === 'v3' ? '?spec=v3' : ''}`,
+    ),
+  cardPngExportUrl: (cardId: string): string =>
+    `./api/tavern/cards/${encodeURIComponent(cardId)}/export?format=png`,
+  updateCardEmbeddedBook: async (
+    cardId: string,
+    entries: readonly unknown[],
+    promoteToGlobalBookName?: string,
+  ): Promise<{ card: TavernCardRecord; promotedBook?: TavernWorldInfoBook }> =>
+    apiRequest(`api/tavern/cards/${encodeURIComponent(cardId)}/embedded-book`, {
+      method: 'PUT',
+      body: JSON.stringify({
+        entries,
+        ...(promoteToGlobalBookName !== undefined ? { promoteToGlobalBookName } : {}),
+      }),
+    }),
   deleteCard: async (cardId: string): Promise<boolean> =>
     (await apiRequest<{ deleted: boolean }>(`api/tavern/cards/${encodeURIComponent(cardId)}`, { method: 'DELETE' })).deleted,
   restoreCard: async (cardId: string): Promise<TavernCardRecord> =>
