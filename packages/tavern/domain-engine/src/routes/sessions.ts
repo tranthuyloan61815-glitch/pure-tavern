@@ -1,0 +1,500 @@
+/**
+ * Session-scoped Pure Tavern `/api/tavern/sessions/:sid/*` HTTP routes.
+ *
+ * @module @deepseek-ai/dsh-tavern-domain-engine/routes/sessions
+ */
+
+import type {} from '@deepseek-ai/dsh-agent-default-model'
+import type {} from '@deepseek-ai/dsh-workspace'
+import { foldSurface, SessionId, SessionSeq, tavernMessageProjections, type SessionEvent } from '@deepseek-ai/dsh-session'
+import { applyMvuCommands, parseInlineMvuCommands, stripMvuProtocolBlocks, toTavernVarMap } from '../mvu-engine.ts'
+import {
+  deriveSessionMvuProjection,
+  findLatestAssistantFloor,
+  indexEventsBySeq,
+  inspectTavernPromptAssembly,
+  resolveFoldedFloorMessage,
+  resolveLatestBackgroundStatus,
+  resolveScenarioForSession,
+  resolveSessionCandidates,
+  resolveSessionGuides,
+  resolveSessionPosture,
+  resolveSessionSettings,
+  resolveSessionTavernAssets,
+  resolveSessionUserName,
+} from '../prompt-assembler.ts'
+import type { TavernVarMap } from '../types.ts'
+import {
+  asOptionalBoolean,
+  asOptionalMemoryKind,
+  asOptionalString,
+  asOptionalStringArray,
+  asString,
+  readBoundedJson,
+  rejectedFields,
+  sendJson,
+  type TavernRouteContext,
+} from './shared.ts'
+
+/** Yield visible folded user/assistant story floors in chronological order. */
+function* iterVisibleRoleplayFloors(
+  events: readonly SessionEvent[],
+): Generator<{ readonly seq: number; readonly role: 'user' | 'assistant'; readonly raw: string }> {
+  const eventBySeq = indexEventsBySeq(events)
+  const folded = foldSurface(events, [...tavernMessageProjections])
+  for (const seq of folded.nodes) {
+    const msg = resolveFoldedFloorMessage(events, folded, seq, eventBySeq)
+    if (msg === undefined || (msg.role !== 'user' && msg.role !== 'assistant')) continue
+    if (msg.role === 'user' && msg.source.kind !== 'user') continue
+    yield {
+      seq,
+      role: msg.role,
+      raw: msg.content.map(c => c.type === 'text' ? c.text : '').join(''),
+    }
+  }
+}
+
+/**
+ * Handle `/api/tavern/sessions/:sid/*` requests.
+ * @param route - Shared per-request context.
+ * @returns `true` when a session route matched, `false` otherwise.
+ */
+export async function handleSessionRoutes(route: TavernRouteContext): Promise<boolean> {
+  const { ctx, assetStore, config, backgroundRunner, req, res, method, url, segs } = route
+  const seg1 = segs[1] ?? ''
+  const seg2 = segs[2] ?? ''
+  const seg3 = segs[3] ?? ''
+
+  // ---- Session-scoped MVU / Memories / Cast / Profile Freeze ----
+  if (segs[0] === 'sessions' && segs.length >= 3) {
+    const sessionId = SessionId(seg1)
+    const resource = seg2
+
+    if (resource === 'mvu') {
+      const session = ctx.sessions.get(sessionId)
+      if (session === undefined) { sendJson(res, 404, { error: 'SESSION_NOT_FOUND' }); return true }
+      // oxlint-disable-next-line typescript/no-deprecated -- 计算实时 MVU 投影视图
+      const events = session.snapshotEvents()
+      const scenario = await resolveScenarioForSession(ctx.get('workspaceRegistry')?.list(), session, assetStore)
+      const assets = await resolveSessionTavernAssets(events, assetStore, scenario)
+      const merged = assets.mergedWorldEntries
+
+      if (method === 'GET') {
+        // The panel needs to know which script this session reads, so it can
+        // show that one rather than whichever the library happens to list
+        // first. The same resolution the turn-stopping hook advances.
+        const script = scenario?.scriptId !== undefined
+          ? await assetStore.getScript(scenario.scriptId)
+          : assets.boundEvent?.data.cardId !== undefined
+            ? await assetStore.getScriptForCard(assets.boundEvent.data.cardId)
+            : null
+        sendJson(res, 200, {
+          ...deriveSessionMvuProjection(events, merged),
+          ...(script !== null ? { scriptId: script.id } : {}),
+        })
+        return true
+      }
+      if (method === 'POST') {
+        const body = await readBoundedJson(req, res)
+        if (body === null) return true
+        // A body carrying neither a script nor a variable tree used to fall
+        // through both branches, leave the tree unchanged, and answer 200 —
+        // so a malformed request looked applied.
+        const hasScript = body['script'] !== undefined
+        const hasVariables = body['variables'] !== undefined
+        if (!hasScript && !hasVariables) {
+          sendJson(res, 400, { code: 'BAD_REQUEST', error: 'script or variables is required' })
+          return true
+        }
+        if (hasScript && typeof body['script'] !== 'string') {
+          sendJson(res, 400, { code: 'BAD_REQUEST', error: 'Invalid field(s): script' })
+          return true
+        }
+        if (hasVariables && (body['variables'] === null || typeof body['variables'] !== 'object' || Array.isArray(body['variables']))) {
+          sendJson(res, 400, { code: 'BAD_REQUEST', error: 'Invalid field(s): variables' })
+          return true
+        }
+        // Read again immediately before deriving: the handler's first read
+        // happened before the body was consumed, so a turn-stopping commit
+        // can land in between and a stale base would drop it.
+        // oxlint-disable-next-line typescript/no-deprecated -- 提交前重读最新事件
+        const fresh = session.snapshotEvents()
+        const freshAssets = await resolveSessionTavernAssets(fresh, assetStore, scenario)
+        const current = deriveSessionMvuProjection(fresh, freshAssets.mergedWorldEntries)
+        let nextVariables: TavernVarMap = current.variables
+        let summary = 'Manual variable update'
+        if (hasScript) {
+          const cmds = parseInlineMvuCommands(body['script'] as string)
+          const applied = applyMvuCommands(current.variables, cmds)
+          nextVariables = applied.nextState
+        } else {
+          nextVariables = toTavernVarMap(body['variables'])
+          summary = asString(body['summary'], summary)
+        }
+        // `toTavernVarMap` always builds a new tree, so the reference the
+        // derivation held never matches.
+        /* v8 ignore next 3 -- a converted tree is always a new object */
+        if (nextVariables === current.variables) {
+          // Nothing to commit; appending an identical tree would grow the log.
+          sendJson(res, 200, { variables: nextVariables, summary })
+          return true
+        }
+        const floor = findLatestAssistantFloor(fresh)
+        const anchorSeq = floor?.targetSeq ?? fresh.at(-1)?.seq ?? SessionSeq(0)
+        const anchorSwipe = floor?.swipeIndex
+        session.append('tavern/state-committed', {
+          targetSeq: anchorSeq,
+          ...(anchorSwipe !== undefined ? { swipeIndex: anchorSwipe } : {}),
+          variables: nextVariables,
+          summary,
+        })
+        sendJson(res, 200, { variables: nextVariables, summary })
+        return true
+      }
+    }
+
+    if (resource === 'memories') {
+      if (method === 'GET') {
+        sendJson(res, 200, { memories: await assetStore.listMemories(sessionId) })
+        return true
+      }
+      if (method === 'POST') {
+        const body = await readBoundedJson(req, res)
+        if (body === null) return true
+        const rejected = rejectedFields(body, [
+          { name: 'id', read: asOptionalString },
+          { name: 'kind', read: asOptionalMemoryKind },
+          { name: 'pinned', read: asOptionalBoolean },
+        ])
+        if (rejected.length > 0) {
+          sendJson(res, 400, { code: 'BAD_REQUEST', error: `Invalid field(s): ${rejected.join(', ')}` })
+          return true
+        }
+        const entry = await assetStore.upsertMemory(sessionId, {
+          ...(typeof body['id'] === 'string' ? { id: body['id'] } : {}),
+          kind: body['kind'] === 'pinned' || body['kind'] === 'summary' ? body['kind'] : 'note',
+          title: asString(body['title'], 'Story Note'),
+          content: asString(body['content']),
+          pinned: Boolean(body['pinned']),
+        })
+        sendJson(res, 200, { memory: entry })
+        return true
+      }
+      if (method === 'DELETE' && segs.length === 4) {
+        const deleted = await assetStore.deleteMemory(sessionId, seg3)
+        sendJson(res, deleted ? 200 : 404, { deleted })
+        return true
+      }
+    }
+
+    if (resource === 'cast') {
+      if (method === 'GET') {
+        sendJson(res, 200, { cast: await assetStore.listCast(sessionId) })
+        return true
+      }
+      if (method === 'POST') {
+        const body = await readBoundedJson(req, res)
+        if (body === null) return true
+        const rejected = rejectedFields(body, [
+          { name: 'id', read: asOptionalString },
+          { name: 'aliases', read: asOptionalStringArray },
+        ])
+        if (rejected.length > 0) {
+          sendJson(res, 400, { code: 'BAD_REQUEST', error: `Invalid field(s): ${rejected.join(', ')}` })
+          return true
+        }
+        const member = await assetStore.upsertCastMember(sessionId, {
+          ...(typeof body['id'] === 'string' ? { id: body['id'] } : {}),
+          name: asString(body['name'], 'NPC'),
+          aliases: Array.isArray(body['aliases']) ? body['aliases'].map(String) : [],
+          roleSummary: asString(body['roleSummary']),
+          motivation: asString(body['motivation']),
+          personality: asString(body['personality']),
+          appearance: asString(body['appearance']),
+          outfit: asString(body['outfit']),
+          speechStyle: asString(body['speechStyle']),
+          relationships: asString(body['relationships']),
+        })
+        sendJson(res, 200, { member })
+        return true
+      }
+      if (method === 'DELETE' && segs.length === 4) {
+        const deleted = await assetStore.deleteCastMember(sessionId, seg3)
+        sendJson(res, deleted ? 200 : 404, { deleted })
+        return true
+      }
+    }
+
+    if (resource === 'guide') {
+      const session = ctx.sessions.get(sessionId)
+      if (session === undefined) { sendJson(res, 404, { error: 'SESSION_NOT_FOUND' }); return true }
+      // oxlint-disable-next-line typescript/no-deprecated -- 读取本局持续 Guide 列表
+      const events = session.snapshotEvents()
+      if (method === 'GET') {
+        sendJson(res, 200, { guides: resolveSessionGuides(events, false) })
+        return true
+      }
+      if (method === 'PUT' || method === 'POST') {
+        const body = await readBoundedJson(req, res)
+        if (body === null) return true
+        // A `guides` field that is not an array used to become an empty list,
+        // which cleared every guide the session had and answered 200.
+        const rawGuides = body['guides']
+        if (rawGuides !== undefined && !Array.isArray(rawGuides)) {
+          sendJson(res, 400, { code: 'BAD_REQUEST', error: 'Invalid field(s): guides' })
+          return true
+        }
+        const rawList = Array.isArray(rawGuides) ? rawGuides : []
+        if (!rawList.every((item): item is Record<string, unknown> => item !== null && typeof item === 'object' && !Array.isArray(item))) {
+          sendJson(res, 400, { code: 'BAD_REQUEST', error: 'Invalid field(s): guides' })
+          return true
+        }
+        const guides = rawList
+          .map((item, idx) => ({
+            id: asString(item['id'], `guide-${Date.now()}-${idx}`),
+            text: asString(item['text']).trim(),
+            enabled: item['enabled'] !== false,
+            createdAt: typeof item['createdAt'] === 'number' ? item['createdAt'] : Date.now(),
+          }))
+          .filter(item => item.text !== '')
+        session.append('tavern/guide-updated', { guides, updatedAt: Date.now() })
+        sendJson(res, 200, { guides })
+        return true
+      }
+    }
+
+    if (resource === 'player-name') {
+      const session = ctx.sessions.get(sessionId)
+      if (session === undefined) { sendJson(res, 404, { error: 'SESSION_NOT_FOUND' }); return true }
+      // oxlint-disable-next-line typescript/no-deprecated -- 读取本局玩家称呼
+      const events = session.snapshotEvents()
+      if (method === 'GET') {
+        sendJson(res, 200, { userName: resolveSessionUserName(events) })
+        return true
+      }
+      if (method === 'PUT' || method === 'PATCH' || method === 'POST') {
+        const body = await readBoundedJson(req, res)
+        if (body === null) return true
+        const userName = asString(body['userName']).trim()
+        if (!userName) { sendJson(res, 400, { code: 'BAD_REQUEST', error: 'userName is required' }); return true }
+        session.append('tavern/player-updated', { userName, updatedAt: Date.now() })
+        sendJson(res, 200, { userName })
+        return true
+      }
+    }
+
+    if (resource === 'prompt-preview' && method === 'GET') {
+      const session = ctx.sessions.get(sessionId)
+      if (session === undefined) { sendJson(res, 404, { error: 'SESSION_NOT_FOUND' }); return true }
+      const scenario = await resolveScenarioForSession(ctx.get('workspaceRegistry')?.list(), session, assetStore)
+      const activeAgentModel = ctx.get('agents')?.get(session.id)?.model.current()
+        ?? ctx.get('agentDefaultModel')?.currentSelection()
+      const draftUserMessage = url.searchParams.get('draft') ?? undefined
+      const previewLimitParam = url.searchParams.get('previewLimit')
+      const parsedPreviewLimit = previewLimitParam === null ? undefined : Number(previewLimitParam)
+      const previewLimit = parsedPreviewLimit !== undefined
+        && Number.isFinite(parsedPreviewLimit)
+        && parsedPreviewLimit >= 0
+        && parsedPreviewLimit <= 2_000_000
+        ? parsedPreviewLimit
+        : undefined
+      const preview = await inspectTavernPromptAssembly({
+        session,
+        assetStore,
+        config,
+        scenario,
+        ...(draftUserMessage !== undefined && draftUserMessage.trim() !== '' ? { draftUserMessage } : {}),
+        ...(previewLimit !== undefined ? { previewLimit } : {}),
+        ...(activeAgentModel !== undefined ? {
+          activeModel: {
+            provider: activeAgentModel.provider,
+            model: activeAgentModel.model,
+            ...(activeAgentModel.reasoningEffort !== undefined
+              ? { reasoningEffort: activeAgentModel.reasoningEffort }
+              : {}),
+          },
+        } : {}),
+      })
+      sendJson(res, 200, { preview })
+      return true
+    }
+
+    if (resource === 'background' && method === 'GET') {
+      const session = ctx.sessions.get(sessionId)
+      if (session === undefined) { sendJson(res, 404, { error: 'SESSION_NOT_FOUND' }); return true }
+      // oxlint-disable-next-line typescript/no-deprecated -- 聚合本局候选项、人物姿势与后台状态
+      const events = session.snapshotEvents()
+      const cand = resolveSessionCandidates(events)
+      sendJson(res, 200, {
+        candidates: cand.candidates,
+        candidatesTargetSeq: cand.targetSeq,
+        candidatesGuidance: cand.guidance,
+        posture: resolveSessionPosture(events),
+        statuses: resolveLatestBackgroundStatus(events),
+        settings: resolveSessionSettings(events),
+      })
+      return true
+    }
+
+    if (resource === 'candidates' && method === 'POST') {
+      const session = ctx.sessions.get(sessionId)
+      if (session === undefined) { sendJson(res, 404, { error: 'SESSION_NOT_FOUND' }); return true }
+      // The plugin always constructs a runner and passes it in.
+      /* v8 ignore next -- the plugin entry always supplies a runner */
+      if (backgroundRunner === undefined) { sendJson(res, 503, { error: 'BACKGROUND_UNAVAILABLE' }); return true }
+      const body = await readBoundedJson(req, res)
+      if (body === null) return true
+      const guidance = typeof body['guidance'] === 'string' ? body['guidance'] : undefined
+      const candidates = await backgroundRunner.generateCandidates(session, { guidance })
+      sendJson(res, 200, { candidates })
+      return true
+    }
+
+    if (resource === 'settlement' && segs[3] === 'retry' && method === 'POST') {
+      const session = ctx.sessions.get(sessionId)
+      if (session === undefined) { sendJson(res, 404, { error: 'SESSION_NOT_FOUND' }); return true }
+      // The plugin always constructs a runner and passes it in.
+      /* v8 ignore next -- the plugin entry always supplies a runner */
+      if (backgroundRunner === undefined) { sendJson(res, 503, { error: 'BACKGROUND_UNAVAILABLE' }); return true }
+      await backgroundRunner.runSettlement(session)
+      sendJson(res, 200, { ok: true })
+      return true
+    }
+
+    if (resource === 'settings' && (method === 'PATCH' || method === 'PUT' || method === 'POST')) {
+      const session = ctx.sessions.get(sessionId)
+      if (session === undefined) { sendJson(res, 404, { error: 'SESSION_NOT_FOUND' }); return true }
+      const body = await readBoundedJson(req, res)
+      if (body === null) return true
+      const readMvuInjectMode = (v: unknown): 'summary' | 'display-only' | undefined =>
+        v === 'summary' || v === 'display-only' ? v : undefined
+      const readPromptMode = (v: unknown): 'full' | 'high-freedom' | 'minimal' | undefined =>
+        v === 'full' || v === 'high-freedom' || v === 'minimal' ? v : undefined
+      const readBackgroundModel = (v: unknown): { readonly provider: string; readonly model: string } | null | undefined => {
+        if (v === null) return null
+        if (v !== undefined && typeof v === 'object' && !Array.isArray(v)) {
+          const rec = v as Record<string, unknown>
+          if (typeof rec['provider'] === 'string' && typeof rec['model'] === 'string') {
+            return { provider: rec['provider'], model: rec['model'] }
+          }
+        }
+        return undefined
+      }
+      const rejected = rejectedFields(body, [
+        { name: 'autoCandidates', read: asOptionalBoolean },
+        { name: 'mvuInjectMode', read: readMvuInjectMode },
+        { name: 'promptMode', read: readPromptMode },
+        { name: 'injectWorldInfo', read: asOptionalBoolean },
+        { name: 'injectPreset', read: asOptionalBoolean },
+        { name: 'injectPosture', read: asOptionalBoolean },
+        { name: 'injectGuides', read: asOptionalBoolean },
+        { name: 'backgroundModel', read: readBackgroundModel },
+      ])
+      if (rejected.length > 0) {
+        sendJson(res, 400, { code: 'BAD_REQUEST', error: `Invalid field(s): ${rejected.join(', ')}` })
+        return true
+      }
+      const autoCandidates = asOptionalBoolean(body['autoCandidates'])
+      const mvuInjectMode = readMvuInjectMode(body['mvuInjectMode'])
+      const promptMode = readPromptMode(body['promptMode'])
+      const injectWorldInfo = asOptionalBoolean(body['injectWorldInfo'])
+      const injectPreset = asOptionalBoolean(body['injectPreset'])
+      const injectPosture = asOptionalBoolean(body['injectPosture'])
+      const injectGuides = asOptionalBoolean(body['injectGuides'])
+      const backgroundModel = readBackgroundModel(body['backgroundModel'])
+      session.append('tavern/settings-updated', {
+        ...(autoCandidates !== undefined ? { autoCandidates } : {}),
+        ...(mvuInjectMode !== undefined ? { mvuInjectMode } : {}),
+        ...(promptMode !== undefined ? { promptMode } : {}),
+        ...(injectWorldInfo !== undefined ? { injectWorldInfo } : {}),
+        ...(injectPreset !== undefined ? { injectPreset } : {}),
+        ...(injectPosture !== undefined ? { injectPosture } : {}),
+        ...(injectGuides !== undefined ? { injectGuides } : {}),
+        ...(backgroundModel !== undefined ? { backgroundModel } : {}),
+        updatedAt: Date.now(),
+      })
+      // oxlint-disable-next-line typescript/no-deprecated -- 返回更新后的完整设置快照
+      sendJson(res, 200, { settings: resolveSessionSettings(session.snapshotEvents()) })
+      return true
+    }
+
+    if (resource === 'export-story' && method === 'GET') {
+      const session = ctx.sessions.get(sessionId)
+      if (session === undefined) { sendJson(res, 404, { error: 'SESSION_NOT_FOUND' }); return true }
+      // oxlint-disable-next-line typescript/no-deprecated -- 导出纯净故事 Markdown
+      const events = session.snapshotEvents()
+      const scenario = await resolveScenarioForSession(ctx.get('workspaceRegistry')?.list(), session, assetStore)
+      const assets = await resolveSessionTavernAssets(events, assetStore, scenario)
+      const charName = assets.card?.name ?? scenario?.title ?? 'Character'
+      const userName = resolveSessionUserName(events)
+      const paragraphs: string[] = [`# ${scenario?.title ?? charName}\n`]
+      for (const floor of iterVisibleRoleplayFloors(events)) {
+        const withoutReminder = floor.raw
+          .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/gi, '')
+          // Line-bounded on purpose: `[\s\S]*$` under the multiline flag let
+          // `$` match any line end, so the greedy run swallowed the whole
+          // message and a user turn carrying this preamble exported empty.
+          .replace(/^Time sampled while preparing turn.*$/gim, '')
+        const clean = (floor.role === 'assistant' ? stripMvuProtocolBlocks(withoutReminder) : withoutReminder).trim()
+        if (!clean) continue
+        paragraphs.push(`**${floor.role === 'user' ? userName : charName}:**\n\n${clean}`)
+      }
+      const markdown = paragraphs.join('\n\n---\n\n') + '\n'
+      const safeTitle = (scenario?.title ?? charName).replace(/[\\/:*?"<>|]+/g, '_')
+      sendJson(res, 200, { filename: `${safeTitle}.md`, markdown })
+      return true
+    }
+
+    if (resource === 'history-search' && method === 'GET') {
+      const session = ctx.sessions.get(sessionId)
+      if (session === undefined) { sendJson(res, 404, { error: 'SESSION_NOT_FOUND' }); return true }
+      const q = (url.searchParams.get('q') ?? '').trim().toLowerCase()
+      const rawLimit = Number(url.searchParams.get('limit') ?? '20')
+      const limit = Number.isFinite(rawLimit) ? Math.min(50, Math.max(1, Math.floor(rawLimit))) : 20
+      // oxlint-disable-next-line typescript/no-deprecated -- 按需检索本局可见楼层正文
+      const events = session.snapshotEvents()
+      const matches: Array<{ floor: number; seq: number; role: string; snippet: string }> = []
+      let floorNo = 0
+      for (const floor of iterVisibleRoleplayFloors(events)) {
+        floorNo += 1
+        const clean = (floor.role === 'assistant' ? stripMvuProtocolBlocks(floor.raw) : floor.raw).trim()
+        if (!clean) continue
+        if (q !== '') {
+          const idx = clean.toLowerCase().indexOf(q)
+          if (idx < 0) continue
+          const start = Math.max(0, idx - 60)
+          const end = Math.min(clean.length, idx + q.length + 140)
+          matches.push({
+            floor: floorNo,
+            seq: floor.seq,
+            role: floor.role,
+            snippet: (start > 0 ? '…' : '') + clean.slice(start, end) + (end < clean.length ? '…' : ''),
+          })
+        } else {
+          matches.push({
+            floor: floorNo,
+            seq: floor.seq,
+            role: floor.role,
+            snippet: clean.length > 180 ? `${clean.slice(0, 180)}…` : clean,
+          })
+        }
+      }
+      sendJson(res, 200, {
+        totalFloors: floorNo,
+        matches: matches.reverse().slice(0, limit),
+      })
+      return true
+    }
+
+    if (resource === 'profile' && segs[3] === 'freeze' && method === 'POST') {
+      const body = await readBoundedJson(req, res)
+      if (body === null) return true
+      const forceEnable = typeof body['enabled'] === 'boolean' ? body['enabled'] : undefined
+      const snapshot = await assetStore.freezeUserProfileForSession(sessionId, forceEnable)
+      sendJson(res, 200, { snapshot })
+      return true
+    }
+  }
+
+  return false
+}

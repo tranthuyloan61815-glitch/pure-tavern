@@ -1,0 +1,96 @@
+/**
+ * STscript slash-command and SSRF-safe host AI assist HTTP sub-routes for Pure Tavern.
+ *
+ * @module @deepseek-ai/dsh-tavern-domain-engine/routes/actions
+ */
+
+import { SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
+import type {} from '@deepseek-ai/dsh-api-workspace-controller'
+import { executeSlashCommand } from '../macro-slash.ts'
+import { applyMvuCommands } from '../mvu-engine.ts'
+import {
+  deriveSessionMvuProjection,
+  findLatestAssistantFloor,
+  resolveScenarioForSession,
+  resolveSessionTavernAssets,
+} from '../prompt-assembler.ts'
+import type { TavernVarMap } from '../types.ts'
+import {
+  asString,
+  readBoundedJson,
+  runHostLlmPrompt,
+  sendJson,
+  type TavernRouteContext,
+} from './shared.ts'
+
+/**
+ * Handle `POST /api/tavern/slash` and `POST /api/tavern/ai/assist`.
+ * @param route - Shared per-request route context.
+ * @returns `true` when a route matched, `false` otherwise.
+ */
+export async function handleActionRoutes(route: TavernRouteContext): Promise<boolean> {
+  const { ctx, assetStore, config, req, res, method, segs } = route
+
+  // ---- STscript Slash Command Execution ----
+  if (method === 'POST' && segs.length === 1 && segs[0] === 'slash') {
+    const body = await readBoundedJson(req, res)
+    if (body === null) return true
+    const line = asString(body['command'])
+    const sessionId = typeof body['sessionId'] === 'string' && body['sessionId'] ? SessionId(body['sessionId']) : undefined
+    const session = sessionId ? ctx.sessions.get(sessionId) : undefined
+    let currentVars: TavernVarMap = {}
+    let slashAnchorSeq = SessionSeq(0)
+    let slashAnchorSwipe: number | undefined
+    if (session !== undefined) {
+      // oxlint-disable-next-line typescript/no-deprecated -- 读取当前 MVU 快照供命令执行
+      const events = session.snapshotEvents()
+      const scenario = await resolveScenarioForSession(ctx.get('workspaceRegistry')?.list(), session, assetStore)
+      const assets = await resolveSessionTavernAssets(events, assetStore, scenario)
+      currentVars = deriveSessionMvuProjection(events, assets.mergedWorldEntries).variables
+      const slashFloor = findLatestAssistantFloor(events)
+      slashAnchorSeq = slashFloor?.targetSeq ?? events.at(-1)?.seq ?? SessionSeq(0)
+      slashAnchorSwipe = slashFloor?.swipeIndex
+    }
+    const result = executeSlashCommand(line, currentVars)
+    if (session !== undefined && result.varOps.length > 0) {
+      const applied = applyMvuCommands(currentVars, result.varOps)
+      if (applied.changes.length > 0) {
+        session.append('tavern/state-committed', {
+          targetSeq: slashAnchorSeq,
+          ...(slashAnchorSwipe !== undefined ? { swipeIndex: slashAnchorSwipe } : {}),
+          variables: applied.nextState,
+          summary: `STscript: ${line.slice(0, 80)}`,
+        })
+      }
+    }
+    sendJson(res, 200, { result })
+    return true
+  }
+
+  // ---- SSRF-Safe Host AI Background Assist ----
+  if (method === 'POST' && segs.length === 2 && segs[0] === 'ai' && segs[1] === 'assist') {
+    const body = await readBoundedJson(req, res)
+    if (body === null) return true
+    if ('llmConfig' in body || 'baseUrl' in body || 'apiKey' in body || 'endpoint' in body) {
+      sendJson(res, 400, {
+        code: 'SSRF_DISALLOWED',
+        error: 'Arbitrary external llmConfig / baseUrl / endpoint overrides are forbidden; host ctx.llm is enforced.',
+      })
+      return true
+    }
+    const task = asString(body['task'], 'summarize')
+    const input = asString(body['input'])
+    if (!input.trim()) {
+      sendJson(res, 400, { code: 'BAD_REQUEST', error: 'input is required' })
+      return true
+    }
+    const systemPrompt = task === 'cast'
+      ? 'Extract an NPC profile JSON (name, roleSummary, personality, speechStyle, appearance) concisely.'
+      : 'Summarize the key plot beats, relationship shifts, and active facts concisely.'
+    const text = await runHostLlmPrompt(ctx, config, systemPrompt, input)
+    sendJson(res, 200, { text })
+    return true
+  }
+
+  return false
+}
