@@ -27,6 +27,11 @@ import {
   importLibraryBackup,
 } from '../scenario-bundle.ts'
 import {
+  createBuiltinThemePresets,
+  sanitizeTavernCustomCss,
+  sanitizeThemeVariables,
+} from '../theme-presets.ts'
+import {
   asOptionalBoolean,
   asOptionalNumber,
   asOptionalNumberArray,
@@ -586,6 +591,10 @@ export async function handleAssetRoutes(route: TavernRouteContext): Promise<bool
       sendJson(res, 200, { themes: await assetStore.listThemes() })
       return true
     }
+    if (method === 'GET' && segs.length === 2 && seg1 === 'presets') {
+      sendJson(res, 200, { presets: createBuiltinThemePresets() })
+      return true
+    }
     if (method === 'POST' && segs.length === 1) {
       const body = await readBoundedJson(req, res)
       if (body === null) return true
@@ -602,15 +611,24 @@ export async function handleAssetRoutes(route: TavernRouteContext): Promise<bool
         sendJson(res, 400, { code: 'BAD_REQUEST', error: `Invalid field(s): ${rejected.join(', ')}` })
         return true
       }
+      const cssResult = typeof body['customCss'] === 'string'
+        ? sanitizeTavernCustomCss(body['customCss'])
+        : undefined
+      const safeVariables = themeVariables !== undefined ? sanitizeThemeVariables(themeVariables) : undefined
       const theme = await assetStore.upsertTheme({
         name,
         ...(typeof body['id'] === 'string' ? { id: body['id'] } : {}),
-        ...(typeof body['customCss'] === 'string' ? { customCss: body['customCss'] } : {}),
+        ...(cssResult !== undefined ? { customCss: cssResult.css } : {}),
         ...(active !== undefined ? { active } : {}),
         ...(themeMode !== undefined ? { mode: themeMode } : {}),
-        ...(themeVariables !== undefined ? { variables: themeVariables } : {}),
+        ...(safeVariables !== undefined ? { variables: safeVariables } : {}),
       })
-      sendJson(res, 200, { theme })
+      sendJson(res, 200, {
+        theme,
+        ...(cssResult !== undefined && cssResult.blockedPatterns.length > 0
+          ? { blockedCssPatterns: cssResult.blockedPatterns }
+          : {}),
+      })
       return true
     }
     if (method === 'DELETE' && segs.length === 2) {

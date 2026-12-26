@@ -136,6 +136,11 @@ export function applyTavernThemeToDocument(theme: TavernThemeRecord): void {
     }
   }
   root.dataset[APPLIED_THEME_VARIABLES] = next.join(' ')
+  if (theme.variables['--tavern-reader-mode'] === 'novel') {
+    root.dataset['tavernReaderMode'] = 'novel'
+  } else {
+    delete root.dataset['tavernReaderMode']
+  }
   const styleId = 'dsh-tavern-theme-custom'
   let styleEl = document.getElementById(styleId) as HTMLStyleElement | null
   if (theme.customCss && theme.customCss.trim() !== '') {
@@ -163,6 +168,7 @@ export function clearTavernThemeFromDocument(): void {
     root.style.removeProperty(key)
   }
   root.dataset[APPLIED_THEME_VARIABLES] = ''
+  delete root.dataset['tavernReaderMode']
   document.getElementById('dsh-tavern-theme-custom')?.remove()
 }
 
@@ -288,6 +294,8 @@ export const tavernApi = {
 
   listThemes: async (): Promise<TavernThemeRecord[]> =>
     (await apiRequest<{ themes: TavernThemeRecord[] }>('api/tavern/themes')).themes,
+  listThemePresets: async (): Promise<TavernThemeRecord[]> =>
+    (await apiRequest<{ presets: TavernThemeRecord[] }>('api/tavern/themes/presets')).presets,
   upsertTheme: async (theme: Partial<TavernThemeRecord> & { name: string }): Promise<TavernThemeRecord> =>
     (await apiRequest<{ theme: TavernThemeRecord }>('api/tavern/themes', { method: 'POST', body: JSON.stringify(theme) })).theme,
   deleteTheme: async (themeId: string): Promise<boolean> =>
