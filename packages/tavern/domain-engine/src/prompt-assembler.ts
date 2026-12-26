@@ -567,6 +567,89 @@ export interface MacroVarOpsCommit {
   readonly charName: string
 }
 
+/**
+ * Collect session-scoped assembly state in one linear pass over `events`
+ * instead of scanning the full log separately for settings, timed state,
+ * completed turns, guides, and posture.
+ */
+function scanSessionAssemblyState(events: readonly SessionEvent[]): {
+  readonly settings: TavernSessionSettings
+  readonly prevTimed: TavernWorldTimedState | undefined
+  readonly completedAssistantTurns: number
+  readonly latestGuides: readonly { readonly id: string; readonly text: string; readonly enabled: boolean; readonly createdAt: number }[]
+  readonly posture: TavernPostureSnapshot | null
+} {
+  let autoCandidates = true
+  let mvuInjectMode: 'summary' | 'display-only' = 'summary'
+  let promptMode: 'full' | 'high-freedom' | 'minimal' = 'full'
+  let injectWorldInfo = true
+  let injectPreset = true
+  let injectPosture = true
+  let injectGuides = true
+  let injectWritingSkills: boolean | undefined
+  let backgroundModel: { readonly provider: string; readonly model: string } | null | undefined
+  let prevTimed: TavernWorldTimedState | undefined
+  let completedAssistantTurns = 0
+  let latestGuides: readonly { readonly id: string; readonly text: string; readonly enabled: boolean; readonly createdAt: number }[] = []
+  let posture: TavernPostureSnapshot | null = null
+
+  for (const event of events) {
+    switch (event.type) {
+      case 'tavern/settings-updated':
+        if (typeof event.data.autoCandidates === 'boolean') autoCandidates = event.data.autoCandidates
+        if (event.data.mvuInjectMode === 'summary' || event.data.mvuInjectMode === 'display-only') {
+          mvuInjectMode = event.data.mvuInjectMode
+        }
+        if (
+          event.data.promptMode === 'full'
+          || event.data.promptMode === 'high-freedom'
+          || event.data.promptMode === 'minimal'
+        ) {
+          promptMode = event.data.promptMode
+        }
+        if (typeof event.data.injectWorldInfo === 'boolean') injectWorldInfo = event.data.injectWorldInfo
+        if (typeof event.data.injectPreset === 'boolean') injectPreset = event.data.injectPreset
+        if (typeof event.data.injectPosture === 'boolean') injectPosture = event.data.injectPosture
+        if (typeof event.data.injectGuides === 'boolean') injectGuides = event.data.injectGuides
+        if (typeof event.data.injectWritingSkills === 'boolean') injectWritingSkills = event.data.injectWritingSkills
+        if (event.data.backgroundModel !== undefined) backgroundModel = event.data.backgroundModel
+        break
+      case 'tavern/world-timed-state':
+        prevTimed = { turn: event.data.turn, entries: event.data.entries }
+        break
+      case 'assistant/message':
+        if (event.surfaceOp === 'append') completedAssistantTurns += 1
+        break
+      case 'tavern/guide-updated':
+        latestGuides = event.data.guides
+        break
+      case 'tavern/posture-updated':
+        posture = event.data
+        break
+      default:
+        break
+    }
+  }
+
+  return {
+    settings: {
+      autoCandidates,
+      mvuInjectMode,
+      promptMode,
+      injectWorldInfo,
+      injectPreset,
+      injectPosture,
+      injectGuides,
+      ...(injectWritingSkills !== undefined ? { injectWritingSkills } : {}),
+      ...(backgroundModel !== undefined ? { backgroundModel } : {}),
+    },
+    prevTimed,
+    completedAssistantTurns,
+    latestGuides,
+    posture,
+  }
+}
+
 /** Diagnostic snapshot emitted by `assembleTavernMessages` without duplicating asset/WI resolution. */
 export interface TavernAssemblyDiagnostic {
   readonly assets: ActiveTavernRuntimeAssets
@@ -633,13 +716,22 @@ export async function assembleTavernMessages(opts: {
     ? buildSlicedTranscript(events, opts.settlement)
     : { messages: opts.baseMessages }
 
-  // Harness runtime snapshots are user-role messages injected by the host, not
-  // roleplay turns; keep them out of the model-facing transcript.
-  const rawTranscript = sliced.messages.filter(isRoleplayTurn)
-  // Committed system and developer messages another plugin contributed to the log.
-  // They precede the roleplay prompt, so the model reads them as standing context.
-  const inheritedSystemMessages = sliced.messages.filter(m => m.role === 'system' || m.role === 'developer')
-  const sessionSettings = resolveSessionSettings(events)
+  // Partition the transcript and extract recent texts in one pass instead of
+  // multiple filter/map loops over long conversations.
+  const rawTranscript: Message[] = []
+  const recentTexts: string[] = []
+  const inheritedSystemMessages: Message[] = []
+  for (const msg of sliced.messages) {
+    if (isRoleplayTurn(msg)) {
+      rawTranscript.push(msg)
+      recentTexts.push(extractMessageText(msg))
+    } else if (msg.role === 'system' || msg.role === 'developer') {
+      inheritedSystemMessages.push(msg)
+    }
+  }
+
+  const scanned = scanSessionAssemblyState(events)
+  const sessionSettings = scanned.settings
   const isMinimal = sessionSettings.promptMode === 'minimal'
   const effectiveWorldInfo = !isMinimal && sessionSettings.injectWorldInfo
   const effectivePreset = !isMinimal && sessionSettings.injectPreset
@@ -649,8 +741,7 @@ export async function assembleTavernMessages(opts: {
   const effectiveMvu = sessionSettings.promptMode === 'full' && sessionSettings.mvuInjectMode !== 'display-only'
   const effectiveMemoryCast = !isMinimal
 
-  const recentTexts = rawTranscript.map(extractMessageText)
-  const prevTimed = resolveWorldTimedState(events)
+  const prevTimed = scanned.prevTimed
   let candidateWorldEntries = effectiveWorldInfo ? mergedWorldEntries : []
   if (effectiveWorldInfo && candidateWorldEntries.length > opts.config.prescreenThreshold && opts.prescreenWorldInfo !== undefined) {
     const keptIds = await opts.prescreenWorldInfo(candidateWorldEntries, recentTexts)
@@ -659,12 +750,7 @@ export async function assembleTavernMessages(opts: {
       candidateWorldEntries = candidateWorldEntries.filter(e => e.constant || keptSet.has(e.id))
     }
   }
-  let completedAssistantTurns = 0
-  for (const event of events) {
-    if (event.type === 'assistant/message' && event.surfaceOp === 'append') {
-      completedAssistantTurns += 1
-    }
-  }
+  const completedAssistantTurns = scanned.completedAssistantTurns
   const wi = evaluateWorldInfo({
     entries: candidateWorldEntries,
     messages: recentTexts,
@@ -709,8 +795,10 @@ export async function assembleTavernMessages(opts: {
       ? opts.assetStore.listWritingSkills()
       : Promise.resolve([]),
   ])
-  const activeGuides = effectiveGuides ? resolveSessionGuides(events, true) : []
-  const posture = effectivePosture ? resolveSessionPosture(events) : null
+  const activeGuides = effectiveGuides
+    ? scanned.latestGuides.filter(g => g.enabled && g.text.trim() !== '')
+    : []
+  const posture = effectivePosture ? scanned.posture : null
 
   // 稳定前缀部分仅包含开局冻结的用户偏好，避免每轮动态内容变动破坏 KV/Prompt 缓存。
   const stablePrefixBlocks: string[] = []
