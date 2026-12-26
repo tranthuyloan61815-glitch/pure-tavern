@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { TavernScriptRecord } from '@deepseek-ai/dsh-tavern-asset-library/types'
@@ -11,6 +11,7 @@ import type {
 } from '@deepseek-ai/dsh-tavern-domain-engine/types'
 import { tavernApi } from './api.ts'
 import type { TAVERN_UI_NS, TavernUiKey } from './locales.ts'
+import { MvuVariableTree } from './MvuVariableTree.tsx'
 import css from './tavern-ui.module.css'
 
 /** Background settlement status values mapped to their localized labels. */
@@ -43,39 +44,10 @@ type TavernMvuProps = PropsRuntime<'sidebar.right.pane.tab'>
   & InjectFace<TavernMvuInjected>
   & PropsLocale<typeof TAVERN_UI_NS>
 
-function flattenVariables(obj: Record<string, unknown>, prefix = '$'): Array<{ path: string; value: string }> {
-  const rows: Array<{ path: string; value: string }> = []
-  for (const [k, v] of Object.entries(obj)) {
-    const nextPath = `${prefix}.${k}`
-    if (v !== null && typeof v === 'object' && !Array.isArray(v)) {
-      rows.push(...flattenVariables(v as Record<string, unknown>, nextPath))
-    } else {
-      rows.push({ path: nextPath, value: JSON.stringify(v) })
-    }
-  }
-  return rows
-}
-
 function readSessionNavParam(params: unknown): SessionId | undefined {
   if (params === null || typeof params !== 'object' || !('sessionId' in params)) return undefined
   const val = (params as { readonly sessionId?: SessionId | undefined }).sessionId
   return typeof val === 'string' ? val : undefined
-}
-
-const PERCENT_PATH_SEGMENT = new RegExp(
-  '(?:^(?:hp|mp|sp|san|percent|percentage|exp|favorability|affection|'
-  + '好感|好感度|体力|生命|魔力|精神|理智|经验|进度|血|饱腹|心情|士气|忠诚|信任)$)'
-  + '|(?:percent|percentage|好感度?|体力|生命|魔力|精神|理智|经验|进度|饱腹|心情|士气|忠诚|信任)$',
-  'iu',
-)
-
-/** Return the 0–100 meter value only when the leaf variable name explicitly names a percentage-like gauge. */
-function meterPercentForRow(path: string, valueText: string): number | null {
-  const leaf = (path.split('.').pop() ?? path).replaceAll(/[()（）[\]]/gu, '').trim()
-  if (!PERCENT_PATH_SEGMENT.test(leaf)) return null
-  const num = Number(valueText)
-  if (!Number.isFinite(num) || num < 0 || num > 100) return null
-  return num
 }
 
 /** Build compact diagnostic lines for the outbound prompt preview summary and modal. */
@@ -318,20 +290,6 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, listBack
       setLoading(false)
     }
   }, [activeSessionId, reload, slashInput, t])
-
-  const flatRows = useMemo(
-    () => (projection?.variables ? flattenVariables(projection.variables) : []),
-    [projection?.variables],
-  )
-  const meterRows = useMemo(() => flatRows
-    .map((row) => {
-      const num = meterPercentForRow(row.path, row.value)
-      if (num === null) return null
-      const segments = row.path.split('.')
-      const label = segments[segments.length - 1] ?? row.path
-      return { path: row.path, label, percent: Math.round(num), value: row.value }
-    })
-    .filter((item): item is NonNullable<typeof item> => item !== null), [flatRows])
 
   const loadFullPromptPreview = async (): Promise<void> => {
     setPromptFullLoading(true)
@@ -607,43 +565,7 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, listBack
           {projection?.summary !== undefined && projection.summary !== '' && (
             <div className={css.statusCallout}>{t('status.receiptTitle')}: {projection.summary}</div>
           )}
-          {flatRows.length === 0
-            ? <div className={css.statusLine}>{t('mvu.empty')}</div>
-            : (
-              <>
-                {meterRows.length > 0 && (
-                  <div className={css.mvuMeterGrid}>
-                    {meterRows.map(m => (
-                      <div key={m.path} className={css.mvuMeter}>
-                        <div className={css.mvuMeterRow}>
-                          <span className={css.mvuMeterLabel}>{m.label}</span>
-                          <span className={css.mvuMeterVal}>{m.value} / 100</span>
-                        </div>
-                        <div className={css.mvuMeterTrack}>
-                          <div className={css.mvuMeterFill} style={{ width: `${String(m.percent)}%` }} />
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-                <table className={css.varTable}>
-                  <thead>
-                    <tr>
-                      <th>{t('mvu.colPath')}</th>
-                      <th>{t('mvu.colValue')}</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {flatRows.map(row => (
-                      <tr key={row.path}>
-                        <td className={css.varKey}>{row.path}</td>
-                        <td className={css.varVal}>{row.value}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </>
-            )}
+          <MvuVariableTree variables={projection?.variables} t={t} />
         </div>
 
         {/* 5. 剧本进度 */}
