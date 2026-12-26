@@ -1,8 +1,10 @@
 import { parseSillyTavernChat } from '@deepseek-ai/dsh-tavern-asset-library/jsonl'
 import type {
+  TavernAuthorsNote,
   TavernCardRecord,
   TavernCardSummary,
   TavernCastMember,
+  TavernContextBudget,
   TavernMemoryEntry,
   TavernPreset,
   TavernPresetSampling,
@@ -445,6 +447,24 @@ export const tavernApi = {
     }),
   getSessionRadar: async (sessionId: string): Promise<TavernSessionRadar> =>
     apiRequest<TavernSessionRadar>(`api/tavern/sessions/${encodeURIComponent(sessionId)}/radar`),
+  getAuthorsNote: async (sessionId: string): Promise<TavernAuthorsNote> =>
+    (await apiRequest<{ authorsNote: TavernAuthorsNote }>(
+      `api/tavern/sessions/${encodeURIComponent(sessionId)}/authors-note`,
+    )).authorsNote,
+  updateAuthorsNote: async (sessionId: string, patch: Partial<TavernAuthorsNote>): Promise<TavernAuthorsNote> =>
+    (await apiRequest<{ authorsNote: TavernAuthorsNote }>(
+      `api/tavern/sessions/${encodeURIComponent(sessionId)}/authors-note`,
+      { method: 'PATCH', body: JSON.stringify(patch) },
+    )).authorsNote,
+  getContextBudget: async (sessionId: string): Promise<TavernContextBudget> =>
+    (await apiRequest<{ contextBudget: TavernContextBudget }>(
+      `api/tavern/sessions/${encodeURIComponent(sessionId)}/context-budget`,
+    )).contextBudget,
+  updateContextBudget: async (sessionId: string, patch: Partial<TavernContextBudget>): Promise<TavernContextBudget> =>
+    (await apiRequest<{ contextBudget: TavernContextBudget }>(
+      `api/tavern/sessions/${encodeURIComponent(sessionId)}/context-budget`,
+      { method: 'PATCH', body: JSON.stringify(patch) },
+    )).contextBudget,
   searchSessionHistory: async (sessionId: string, query: string, limit = 20): Promise<{
     readonly totalFloors: number
     readonly matches: readonly {

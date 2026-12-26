@@ -30,6 +30,7 @@ import { evaluateWritingSkills, mergeWithBuiltinWritingSkills } from '../writing
 import {
   asOptionalBoolean,
   asOptionalMemoryKind,
+  asOptionalNumber,
   asOptionalString,
   asOptionalStringArray,
   asString,
@@ -676,6 +677,97 @@ export async function handleSessionRoutes(route: TavernRouteContext): Promise<bo
       const snapshot = await assetStore.freezeUserProfileForSession(sessionId, forceEnable)
       sendJson(res, 200, { snapshot })
       return true
+    }
+
+    if (resource === 'authors-note') {
+      if (method === 'GET') {
+        const cfg = await assetStore.getSessionConfig(sessionId)
+        sendJson(res, 200, {
+          authorsNote: cfg?.authorsNote ?? {
+            content: '',
+            enabled: false,
+            depth: 4,
+            role: 'system',
+            interval: 1,
+            position: 'in_chat',
+            updatedAt: 0,
+          },
+        })
+        return true
+      }
+      if (method === 'PATCH' || method === 'PUT') {
+        const body = await readBoundedJson(req, res)
+        if (body === null) return true
+        const bad = rejectedFields(body, [
+          { name: 'content', read: asOptionalString },
+          { name: 'enabled', read: asOptionalBoolean },
+          { name: 'depth', read: asOptionalNumber },
+          { name: 'interval', read: asOptionalNumber },
+          { name: 'role', read: v => (v === 'system' || v === 'user' || v === 'assistant' ? v : undefined) },
+          { name: 'position', read: v => (v === 'in_chat' || v === 'before_scenario' || v === 'after_scenario' ? v : undefined) },
+        ])
+        if (bad.length > 0) {
+          sendJson(res, 400, { code: 'BAD_REQUEST', error: `Invalid field(s): ${bad.join(', ')}` })
+          return true
+        }
+        const role = body['role']
+        const position = body['position']
+        const updated = await assetStore.updateSessionConfig(sessionId, {
+          authorsNote: {
+            ...(typeof body['content'] === 'string' ? { content: body['content'] } : {}),
+            ...(typeof body['enabled'] === 'boolean' ? { enabled: body['enabled'] } : {}),
+            ...(typeof body['depth'] === 'number' ? { depth: body['depth'] } : {}),
+            ...(typeof body['interval'] === 'number' ? { interval: body['interval'] } : {}),
+            ...(role === 'system' || role === 'user' || role === 'assistant' ? { role } : {}),
+            ...(position === 'in_chat' || position === 'before_scenario' || position === 'after_scenario' ? { position } : {}),
+          },
+        })
+        sendJson(res, 200, { authorsNote: updated.authorsNote })
+        return true
+      }
+    }
+
+    if (resource === 'context-budget') {
+      if (method === 'GET') {
+        const cfg = await assetStore.getSessionConfig(sessionId)
+        sendJson(res, 200, {
+          contextBudget: cfg?.contextBudget ?? {
+            maxContextTokens: 0,
+            reserveResponseTokens: 1024,
+            worldInfoBudgetRatio: 0.25,
+            memoryBudgetRatio: 0.15,
+            trimStrategy: 'keep_greeting_and_tail',
+          },
+        })
+        return true
+      }
+      if (method === 'PATCH' || method === 'PUT') {
+        const body = await readBoundedJson(req, res)
+        if (body === null) return true
+        const bad = rejectedFields(body, [
+          { name: 'maxContextTokens', read: asOptionalNumber },
+          { name: 'reserveResponseTokens', read: asOptionalNumber },
+          { name: 'worldInfoBudgetRatio', read: asOptionalNumber },
+          { name: 'memoryBudgetRatio', read: asOptionalNumber },
+          { name: 'trimStrategy', read: v => (v === 'oldest_first' || v === 'keep_greeting_and_tail' ? v : undefined) },
+        ])
+        if (bad.length > 0) {
+          sendJson(res, 400, { code: 'BAD_REQUEST', error: `Invalid field(s): ${bad.join(', ')}` })
+          return true
+        }
+        const trimStrategy = body['trimStrategy']
+        const updated = await assetStore.updateSessionConfig(sessionId, {
+          contextBudget: {
+            ...(typeof body['maxContextTokens'] === 'number' ? { maxContextTokens: body['maxContextTokens'] } : {}),
+            ...(typeof body['reserveResponseTokens'] === 'number' ? { reserveResponseTokens: body['reserveResponseTokens'] } : {}),
+            ...(typeof body['worldInfoBudgetRatio'] === 'number' ? { worldInfoBudgetRatio: body['worldInfoBudgetRatio'] } : {}),
+            ...(typeof body['memoryBudgetRatio'] === 'number' ? { memoryBudgetRatio: body['memoryBudgetRatio'] } : {}),
+            ...(trimStrategy === 'oldest_first' || trimStrategy === 'keep_greeting_and_tail' ? { trimStrategy } : {}),
+          },
+        })
+        sendJson(res, 200, { contextBudget: updated.contextBudget })
+        return true
+      }
     }
   }
 

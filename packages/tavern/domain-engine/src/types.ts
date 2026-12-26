@@ -182,6 +182,18 @@ export interface TavernWritingSkillActivationDetail {
   readonly matchedTriggers: readonly string[]
 }
 
+/** Budget utilization & trimming telemetry produced during prompt assembly. */
+export interface TavernPromptBudgetSummary {
+  readonly maxContextTokens: number
+  readonly availableInputTokens: number
+  readonly usedTokens: number
+  readonly utilization: number
+  readonly trimmedFloorsCount: number
+  readonly droppedWorldInfoIds: readonly string[]
+  readonly droppedMemoryIds: readonly string[]
+  readonly authorsNoteInjected: boolean
+}
+
 /** 供客户端调试区展示的出站请求结构与采样参数快照（不含敏感正文与密钥）。 */
 export interface TavernPromptPreview {
   readonly presetId: string
@@ -190,6 +202,8 @@ export interface TavernPromptPreview {
   readonly promptMode: TavernPromptMode
   readonly trailingSystemCount: number
   readonly damperTriggered: boolean
+  readonly authorsNoteInjected?: boolean | undefined
+  readonly budgetSummary?: TavernPromptBudgetSummary | undefined
   readonly provider?: string | undefined
   readonly model?: string | undefined
   readonly sampling: {

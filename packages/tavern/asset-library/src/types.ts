@@ -439,6 +439,41 @@ export interface TavernSessionProfileSnapshot {
   readonly frozenAt: number
 }
 
+/** Floating Author's Note injected relative to chat tail or scenario anchor. */
+export interface TavernAuthorsNote {
+  readonly content: string
+  readonly enabled: boolean
+  readonly depth: number
+  readonly role: 'system' | 'user' | 'assistant'
+  readonly interval: number
+  readonly position: 'in_chat' | 'before_scenario' | 'after_scenario'
+  readonly updatedAt: number
+}
+
+/** Context window budget & deterministic trimming rules for long sessions. */
+export interface TavernContextBudget {
+  /** Max prompt + response context window in tokens (`0` disables budget trimming). */
+  readonly maxContextTokens: number
+  /** Tokens reserved for the assistant's completion. */
+  readonly reserveResponseTokens: number
+  /** Fraction of available input tokens allocated to World Info (0.05..0.8). */
+  readonly worldInfoBudgetRatio: number
+  /** Fraction of available input tokens allocated to session memories (0.05..0.5). */
+  readonly memoryBudgetRatio: number
+  /** How chat history is trimmed when over budget. */
+  readonly trimStrategy: 'oldest_first' | 'keep_greeting_and_tail'
+}
+
+/** Per-session persisted rich configuration (Author's Note, Context Budget, etc.). */
+export interface TavernSessionConfigRecord {
+  readonly sessionId: string
+  readonly authorsNote?: TavernAuthorsNote | undefined
+  readonly contextBudget?: TavernContextBudget | undefined
+  readonly autoRecallRelevantFloors?: boolean | undefined
+  readonly autoRecallTopK?: number | undefined
+  readonly updatedAt: number
+}
+
 /** One parsed message from an upstream SillyTavern `.jsonl` or `.json` chat export. */
 export interface TavernClassicMessage {
   readonly name: string

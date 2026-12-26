@@ -13,19 +13,31 @@ import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { atomicWriteFile, readJsonSafe, replaceOrAppend, safeId, withFileLock } from './store-io.ts'
 import type {
+  TavernAuthorsNote,
   TavernCastMember,
+  TavernContextBudget,
   TavernMemoryEntry,
   TavernProfileAnswer,
+  TavernSessionConfigRecord,
   TavernSessionProfileSnapshot,
   TavernUserProfile,
 } from './types.ts'
 
-/** Directories backing per-session memories, cast sheets, and user profiles. */
+/** Directories backing per-session memories, cast sheets, user profiles, and session configs. */
 export type SessionAssetDirs = {
   readonly memories: string
   readonly cast: string
   readonly profile: string
   readonly sessionProfiles: string
+  readonly sessionConfigs: string
+}
+
+/** Patch payload for updating per-session configuration (`null` clears optional sections). */
+export interface SessionConfigPatch {
+  readonly authorsNote?: { readonly [K in keyof TavernAuthorsNote]?: TavernAuthorsNote[K] | undefined } | null | undefined
+  readonly contextBudget?: { readonly [K in keyof TavernContextBudget]?: TavernContextBudget[K] | undefined } | null | undefined
+  readonly autoRecallRelevantFloors?: boolean | undefined
+  readonly autoRecallTopK?: number | undefined
 }
 
 /** Per-path read-modify-write queue owned by the store instance. */
@@ -305,4 +317,108 @@ export async function getSessionUserProfileInDir(
   sessionId: string,
 ): Promise<TavernSessionProfileSnapshot | null> {
   return readJsonSafe<TavernSessionProfileSnapshot>(join(dirs.sessionProfiles, `${safeId(sessionId)}.json`))
+}
+
+/**
+ * Read the persisted session configuration record (Author's Note, Context Budget, etc.).
+ * @param dirs - Directories backing the session assets.
+ * @param sessionId - Session identifier used to derive the file stem.
+ * @returns The stored session config record, or `null` when none exists.
+ */
+export async function getSessionConfigInDir(
+  dirs: SessionAssetDirs,
+  sessionId: string,
+): Promise<TavernSessionConfigRecord | null> {
+  return readJsonSafe<TavernSessionConfigRecord>(join(dirs.sessionConfigs, `${safeId(sessionId)}.json`))
+}
+
+/**
+ * Merge a partial update into a session's persisted configuration record.
+ * @param dirs - Directories backing the session assets.
+ * @param fileLocks - Per-path read-modify-write queue.
+ * @param sessionId - Session identifier used to derive the file stem.
+ * @param patch - Fields to merge or clear.
+ * @returns The updated session configuration record.
+ */
+export async function updateSessionConfigInDir(
+  dirs: SessionAssetDirs,
+  fileLocks: FileLocks,
+  sessionId: string,
+  patch: SessionConfigPatch,
+): Promise<TavernSessionConfigRecord> {
+  const filePath = join(dirs.sessionConfigs, `${safeId(sessionId)}.json`)
+  return withFileLock(fileLocks, filePath, async () => {
+    const existing = await getSessionConfigInDir(dirs, sessionId)
+    const now = Date.now()
+    let nextNote = existing?.authorsNote
+    if (patch.authorsNote === null) {
+      nextNote = undefined
+    } else if (patch.authorsNote !== undefined) {
+      const baseNote: TavernAuthorsNote = existing?.authorsNote ?? {
+        content: '',
+        enabled: true,
+        depth: 4,
+        role: 'system',
+        interval: 1,
+        position: 'in_chat',
+        updatedAt: now,
+      }
+      const rawDepth = patch.authorsNote.depth ?? baseNote.depth
+      const rawInterval = patch.authorsNote.interval ?? baseNote.interval
+      const rawRole = patch.authorsNote.role ?? baseNote.role
+      const rawPos = patch.authorsNote.position ?? baseNote.position
+      nextNote = {
+        content: typeof patch.authorsNote.content === 'string' ? patch.authorsNote.content : baseNote.content,
+        enabled: typeof patch.authorsNote.enabled === 'boolean' ? patch.authorsNote.enabled : baseNote.enabled,
+        depth: Number.isFinite(rawDepth) ? Math.max(0, Math.min(100, Math.floor(rawDepth))) : baseNote.depth,
+        role: rawRole,
+        interval: Number.isFinite(rawInterval) ? Math.max(1, Math.min(50, Math.floor(rawInterval))) : baseNote.interval,
+        position: rawPos,
+        updatedAt: now,
+      }
+    }
+
+    let nextBudget = existing?.contextBudget
+    if (patch.contextBudget === null) {
+      nextBudget = undefined
+    } else if (patch.contextBudget !== undefined) {
+      const baseBudget: TavernContextBudget = existing?.contextBudget ?? {
+        maxContextTokens: 0,
+        reserveResponseTokens: 1024,
+        worldInfoBudgetRatio: 0.25,
+        memoryBudgetRatio: 0.15,
+        trimStrategy: 'keep_greeting_and_tail',
+      }
+      const maxCtx = patch.contextBudget.maxContextTokens ?? baseBudget.maxContextTokens
+      const reserve = patch.contextBudget.reserveResponseTokens ?? baseBudget.reserveResponseTokens
+      const wiRatio = patch.contextBudget.worldInfoBudgetRatio ?? baseBudget.worldInfoBudgetRatio
+      const memRatio = patch.contextBudget.memoryBudgetRatio ?? baseBudget.memoryBudgetRatio
+      const strategy = patch.contextBudget.trimStrategy ?? baseBudget.trimStrategy
+      nextBudget = {
+        maxContextTokens: Number.isFinite(maxCtx) ? Math.max(0, Math.floor(maxCtx)) : baseBudget.maxContextTokens,
+        reserveResponseTokens: Number.isFinite(reserve) ? Math.max(0, Math.floor(reserve)) : baseBudget.reserveResponseTokens,
+        worldInfoBudgetRatio: Number.isFinite(wiRatio) ? Math.min(0.8, Math.max(0.05, wiRatio)) : baseBudget.worldInfoBudgetRatio,
+        memoryBudgetRatio: Number.isFinite(memRatio) ? Math.min(0.5, Math.max(0.05, memRatio)) : baseBudget.memoryBudgetRatio,
+        trimStrategy: strategy,
+      }
+    }
+
+    const nextAutoRecall = patch.autoRecallRelevantFloors !== undefined
+      ? patch.autoRecallRelevantFloors
+      : existing?.autoRecallRelevantFloors
+    const nextTopK = patch.autoRecallTopK !== undefined
+      ? Math.max(1, Math.min(10, Math.floor(patch.autoRecallTopK)))
+      : existing?.autoRecallTopK
+
+    const next: TavernSessionConfigRecord = {
+      sessionId,
+      ...(nextNote !== undefined ? { authorsNote: nextNote } : {}),
+      ...(nextBudget !== undefined ? { contextBudget: nextBudget } : {}),
+      ...(nextAutoRecall !== undefined ? { autoRecallRelevantFloors: nextAutoRecall } : {}),
+      ...(nextTopK !== undefined ? { autoRecallTopK: nextTopK } : {}),
+      updatedAt: now,
+    }
+    await atomicWriteFile(filePath, JSON.stringify(next, null, 2))
+    return next
+  })
 }

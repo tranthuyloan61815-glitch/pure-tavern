@@ -664,6 +664,13 @@ export interface SlashCommandResult {
   readonly systemNotice: string
   readonly varOps: readonly MvuCommand[]
   readonly triggers: readonly string[]
+  readonly authorsNotePatch?: {
+    readonly content?: string | undefined
+    readonly enabled?: boolean | undefined
+    readonly depth?: number | undefined
+    readonly interval?: number | undefined
+    readonly role?: 'system' | 'user' | 'assistant' | undefined
+  } | undefined
 }
 
 /**
@@ -685,6 +692,13 @@ export function executeSlashCommand(
   const outputs: string[] = []
   const varOps: MvuCommand[] = []
   const triggers: string[] = []
+  let authorsNotePatch: {
+    content?: string
+    enabled?: boolean
+    depth?: number
+    interval?: number
+    role?: 'system' | 'user' | 'assistant'
+  } | undefined
   let systemNotice = ''
   let pipe = ''
 
@@ -750,15 +764,56 @@ export function executeSlashCommand(
     } else if (cmd === 'trigger') {
       triggers.push(arg || 'next')
       outputs.push(`Trigger: ${arg || 'next'}`)
+    } else if (cmd === 'an' || cmd === 'authorsnote' || cmd === 'note') {
+      const lowered = arg.toLowerCase()
+      const nextPatch = authorsNotePatch ?? {}
+      if (lowered === 'off' || lowered === 'disable') {
+        nextPatch.enabled = false
+        authorsNotePatch = nextPatch
+        outputs.push('Author\'s Note disabled')
+      } else if (lowered === 'on' || lowered === 'enable') {
+        nextPatch.enabled = true
+        authorsNotePatch = nextPatch
+        outputs.push('Author\'s Note enabled')
+      } else if (lowered === 'clear') {
+        nextPatch.content = ''
+        nextPatch.enabled = false
+        authorsNotePatch = nextPatch
+        outputs.push('Author\'s Note cleared')
+      } else if (/^depth\s*=\s*(\d+)$/iu.test(arg)) {
+        const d = Number(/^depth\s*=\s*(\d+)$/iu.exec(arg)?.[1] ?? 4)
+        nextPatch.depth = Math.max(0, Math.min(100, d))
+        authorsNotePatch = nextPatch
+        outputs.push(`Author's Note depth = ${String(nextPatch.depth)}`)
+      } else if (/^interval\s*=\s*(\d+)$/iu.test(arg)) {
+        const iv = Number(/^interval\s*=\s*(\d+)$/iu.exec(arg)?.[1] ?? 1)
+        nextPatch.interval = Math.max(1, Math.min(50, iv))
+        authorsNotePatch = nextPatch
+        outputs.push(`Author's Note interval = ${String(nextPatch.interval)}`)
+      } else if (/^role\s*=\s*(system|user|assistant)$/iu.test(arg)) {
+        const r = (/^role\s*=\s*(system|user|assistant)$/iu.exec(arg)?.[1] ?? 'system').toLowerCase()
+        if (r === 'system' || r === 'user' || r === 'assistant') {
+          nextPatch.role = r
+          authorsNotePatch = nextPatch
+          outputs.push(`Author's Note role = ${r}`)
+        }
+      } else if (arg) {
+        nextPatch.content = arg
+        nextPatch.enabled = true
+        authorsNotePatch = nextPatch
+        pipe = arg
+        outputs.push(`Author's Note updated (${String(arg.length)} chars)`)
+      }
     }
   }
 
   return {
-    handled: outputs.length > 0 || varOps.length > 0 || triggers.length > 0 || pipe !== '',
+    handled: outputs.length > 0 || varOps.length > 0 || triggers.length > 0 || authorsNotePatch !== undefined || pipe !== '',
     output: outputs.join('\n'),
     pipe,
     systemNotice,
     varOps,
     triggers,
+    ...(authorsNotePatch !== undefined ? { authorsNotePatch } : {}),
   }
 }

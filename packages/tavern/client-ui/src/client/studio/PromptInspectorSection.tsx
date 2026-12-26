@@ -118,7 +118,50 @@ export function PromptInspectorSection({
                 ? t('inspector.trailingSystemOk')
                 : t('inspector.trailingSystemWarn', { count: String(preview.trailingSystemCount) })}
             </span>
+            {preview.authorsNoteInjected === true && (
+              <span className={css.scenarioTag} data-testid="inspector-an-active">
+                {t('inspector.authorsNoteActive')}
+              </span>
+            )}
           </div>
+
+          {preview.budgetSummary !== undefined && preview.budgetSummary.maxContextTokens > 0 && (
+            <div className={css.mvuMeter} data-testid="inspector-budget-bar">
+              <div className={css.mvuMeterRow}>
+                <span className={css.mvuMeterLabel}>{t('inspector.budgetTitle')}</span>
+                <span className={css.mvuMeterVal}>
+                  {t('inspector.budgetUsage', {
+                    used: String(preview.budgetSummary.usedTokens),
+                    avail: String(preview.budgetSummary.availableInputTokens),
+                    percent: String(Math.min(999, Math.round(preview.budgetSummary.utilization * 100))),
+                  })}
+                </span>
+              </div>
+              <div
+                className={css.mvuMeterTrack}
+                role="progressbar"
+                aria-label={t('inspector.budgetTitle')}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={Math.min(100, Math.round(preview.budgetSummary.utilization * 100))}
+              >
+                <div
+                  className={css.mvuMeterFill}
+                  style={{ width: `${String(Math.min(100, Math.round(preview.budgetSummary.utilization * 100)))}%` }}
+                />
+              </div>
+              {preview.budgetSummary.trimmedFloorsCount > 0 && (
+                <div className={css.statusLine}>
+                  {t('inspector.trimmedFloors', { count: String(preview.budgetSummary.trimmedFloorsCount) })}
+                </div>
+              )}
+              {preview.budgetSummary.droppedWorldInfoIds.length > 0 && (
+                <div className={css.statusLine}>
+                  {t('inspector.droppedWorld', { count: String(preview.budgetSummary.droppedWorldInfoIds.length) })}
+                </div>
+              )}
+            </div>
+          )}
 
           <div className={css.sectionTitle}>{t('inspector.breakdownTitle')}</div>
           <div className={css.mvuMeterGrid}>

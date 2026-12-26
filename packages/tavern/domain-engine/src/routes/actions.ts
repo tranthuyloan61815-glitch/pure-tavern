@@ -63,6 +63,9 @@ export async function handleActionRoutes(route: TavernRouteContext): Promise<boo
         })
       }
     }
+    if (session !== undefined && result.authorsNotePatch !== undefined) {
+      await assetStore.updateSessionConfig(session.id, { authorsNote: result.authorsNotePatch })
+    }
     sendJson(res, 200, { result })
     return true
   }

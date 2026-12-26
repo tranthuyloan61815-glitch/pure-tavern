@@ -17,13 +17,16 @@ import {
   deleteCastMemberInDir,
   deleteMemoryInDir,
   freezeUserProfileInDir,
+  getSessionConfigInDir,
   getSessionUserProfileInDir,
   getUserProfileInDir,
   listCastInDir,
   listMemoriesInDir,
+  updateSessionConfigInDir,
   updateUserProfileInDir,
   upsertCastMemberInDir,
   upsertMemoryInDir,
+  type SessionConfigPatch,
 } from './session-assets-store.ts'
 import { assertStemFree, atomicWriteFile, readJsonListing, readJsonSafe, safeId, withFileLock } from './store-io.ts'
 import {
@@ -46,6 +49,7 @@ import {
   type TavernScenarioProfile,
   type TavernScriptChunk,
   type TavernScriptRecord,
+  type TavernSessionConfigRecord,
   type TavernSessionProfileSnapshot,
   type TavernThemeRecord,
   type TavernUserProfile,
@@ -269,6 +273,7 @@ export class TavernAssetStore {
     readonly cast: string
     readonly profile: string
     readonly sessionProfiles: string
+    readonly sessionConfigs: string
   }
 
   private initialized = false
@@ -292,6 +297,7 @@ export class TavernAssetStore {
       cast: join(rootDir, 'cast'),
       profile: join(rootDir, 'profile'),
       sessionProfiles: join(rootDir, 'session-profiles'),
+      sessionConfigs: join(rootDir, 'session-configs'),
     }
   }
 
@@ -1149,6 +1155,18 @@ export class TavernAssetStore {
   async getSessionUserProfile(sessionId: string): Promise<TavernSessionProfileSnapshot | null> {
     await this.ensureReady()
     return getSessionUserProfileInDir(this.dirs, sessionId)
+  }
+
+  /** Read the persisted session configuration record (Author's Note, Context Budget, etc.). */
+  async getSessionConfig(sessionId: string): Promise<TavernSessionConfigRecord | null> {
+    await this.ensureReady()
+    return getSessionConfigInDir(this.dirs, sessionId)
+  }
+
+  /** Update or merge a session's persisted configuration record. */
+  async updateSessionConfig(sessionId: string, patch: SessionConfigPatch): Promise<TavernSessionConfigRecord> {
+    await this.ensureReady()
+    return updateSessionConfigInDir(this.dirs, this.fileLocks, sessionId, patch)
   }
 
   // ---- Pure Tavern 剧本档案管理 ----

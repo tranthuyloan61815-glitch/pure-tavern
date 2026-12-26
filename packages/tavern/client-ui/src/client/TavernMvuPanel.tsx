@@ -104,6 +104,13 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, listBack
   >([])
   const [loading, setLoading] = useState(false)
   const [errorText, setErrorText] = useState<string | null>(null)
+  const [anOpen, setAnOpen] = useState(false)
+  const [anLoaded, setAnLoaded] = useState(false)
+  const [anContent, setAnContent] = useState('')
+  const [anEnabled, setAnEnabled] = useState(false)
+  const [anDepth, setAnDepth] = useState(4)
+  const [anInterval, setAnInterval] = useState(1)
+  const [anStatus, setAnStatus] = useState<string | null>(null)
   const reloadSeq = useRef(0)
 
   const reload = useCallback(async () => {
@@ -147,9 +154,48 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, listBack
   }, [activeSessionId, t])
 
   useEffect(() => {
+    setAnLoaded(false)
+    setAnStatus(null)
     void reload()
     return () => { reloadSeq.current += 1 }
   }, [reload])
+
+  const loadAuthorsNote = async () => {
+    if (anLoaded) return
+    try {
+      const note = await tavernApi.getAuthorsNote(activeSessionId)
+      setAnContent(note.content)
+      setAnEnabled(note.enabled)
+      setAnDepth(note.depth)
+      setAnInterval(note.interval)
+      setAnLoaded(true)
+    } catch {
+      // Keep default form values if route is unavailable
+    }
+  }
+
+  const saveAuthorsNote = async () => {
+    setLoading(true)
+    setErrorText(null)
+    setAnStatus(null)
+    try {
+      const saved = await tavernApi.updateAuthorsNote(activeSessionId, {
+        content: anContent,
+        enabled: anEnabled,
+        depth: anDepth,
+        interval: anInterval,
+      })
+      setAnContent(saved.content)
+      setAnEnabled(saved.enabled)
+      setAnDepth(saved.depth)
+      setAnInterval(saved.interval)
+      setAnStatus(t('authorsNote.saved'))
+    } catch (error: unknown) {
+      setErrorText(error instanceof Error ? error.message : String(error))
+    } finally {
+      setLoading(false)
+    }
+  }
 
   // The model directory is optional: without it the picker still offers the
   // default route, so a failure here never blocks the rest of the panel.
@@ -415,6 +461,73 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, listBack
                   ))}
                 </select>
               </label>
+              {settings.promptMode !== 'minimal' && (
+                <details
+                  className={css.detailsDisclosure}
+                  onToggle={(e) => {
+                    const isOpen = e.currentTarget.open
+                    setAnOpen(isOpen)
+                    if (isOpen) void loadAuthorsNote()
+                  }}
+                >
+                  <summary className={css.detailsSummary}>{t('authorsNote.title')}</summary>
+                  {anOpen && (
+                    <div className={css.cardGrid} data-testid="authors-note-editor">
+                      <label className={css.toggleRow}>
+                        <input
+                          type="checkbox"
+                          checked={anEnabled}
+                          onChange={(e) => { setAnEnabled(e.target.checked) }}
+                        />
+                        <span>{t('authorsNote.enabled')}</span>
+                      </label>
+                      <textarea
+                        className={css.textarea}
+                        rows={3}
+                        value={anContent}
+                        aria-label={t('authorsNote.title')}
+                        placeholder={t('authorsNote.placeholder')}
+                        onChange={(e) => { setAnContent(e.target.value) }}
+                      />
+                      <div className={css.row}>
+                        <label className={css.controlRow}>
+                          <span className={css.controlLabel}>{t('authorsNote.depthLabel')}</span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={100}
+                            className={css.input}
+                            style={{ width: '64px' }}
+                            value={anDepth}
+                            onChange={(e) => { setAnDepth(Math.max(0, Number(e.target.value) || 0)) }}
+                          />
+                        </label>
+                        <label className={css.controlRow}>
+                          <span className={css.controlLabel}>{t('authorsNote.intervalLabel')}</span>
+                          <input
+                            type="number"
+                            min={1}
+                            max={50}
+                            className={css.input}
+                            style={{ width: '64px' }}
+                            value={anInterval}
+                            onChange={(e) => { setAnInterval(Math.max(1, Number(e.target.value) || 1)) }}
+                          />
+                        </label>
+                        <button
+                          type="button"
+                          className={`${css.btn} ${css.btnPrimary}`}
+                          disabled={loading}
+                          onClick={() => { void saveAuthorsNote() }}
+                        >
+                          {t('authorsNote.saveBtn')}
+                        </button>
+                      </div>
+                      {anStatus !== null && <div className={css.statusLine}>{anStatus}</div>}
+                    </div>
+                  )}
+                </details>
+              )}
               {settings.promptMode !== 'minimal' && (
                 <details className={css.detailsDisclosure}>
                   <summary className={css.detailsSummary}>{t('status.fineInjectTitle')}</summary>

@@ -235,4 +235,36 @@ describe('PromptInspectorSection', () => {
     expect(container.querySelector('[role="alert"]')?.textContent).toBe('预览失败')
     expect(container.textContent).not.toContain(zh['inspector.breakdownTitle'])
   })
+
+  it('renders budget progress bar and Author\'s Note active badge when budgetSummary is returned', async () => {
+    stubFetch(() => jsonResponse(preview({
+      authorsNoteInjected: true,
+      budgetSummary: {
+        maxContextTokens: 4096,
+        availableInputTokens: 3072,
+        usedTokens: 1536,
+        utilization: 0.5,
+        trimmedFloorsCount: 4,
+        droppedWorldInfoIds: ['wi-low-1', 'wi-low-2'],
+        droppedMemoryIds: [],
+        authorsNoteInjected: true,
+      },
+    })))
+    const { container } = renderSection()
+
+    await act(async () => {
+      fireEvent.click(buttonByText(container, zh['inspector.simulateBtn']))
+      await Promise.resolve()
+    })
+
+    await waitFor(() => {
+      expect(container.querySelector('[data-testid="inspector-budget-bar"]')).not.toBeNull()
+    })
+    expect(container.querySelector('[data-testid="inspector-an-active"]')?.textContent).toBe(zh['inspector.authorsNoteActive'])
+    expect(container.textContent).toContain('1536')
+    expect(container.textContent).toContain('3072')
+    expect(container.textContent).toContain('50%')
+    expect(container.textContent).toContain('4')
+    expect(container.textContent).toContain('2')
+  })
 })

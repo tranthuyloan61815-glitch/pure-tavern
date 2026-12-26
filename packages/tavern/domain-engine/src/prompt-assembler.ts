@@ -49,6 +49,14 @@ import {
   mergeWorldInfoEntries,
 } from './preset-engine.ts'
 import { applyTavernRegex } from './regex-engine.ts'
+import {
+  applyHistoryTokenBudget,
+  applyMemoriesBudget,
+  applyWorldInfoBudget,
+  buildBudgetSummary,
+  computeAvailableInputTokens,
+  shouldInjectAuthorsNote,
+} from './prompt-budget.ts'
 import { evaluateWritingSkills, mergeWithBuiltinWritingSkills } from './writing-skills.ts'
 import type {
   MvuCommand,
@@ -56,6 +64,7 @@ import type {
   TavernBackgroundTaskStatus,
   TavernCandidateItem,
   TavernPostureSnapshot,
+  TavernPromptBudgetSummary,
   TavernPromptPreview,
   TavernPromptPreviewMessage,
   TavernSessionMvuProjection,
@@ -669,6 +678,8 @@ export interface TavernAssemblyDiagnostic {
   readonly mesExampleChars: number
   readonly postHistoryChars: number
   readonly damperTriggered: boolean
+  readonly authorsNoteInjected: boolean
+  readonly budgetSummary?: TavernPromptBudgetSummary | undefined
 }
 
 /** Assemble full dynamic Pure Tavern messages for `agent/assemble-request`. */
@@ -751,7 +762,28 @@ export async function assembleTavernMessages(opts: {
     }
   }
   const completedAssistantTurns = scanned.completedAssistantTurns
-  const wi = evaluateWorldInfo({
+  const [scriptBlock, frozenProfile, rawMemories, cast, storedWritingSkills, sessionConfig] = await Promise.all([
+    !isMinimal
+      ? (scenario?.scriptId
+        ? opts.assetStore.buildScriptPromptBlockById(scenario.scriptId)
+        : boundEvent !== undefined
+          ? opts.assetStore.buildScriptPromptBlock(boundEvent.data.cardId)
+          : Promise.resolve(''))
+      : Promise.resolve(''),
+    !isMinimal ? opts.assetStore.getSessionUserProfile(opts.session.id) : Promise.resolve(null),
+    effectiveMemoryCast ? opts.assetStore.listMemories(opts.session.id) : Promise.resolve([]),
+    effectiveMemoryCast ? opts.assetStore.listCast(opts.session.id) : Promise.resolve([]),
+    !isMinimal && typeof opts.assetStore.listWritingSkills === 'function'
+      ? opts.assetStore.listWritingSkills()
+      : Promise.resolve([]),
+    typeof opts.assetStore.getSessionConfig === 'function'
+      ? opts.assetStore.getSessionConfig(opts.session.id)
+      : Promise.resolve(null),
+  ])
+
+  const contextBudget = !isMinimal ? sessionConfig?.contextBudget : undefined
+  const availableInputTokens = computeAvailableInputTokens(contextBudget)
+  let wi = evaluateWorldInfo({
     entries: candidateWorldEntries,
     messages: recentTexts,
     // The asset store fills both fields when a preset omits them, so the
@@ -768,6 +800,27 @@ export async function assembleTavernMessages(opts: {
     turn: completedAssistantTurns,
     config: opts.config,
   })
+  let droppedWorldInfoIds: readonly string[] = []
+  if (availableInputTokens > 0 && contextBudget !== undefined && wi.activatedIds.length > 0) {
+    const wiBudgetTokens = Math.max(64, Math.floor(availableInputTokens * contextBudget.worldInfoBudgetRatio))
+    const activeSet = new Set(wi.activatedIds)
+    const activatedEntries = candidateWorldEntries.filter(entry => activeSet.has(entry.id))
+    const budgetedWi = applyWorldInfoBudget(activatedEntries, wiBudgetTokens)
+    if (budgetedWi.droppedIds.length > 0) {
+      droppedWorldInfoIds = budgetedWi.droppedIds
+      wi = evaluateWorldInfo({
+        entries: budgetedWi.kept,
+        messages: recentTexts,
+        scanDepth: preset.wiScanDepth ?? opts.config.defaultScanDepth,
+        recursive: false,
+        charName,
+        userName,
+        timedState: prevTimed,
+        turn: completedAssistantTurns,
+        config: opts.config,
+      })
+    }
+  }
   opts.onTimedState?.(wi.nextTimedState, prevTimed)
 
   const mvuProj = deriveSessionMvuProjection(events, mergedWorldEntries)
@@ -780,21 +833,14 @@ export async function assembleTavernMessages(opts: {
     mvuContextLines.push(`[Variable Update Protocol (<UpdateVariable>)]\n${mvuRules}`)
   }
 
-  const [scriptBlock, frozenProfile, memories, cast, storedWritingSkills] = await Promise.all([
-    !isMinimal
-      ? (scenario?.scriptId
-        ? opts.assetStore.buildScriptPromptBlockById(scenario.scriptId)
-        : boundEvent !== undefined
-          ? opts.assetStore.buildScriptPromptBlock(boundEvent.data.cardId)
-          : Promise.resolve(''))
-      : Promise.resolve(''),
-    !isMinimal ? opts.assetStore.getSessionUserProfile(opts.session.id) : Promise.resolve(null),
-    effectiveMemoryCast ? opts.assetStore.listMemories(opts.session.id) : Promise.resolve([]),
-    effectiveMemoryCast ? opts.assetStore.listCast(opts.session.id) : Promise.resolve([]),
-    !isMinimal && typeof opts.assetStore.listWritingSkills === 'function'
-      ? opts.assetStore.listWritingSkills()
-      : Promise.resolve([]),
-  ])
+  let memories = rawMemories
+  let droppedMemoryIds: readonly string[] = []
+  if (availableInputTokens > 0 && contextBudget !== undefined && memories.length > 0) {
+    const memBudgetTokens = Math.max(64, Math.floor(availableInputTokens * contextBudget.memoryBudgetRatio))
+    const budgetedMem = applyMemoriesBudget(memories, memBudgetTokens)
+    memories = budgetedMem.kept
+    droppedMemoryIds = budgetedMem.droppedIds
+  }
   const activeGuides = effectiveGuides
     ? scanned.latestGuides.filter(g => g.enabled && g.text.trim() !== '')
     : []
@@ -877,9 +923,22 @@ export async function assembleTavernMessages(opts: {
     ? evaluateNarrativeDamper(extractMessageText(lastUserMsg), userName, opts.config)
     : undefined
 
+  const authorsNote = !isMinimal ? sessionConfig?.authorsNote : undefined
+  const authorsNoteInjected = shouldInjectAuthorsNote(authorsNote, completedAssistantTurns)
+  const expandedAuthorsNote = authorsNoteInjected && authorsNote !== undefined
+    ? applyPromptRegex(expandDynamicMacros(authorsNote.content, {
+      charName,
+      userName,
+      vars: mvuProj.variables,
+    })).trim()
+    : ''
+  const authorsNoteBlock = expandedAuthorsNote !== '' ? `[Author's Note]\n${expandedAuthorsNote}` : ''
+
   const scenarioText = [
+    authorsNote?.position === 'before_scenario' && authorsNoteBlock ? authorsNoteBlock : '',
     scenario?.synopsis.trim() ? `[Scenario Synopsis: ${scenario.title}]\n${scenario.synopsis.trim()}` : '',
     card?.data.scenario ?? '',
+    authorsNote?.position === 'after_scenario' && authorsNoteBlock ? authorsNoteBlock : '',
   ].filter(Boolean).join('\n\n')
 
   const activePreset = effectivePreset
@@ -921,7 +980,7 @@ export async function assembleTavernMessages(opts: {
   // same history on every step, so letting an older message's `{{.counter++}}`
   // collect a mutation would apply it once per step.
   const lastIdx = rawTranscript.length - 1
-  const historyOut: Message[] = rawTranscript.map((msg, idx) => {
+  let historyOut: Message[] = rawTranscript.map((msg, idx) => {
     const depth = rawTranscript.length - 1 - idx
     const rawText = extractMessageText(msg)
     const stripped = msg.role === 'assistant' ? stripMvuProtocolBlocks(rawText) : rawText
@@ -955,21 +1014,6 @@ export async function assembleTavernMessages(opts: {
     })
   })
 
-  // Insert `atDepth` World Info entries directly into history relative to chat tail.
-  // A card or world book may declare `role: 'system'` for such an entry; keep its
-  // requested depth, but never emit a system-role message after the leading one.
-  for (const depthItem of wi.atDepth) {
-    const insertAt = Math.max(0, historyOut.length - depthItem.depth)
-    const cleanText = expandWorldText(depthItem.content)
-    if (!cleanText) continue
-    const msg: Message = depthItem.role === 'assistant'
-      ? createAssistantMessage({ content: [{ type: 'text', text: cleanText }], source: { provider: 'tavern', model: 'world-info' } })
-      : depthItem.role === 'user'
-        ? createUserMessage({ content: [{ type: 'text', text: cleanText }], source: { kind: 'user' } })
-        : createStoryInstructionMessage(cleanText)
-    historyOut.splice(insertAt, 0, msg)
-  }
-
   const out: Message[] = []
   // Inherited log context comes first so the roleplay prompt reads as the more
   // specific instruction on top of it.
@@ -996,15 +1040,59 @@ export async function assembleTavernMessages(opts: {
     )
   }
   const mergedOut: Message[] = [...ensureSingleLeadingSystem(out)]
-  mergedOut.push(...historyOut)
+  const postHistoryOut: Message[] = []
   for (const post of compiled.postHistory) {
     const text = applyPromptRegex(post.text)
-    mergedOut.push(
+    postHistoryOut.push(
       post.role === 'assistant'
         ? createAssistantMessage({ content: [{ type: 'text', text }], source: { provider: 'tavern', model: 'preset' } })
         : createStoryInstructionMessage(text),
     )
   }
+
+  let trimmedFloorsCount = 0
+  if (availableInputTokens > 0 && contextBudget !== undefined && historyOut.length > 0) {
+    const nonHistoryTokens = [...mergedOut, ...postHistoryOut]
+      .reduce((sum, msg) => sum + estimateTavernTokens(extractMessageText(msg)), 0)
+    const remainingHistoryTokens = Math.max(128, availableInputTokens - nonHistoryTokens)
+    const trimmed = applyHistoryTokenBudget(
+      historyOut,
+      extractMessageText,
+      remainingHistoryTokens,
+      contextBudget.trimStrategy,
+    )
+    historyOut = [...trimmed.kept]
+    trimmedFloorsCount = trimmed.trimmedCount
+  }
+
+  // Insert `atDepth` World Info entries directly into history relative to chat tail.
+  // A card or world book may declare `role: 'system'` for such an entry; keep its
+  // requested depth, but never emit a system-role message after the leading one.
+  for (const depthItem of wi.atDepth) {
+    const insertAt = Math.max(0, historyOut.length - depthItem.depth)
+    const cleanText = expandWorldText(depthItem.content)
+    if (!cleanText) continue
+    const msg: Message = depthItem.role === 'assistant'
+      ? createAssistantMessage({ content: [{ type: 'text', text: cleanText }], source: { provider: 'tavern', model: 'world-info' } })
+      : depthItem.role === 'user'
+        ? createUserMessage({ content: [{ type: 'text', text: cleanText }], source: { kind: 'user' } })
+        : createStoryInstructionMessage(cleanText)
+    historyOut.splice(insertAt, 0, msg)
+  }
+
+  // Insert floating `in_chat` Author's Note at requested depth from tail.
+  if (authorsNote?.position === 'in_chat' && authorsNoteBlock !== '') {
+    const insertAt = Math.max(0, historyOut.length - authorsNote.depth)
+    const noteMsg: Message = authorsNote.role === 'assistant'
+      ? createAssistantMessage({ content: [{ type: 'text', text: authorsNoteBlock }], source: { provider: 'tavern', model: 'authors-note' } })
+      : authorsNote.role === 'user'
+        ? createUserMessage({ content: [{ type: 'text', text: authorsNoteBlock }], source: { kind: 'user' } })
+        : createStoryInstructionMessage(authorsNoteBlock)
+    historyOut.splice(insertAt, 0, noteMsg)
+  }
+
+  mergedOut.push(...historyOut)
+  mergedOut.push(...postHistoryOut)
 
   const hasNonSystem = mergedOut.some(m => m.role !== 'system')
   if (sliced.regenerationNote) {
@@ -1026,6 +1114,15 @@ export async function assembleTavernMessages(opts: {
       charName,
     })
   }
+  const totalUsedTokens = mergedOut.reduce((sum, msg) => sum + estimateTavernTokens(extractMessageText(msg)), 0)
+  const budgetSummary = buildBudgetSummary({
+    budget: contextBudget,
+    usedTokens: totalUsedTokens,
+    trimmedFloorsCount,
+    droppedWorldInfoIds,
+    droppedMemoryIds,
+    authorsNoteInjected: authorsNoteBlock !== '',
+  })
   opts.onDiagnostic?.({
     assets,
     settings: sessionSettings,
@@ -1044,6 +1141,8 @@ export async function assembleTavernMessages(opts: {
     mesExampleChars: !isMinimal ? (card?.data.mes_example?.length ?? 0) : 0,
     postHistoryChars: !isMinimal ? (card?.data.post_history_instructions?.length ?? 0) : 0,
     damperTriggered: damper?.shouldInject === true,
+    authorsNoteInjected: authorsNoteBlock !== '',
+    ...(budgetSummary !== undefined ? { budgetSummary } : {}),
   })
   return mergedOut
 }
@@ -1170,6 +1269,8 @@ export async function inspectTavernPromptAssembly(opts: {
     promptMode: settings.promptMode,
     trailingSystemCount,
     damperTriggered: diag?.damperTriggered ?? false,
+    ...(diag?.authorsNoteInjected ? { authorsNoteInjected: true } : {}),
+    ...(diag?.budgetSummary !== undefined ? { budgetSummary: diag.budgetSummary } : {}),
     ...(opts.activeModel?.provider !== undefined ? { provider: opts.activeModel.provider } : {}),
     ...(opts.activeModel?.model !== undefined ? { model: opts.activeModel.model } : {}),
     sampling: {
