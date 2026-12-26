@@ -77,7 +77,7 @@ function lcsOps(tokensA: readonly string[], tokensB: readonly string[]): readonl
       ops.push({ kind: 'equal', token: tokensA[i - 1] ?? '' })
       i -= 1
       j -= 1
-    } else if (j > 0 && (i === 0 || dp[i * stride + j - 1] >= dp[(i - 1) * stride + j])) {
+    } else if (j > 0 && (i === 0 || (dp[i * stride + j - 1] ?? 0) >= (dp[(i - 1) * stride + j] ?? 0))) {
       ops.push({ kind: 'added', token: tokensB[j - 1] ?? '' })
       j -= 1
     } else {

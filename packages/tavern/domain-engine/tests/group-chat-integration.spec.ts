@@ -82,7 +82,8 @@ describe('Group Cast Room integration & slash commands (N3)', () => {
       cardId: alice.cardId,
       cardRevisionId: alice.cardRevisionId,
       cardName: alice.name,
-      greetings: alice.greetings,
+      greetings: [...alice.greetings],
+      initialGreetingIndex: 0,
     })
     const u1 = createUserMessage({ content: [{ type: 'text', text: '@Clara play a tune for us!' }], source: { kind: 'user' } })
     session.append('user/message', u1, { surfaceOp: 'append' })

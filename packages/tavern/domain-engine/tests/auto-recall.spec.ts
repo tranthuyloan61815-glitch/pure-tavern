@@ -50,7 +50,8 @@ describe('BM25 recall tools & automatic RAG-lite floor recall (N2)', () => {
       cardId: card.cardId,
       cardRevisionId: card.cardRevisionId,
       cardName: card.name,
-      greetings: card.greetings,
+      greetings: [...card.greetings],
+      initialGreetingIndex: 0,
     })
 
     const turns: Array<[string, string]> = [
@@ -65,7 +66,7 @@ describe('BM25 recall tools & automatic RAG-lite floor recall (N2)', () => {
       const um = createUserMessage({ content: [{ type: 'text', text: u }], source: { kind: 'user' } })
       const am = createAssistantMessage({ content: [{ type: 'text', text: a }], source: { provider: 'm', model: 'm' } })
       session.append('user/message', um, { surfaceOp: 'append' })
-      session.append('assistant/message', { message: am }, { surfaceOp: 'append' })
+      session.append('assistant/message', { turn: 1, step: 0, message: am, stream: [] }, { surfaceOp: 'append' })
       baseMessages.push(um, am)
     }
 
@@ -102,7 +103,7 @@ describe('BM25 recall tools & automatic RAG-lite floor recall (N2)', () => {
       changes: [{ kind: 'change', path: '$.hp', before: 100, after: 90 }],
     })
     const a1 = createAssistantMessage({ content: [{ type: 'text', text: 'Healed up' }], source: { provider: 'm', model: 'm' } })
-    session.append('assistant/message', { message: a1 }, { surfaceOp: 'append' })
+    session.append('assistant/message', { turn: 1, step: 0, message: a1, stream: [] }, { surfaceOp: 'append' })
     session.append('tavern/state-committed', {
       targetSeq: SessionSeq(3),
       variables: { hp: 100, mood: 'relieved' },
@@ -122,7 +123,7 @@ describe('BM25 recall tools & automatic RAG-lite floor recall (N2)', () => {
       { path: '$.hp', limit: 5 },
       { agent: { id: session.id }, signal: new AbortController().signal } as never,
     )
-    const parsed = JSON.parse(raw) as { totalCommits: number; entries: Array<{ value?: unknown; summary: string }> }
+    const parsed = JSON.parse(String(raw)) as { totalCommits: number; entries: Array<{ value?: unknown; summary: string }> }
     expect(parsed.totalCommits).toBe(2)
     expect(parsed.entries[0]?.value).toBe(100)
     expect(parsed.entries[1]?.value).toBe(90)

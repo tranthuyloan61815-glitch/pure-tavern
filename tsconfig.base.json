@@ -173,6 +173,7 @@
       "@deepseek-ai/dsh-tavern-asset-library": ["./packages/tavern/asset-library/src"],
       "@deepseek-ai/dsh-tavern-asset-library/types": ["./packages/tavern/asset-library/src/types.ts"],
       "@deepseek-ai/dsh-tavern-asset-library/card-parser": ["./packages/tavern/asset-library/src/card-parser.ts"],
+      "@deepseek-ai/dsh-tavern-asset-library/card-exporter": ["./packages/tavern/asset-library/src/card-exporter.ts"],
       "@deepseek-ai/dsh-tavern-asset-library/jsonl": ["./packages/tavern/asset-library/src/jsonl.ts"],
       "@deepseek-ai/dsh-tavern-domain-engine": ["./packages/tavern/domain-engine/src"],
       "@deepseek-ai/dsh-tavern-domain-engine/types": ["./packages/tavern/domain-engine/src/types.ts"],

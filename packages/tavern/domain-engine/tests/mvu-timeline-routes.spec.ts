@@ -73,7 +73,7 @@ describe('MVU timeline & revert routes (N4)', () => {
     const u1 = createUserMessage({ content: [{ type: 'text', text: 'Enter the tower' }], source: { kind: 'user' } })
     const a1 = createAssistantMessage({ content: [{ type: 'text', text: 'You climb the stairs' }], source: { provider: 'm', model: 'm' } })
     session.append('user/message', u1, { surfaceOp: 'append' })
-    session.append('assistant/message', { message: a1 }, { surfaceOp: 'append' })
+    session.append('assistant/message', { turn: 1, step: 0, message: a1, stream: [] }, { surfaceOp: 'append' })
     const c1 = session.append('tavern/state-committed', {
       targetSeq: SessionSeq(2),
       variables: { hp: 100, gold: 50 },

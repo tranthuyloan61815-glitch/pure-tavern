@@ -838,7 +838,7 @@ export async function assembleTavernMessages(opts: {
     mvuContextLines.push(`[Variable Update Protocol (<UpdateVariable>)]\n${mvuRules}`)
   }
 
-  let memories = rawMemories
+  let memories: readonly (typeof rawMemories)[number][] = rawMemories
   let droppedMemoryIds: readonly string[] = []
   if (availableInputTokens > 0 && contextBudget !== undefined && memories.length > 0) {
     const memBudgetTokens = Math.max(64, Math.floor(availableInputTokens * contextBudget.memoryBudgetRatio))

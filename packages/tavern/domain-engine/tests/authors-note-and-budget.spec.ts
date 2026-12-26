@@ -119,7 +119,8 @@ describe('Author\'s Note & Context Budget integration (N1)', () => {
       cardId: card.cardId,
       cardRevisionId: card.cardRevisionId,
       cardName: card.name,
-      greetings: card.greetings,
+      greetings: [...card.greetings],
+      initialGreetingIndex: 0,
     })
     const baseMessages: Message[] = [
       createAssistantMessage({ content: [{ type: 'text', text: 'Greeting: Welcome to the lantern stall.' }], source: { provider: 'tavern', model: 'greeting' } }),
@@ -127,8 +128,8 @@ describe('Author\'s Note & Context Budget integration (N1)', () => {
     for (let i = 1; i <= 10; i++) {
       const uMsg = createUserMessage({ content: [{ type: 'text', text: `User turn ${String(i)}: asking about the lantern in detail. ${'word '.repeat(35)}` }], source: { kind: 'user' } })
       const aMsg = createAssistantMessage({ content: [{ type: 'text', text: `Assistant turn ${String(i)}: describing the glowing lantern carefully. ${'prose '.repeat(35)}` }], source: { provider: 'mock', model: 'm' } })
-      session.append('user/message', { message: uMsg }, { surfaceOp: 'append' })
-      session.append('assistant/message', { message: aMsg }, { surfaceOp: 'append' })
+      session.append('user/message', uMsg, { surfaceOp: 'append' })
+      session.append('assistant/message', { turn: i, step: 0, message: aMsg, stream: [] }, { surfaceOp: 'append' })
       baseMessages.push(uMsg, aMsg)
     }
 

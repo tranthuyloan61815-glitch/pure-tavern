@@ -346,9 +346,13 @@ export async function handleAssetRoutes(route: TavernRouteContext): Promise<bool
         const avatarBytes = await assetStore.getCardAvatar(seg1)
         const pngBuf = exportCardToPng(card, avatarBytes !== null ? Buffer.from(avatarBytes) : null)
         const filename = sanitizeCardFilename(card.name || card.cardId, 'png')
+        const asciiFallback = filename.replace(/[^\x20-\x7e]+/gu, '_').replace(/["\\]/gu, '_') || 'character.png'
         res.statusCode = 200
         res.setHeader('content-type', 'image/png')
-        res.setHeader('content-disposition', `attachment; filename="${filename}"`)
+        res.setHeader(
+          'content-disposition',
+          `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encodeURIComponent(filename)}`,
+        )
         res.end(pngBuf)
         return true
       }
@@ -614,7 +618,16 @@ export async function handleAssetRoutes(route: TavernRouteContext): Promise<bool
       const cssResult = typeof body['customCss'] === 'string'
         ? sanitizeTavernCustomCss(body['customCss'])
         : undefined
-      const safeVariables = themeVariables !== undefined ? sanitizeThemeVariables(themeVariables) : undefined
+      let safeVariables: Record<string, string> | undefined
+      if (themeVariables !== undefined) {
+        const sanitizedCssVars = sanitizeThemeVariables(themeVariables)
+        safeVariables = { ...sanitizedCssVars }
+        for (const [k, v] of Object.entries(themeVariables)) {
+          if (!k.startsWith('--') && !/[;{}<>]|url\s*\(|expression\s*\(|javascript:/iu.test(v)) {
+            safeVariables[k] = v.trim().slice(0, 200)
+          }
+        }
+      }
       const theme = await assetStore.upsertTheme({
         name,
         ...(typeof body['id'] === 'string' ? { id: body['id'] } : {}),

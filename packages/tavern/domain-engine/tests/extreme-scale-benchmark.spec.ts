@@ -283,7 +283,7 @@ async function seed1000FloorSession() {
       source: { provider: 'mock', model: 'mock' },
     })
     session.append('user/message', u, { surfaceOp: 'append' })
-    session.append('assistant/message', { message: a }, { surfaceOp: 'append' })
+    session.append('assistant/message', { turn: pair, step: 0, message: a, stream: [] }, { surfaceOp: 'append' })
     baseMessages.push(u, a)
   }
   // The final user floor asks about the long-buried clue, seeding the BM25 query.
@@ -403,7 +403,7 @@ describe('N11 adversarial security & malformed input fuzz matrix', () => {
       updatedAt: 1,
     })
     const badCrc = Buffer.from(validPng)
-    badCrc[badCrc.length - 1] ^= 0xff
+    badCrc[badCrc.length - 1] = (badCrc[badCrc.length - 1] ?? 0) ^ 0xff
     const badLength = Buffer.from(validPng)
     badLength.writeUInt32BE(0x7fffffff, 8)
     const oversizedDeclaredChunk = Buffer.concat([

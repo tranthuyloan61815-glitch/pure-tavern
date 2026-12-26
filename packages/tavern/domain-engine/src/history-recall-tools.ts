@@ -199,7 +199,7 @@ export function buildTavernHistoryRecallTools(ctx: Context) {
           entries.push({
             seq: ev.seq,
             floor: floorCount,
-            summary: ev.data.summary,
+            summary: ev.data.summary ?? '',
             ...(pathVal !== undefined ? { value: pathVal } : {}),
             matchingChanges: matchingChanges.map(c => ({
               path: c.path,

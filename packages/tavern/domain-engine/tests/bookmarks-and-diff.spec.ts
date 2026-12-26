@@ -107,7 +107,7 @@ describe('Session bookmarks & swipe diff routes (N6)', () => {
       content: [{ type: 'text', text: '雨夜悄然降临。灯火摇曳不定。' }],
       source: { provider: 'm', model: 'm' },
     })
-    const ev0 = session.append('assistant/message', { message: a0 }, { surfaceOp: 'append' })
+    const ev0 = session.append('assistant/message', { turn: 1, step: 0, message: a0, stream: [] }, { surfaceOp: 'append' })
     const a1 = createAssistantMessage({
       content: [{ type: 'text', text: '雨夜悄然降临。雷声滚过屋檐。' }],
       source: { provider: 'm', model: 'm' },
@@ -115,6 +115,8 @@ describe('Session bookmarks & swipe diff routes (N6)', () => {
     session.append('tavern/swipe-added', {
       targetSeq: SessionSeq(ev0.seq),
       swipeIndex: 1,
+      turn: 1,
+      step: 0,
       message: a1,
       activate: true,
     })
