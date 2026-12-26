@@ -23,6 +23,37 @@ export interface MvuDiffEntry {
   readonly after?: unknown
 }
 
+/** Bounds and/or enum and immutability restriction on one MVU variable path. */
+export interface TavernMvuConstraint {
+  readonly path: string
+  readonly min?: number | undefined
+  readonly max?: number | undefined
+  readonly allowedValues?: readonly TavernJsonPrimitive[] | undefined
+  readonly readOnly?: boolean | undefined
+}
+
+/** Numeric or strict-equality milestone evaluated against one MVU variable path. */
+export interface TavernMvuThresholdRule {
+  readonly id: string
+  readonly path: string
+  readonly op: '>=' | '<=' | '>' | '<' | '==' | '!='
+  readonly value: TavernJsonPrimitive
+  readonly label: string
+  readonly unlockNote?: string | undefined
+  readonly once?: boolean | undefined
+}
+
+/** One `tavern/state-committed` snapshot aligned to a visible story floor. */
+export interface TavernMvuTimelineEntry {
+  readonly seq: number
+  readonly targetSeq: number
+  readonly floorNo: number
+  readonly swipeIndex?: number | undefined
+  readonly summary: string
+  readonly changes: readonly MvuDiffEntry[]
+  readonly variables: TavernVarMap
+}
+
 /** Persistent timed World Info state for sticky/cooldown/delay entries. */
 export interface TavernWorldTimedEntryState {
   readonly stickyUntilTurn: number

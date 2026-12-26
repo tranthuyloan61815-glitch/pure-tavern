@@ -27,6 +27,7 @@ import type {
   TavernBackgroundView,
   TavernCandidateItem,
   TavernChapterSummaryResult,
+  TavernMvuTimelineEntry,
   TavernPromptPreview,
   TavernSessionGuideItem,
   TavernSessionMvuProjection,
@@ -316,6 +317,19 @@ export const tavernApi = {
 
   getMvu: async (sessionId: string): Promise<TavernSessionMvuProjection> =>
     apiRequest<TavernSessionMvuProjection>(`api/tavern/sessions/${encodeURIComponent(sessionId)}/mvu`),
+  getMvuTimeline: async (sessionId: string): Promise<TavernMvuTimelineEntry[]> =>
+    (await apiRequest<{ timeline: TavernMvuTimelineEntry[] }>(
+      `api/tavern/sessions/${encodeURIComponent(sessionId)}/mvu/timeline`,
+    )).timeline,
+  revertMvuSnapshot: async (sessionId: string, seq: number): Promise<{
+    readonly revertedFromSeq: number
+    readonly variables: TavernVarMap
+    readonly summary: string
+  }> =>
+    apiRequest(`api/tavern/sessions/${encodeURIComponent(sessionId)}/mvu/revert`, {
+      method: 'POST',
+      body: JSON.stringify({ seq }),
+    }),
   commitMvuScript: async (sessionId: string, script: string): Promise<{ variables: TavernVarMap; summary: string }> =>
     apiRequest<{ variables: TavernVarMap; summary: string }>(`api/tavern/sessions/${encodeURIComponent(sessionId)}/mvu`, {
       method: 'POST',

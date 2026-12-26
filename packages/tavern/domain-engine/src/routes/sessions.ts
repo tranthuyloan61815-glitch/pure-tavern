@@ -11,6 +11,7 @@ import { applyCastIncrementalPatch, formatIncrementalCastPrompt, type TavernCast
 import { createDefaultGroupConfig } from '../group-chat.ts'
 import { getOrBuildBm25Index, type Bm25FloorDocument } from '../history-bm25.ts'
 import { applyMvuCommands, parseInlineMvuCommands, stripMvuProtocolBlocks, toTavernVarMap } from '../mvu-engine.ts'
+import { buildRevertCommitPayload, extractMvuTimeline } from '../mvu-rules.ts'
 import {
   deriveSessionMvuProjection,
   findLatestAssistantFloor,
@@ -81,11 +82,48 @@ export async function handleSessionRoutes(route: TavernRouteContext): Promise<bo
       if (session === undefined) { sendJson(res, 404, { error: 'SESSION_NOT_FOUND' }); return true }
       // oxlint-disable-next-line typescript/no-deprecated -- 计算实时 MVU 投影视图
       const events = session.snapshotEvents()
+
+      if (segs[3] === 'timeline' && method === 'GET') {
+        sendJson(res, 200, { timeline: extractMvuTimeline(events) })
+        return true
+      }
+      if (segs[3] === 'revert' && method === 'POST') {
+        const body = await readBoundedJson(req, res)
+        if (body === null) return true
+        const seq = asOptionalNumber(body['seq'])
+        if (seq === undefined || !Number.isInteger(seq) || seq < 0) {
+          sendJson(res, 400, { code: 'BAD_REQUEST', error: 'Invalid field(s): seq' })
+          return true
+        }
+        // oxlint-disable-next-line typescript/no-deprecated -- 回滚前重读最新事件流
+        const fresh = session.snapshotEvents()
+        const revert = buildRevertCommitPayload(fresh, seq)
+        if (revert === null) {
+          sendJson(res, 404, { code: 'NOT_FOUND', error: `MVU snapshot #${String(seq)} not found` })
+          return true
+        }
+        const floor = findLatestAssistantFloor(fresh)
+        const anchorSeq = floor?.targetSeq ?? fresh.at(-1)?.seq ?? SessionSeq(0)
+        const anchorSwipe = floor?.swipeIndex
+        session.append('tavern/state-committed', {
+          targetSeq: anchorSeq,
+          ...(anchorSwipe !== undefined ? { swipeIndex: anchorSwipe } : {}),
+          variables: revert.variables,
+          summary: revert.summary,
+        })
+        sendJson(res, 200, {
+          revertedFromSeq: revert.revertedFromSeq,
+          variables: revert.variables,
+          summary: revert.summary,
+        })
+        return true
+      }
+
       const scenario = await resolveScenarioForSession(ctx.get('workspaceRegistry')?.list(), session, assetStore)
       const assets = await resolveSessionTavernAssets(events, assetStore, scenario)
       const merged = assets.mergedWorldEntries
 
-      if (method === 'GET') {
+      if (segs.length === 3 && method === 'GET') {
         // The panel needs to know which script this session reads, so it can
         // show that one rather than whichever the library happens to list
         // first. The same resolution the turn-stopping hook advances.
