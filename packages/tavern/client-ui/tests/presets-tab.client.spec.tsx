@@ -564,3 +564,15 @@ describe('wiRecursive save', () => {
     expect(body.wiRecursive).toBe(true)
   })
 })
+
+
+describe('wide prompt manager keyboard close', () => {
+  it('closes the wide prompt manager modal when pressing Escape', () => {
+    const { container } = renderTab([tenSlotPreset()])
+    const wideBtn = Array.from(container.querySelectorAll('button')).find(b => b.textContent?.includes(zh['presets.wideEdit']))!
+    fireEvent.click(wideBtn)
+    expect(container.querySelector('[role="dialog"]')).not.toBeNull()
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(container.querySelector('[role="dialog"]')).toBeNull()
+  })
+})

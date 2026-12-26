@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type ChangeEvent, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-locale/client'
 import type {
   TavernPreset,
@@ -197,6 +197,15 @@ export function PresetsTab({ presets, t, onReload, onStatus, onError }: PresetsT
   const [customBlocks, setCustomBlocks] = useState<TavernPresetPromptItem[] | null>(null)
   const [wideManagerOpen, setWideManagerOpen] = useState(false)
   const [busy, setBusy] = useState(false)
+
+  useEffect(() => {
+    if (!wideManagerOpen) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setWideManagerOpen(false)
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => { document.removeEventListener('keydown', onKeyDown) }
+  }, [wideManagerOpen])
 
   const template = useMemo(() => pickTemplate(presets), [presets])
   const activeBlocks = useMemo(

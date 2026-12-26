@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type ChangeEvent, type ReactNode } from 'react'
+import { useDeferredValue, useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-locale/client'
 import {
   TAVERN_PROMPT_PLACEMENT,
@@ -8,7 +8,7 @@ import {
   type TavernWorldInfoEntry,
   type TavernWorldInfoPosition,
 } from '@deepseek-ai/dsh-tavern-asset-library/types'
-import { applyTavernRegex } from '@deepseek-ai/dsh-tavern-domain-engine/regex-engine'
+import { applyTavernRegex, hasCatastrophicBacktracking } from '@deepseek-ai/dsh-tavern-domain-engine/regex-engine'
 import { tavernApi } from '../api.ts'
 import type { TAVERN_UI_NS } from '../locales.ts'
 import css from '../tavern-ui.module.css'
@@ -231,6 +231,8 @@ export function WorldRegexTab({
   const [entryForm, setEntryForm] = useState<WorldEntryForm>(() => emptyEntryForm())
   const [editingEntry, setEditingEntry] = useState<{ bookId: string; entryId: string } | null>(null)
   const [wideEditor, setWideEditor] = useState(false)
+  const [entryFilter, setEntryFilter] = useState('')
+  const deferredEntryFilter = useDeferredValue(entryFilter)
 
   const [ruleName, setRuleName] = useState('')
   const [findRegex, setFindRegex] = useState('')
@@ -257,6 +259,23 @@ export function WorldRegexTab({
     [regexRules, testInput],
   )
 
+  const regexHasBacktrackingRisk = useMemo(() => {
+    const trimmed = findRegex.trim()
+    if (!trimmed) return false
+    const last = trimmed.startsWith('/') ? trimmed.lastIndexOf('/') : -1
+    const pat = last > 0 ? trimmed.slice(1, last) : trimmed
+    return hasCatastrophicBacktracking(pat)
+  }, [findRegex])
+
+  useEffect(() => {
+    if (!wideEditor) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setWideEditor(false)
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => { document.removeEventListener('keydown', onKeyDown) }
+  }, [wideEditor])
+
   const setEntryField = <K extends keyof WorldEntryForm>(field: K, value: WorldEntryForm[K]) => {
     setEntryForm(prev => ({ ...prev, [field]: value }))
   }
@@ -281,6 +300,31 @@ export function WorldRegexTab({
     onStatus(message)
     await onReload()
   }
+
+  const batchSetEntriesEnabled = async (book: TavernWorldInfoBook, enabled: boolean) => {
+    setBusy(true)
+    try {
+      await persistEntries(
+        book,
+        book.entries.map(e => ({ ...e, enabled })),
+        t('studio.worldSaved'),
+      )
+    } catch (error: unknown) {
+      onError(error instanceof Error ? error.message : String(error))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const filteredEntriesByBook = useMemo(() => {
+    const needle = deferredEntryFilter.trim().toLowerCase()
+    if (needle === '') return null
+    return new Map(worldBooks.map(book => [book.id, book.entries.filter(entry =>
+      entry.comment.toLowerCase().includes(needle)
+      || entry.keys.some(k => k.toLowerCase().includes(needle))
+      || entry.secondaryKeys.some(k => k.toLowerCase().includes(needle))
+      || entry.content.toLowerCase().includes(needle))]))
+  }, [worldBooks, deferredEntryFilter])
 
   const handleSaveEntry = async () => {
     if (editingEntry !== null) {
@@ -671,20 +715,42 @@ export function WorldRegexTab({
                 {t('common.removeGlyph')}
               </button>
             </div>
-            {expandedBook === book.id && book.entries.map(entry => (
-              <div key={entry.id} className={css.cardRow}>
-                <div className={css.cardInfo}>
-                  <div className={css.cardName}>{entry.comment}</div>
-                  <div className={css.cardPreview}>{entry.content}</div>
-                </div>
-                <button type="button" className={css.btn} disabled={busy} onClick={() => { startEditEntry(book, entry) }}>
-                  {t('world.editEntry')}
-                </button>
-                <button type="button" className={`${css.btn} ${css.btnDanger}`} disabled={busy} onClick={() => { void deleteEntry(book, entry.id) }}>
-                  {t('world.deleteEntry')}
-                </button>
-              </div>
-            ))}
+            {expandedBook === book.id && (
+              <>
+                <input
+                  type="text"
+                  className={css.input}
+                  value={entryFilter}
+                  onChange={(e) => { setEntryFilter(e.target.value) }}
+                  aria-label={t('world.filterEntriesPlaceholder')}
+                  placeholder={t('world.filterEntriesPlaceholder')}
+                />
+                {book.entries.length > 0 && (
+                  <div className={css.row}>
+                    <button type="button" className={css.btn} disabled={busy} onClick={() => { void batchSetEntriesEnabled(book, true) }}>
+                      {t('world.batchEnableAll')}
+                    </button>
+                    <button type="button" className={css.btn} disabled={busy} onClick={() => { void batchSetEntriesEnabled(book, false) }}>
+                      {t('world.batchDisableAll')}
+                    </button>
+                  </div>
+                )}
+                {(filteredEntriesByBook?.get(book.id) ?? book.entries).map(entry => (
+                  <div key={entry.id} className={css.cardRow}>
+                    <div className={css.cardInfo}>
+                      <div className={css.cardName}>{entry.comment}</div>
+                      <div className={css.cardPreview}>{entry.content}</div>
+                    </div>
+                    <button type="button" className={css.btn} disabled={busy} onClick={() => { startEditEntry(book, entry) }}>
+                      {t('world.editEntry')}
+                    </button>
+                    <button type="button" className={`${css.btn} ${css.btnDanger}`} disabled={busy} onClick={() => { void deleteEntry(book, entry.id) }}>
+                      {t('world.deleteEntry')}
+                    </button>
+                  </div>
+                ))}
+              </>
+            )}
           </div>
         ))}
       </div>
@@ -707,6 +773,7 @@ export function WorldRegexTab({
           aria-label={t('regex.find')}
           placeholder={t('regex.find')}
         />
+        {regexHasBacktrackingRisk && <div className={css.errorLine} role="alert">{t('regex.redosWarning')}</div>}
         <input
           type="text"
           className={css.input}

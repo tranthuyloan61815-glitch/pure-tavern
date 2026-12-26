@@ -709,4 +709,17 @@ describe('card editing', () => {
     expect(container.querySelector('[aria-label="开场白 1"]')).not.toBeNull()
     expect(Array.from(container.querySelectorAll('button')).some(b => b.textContent?.trim() === '删除这条')).toBe(false)
   })
+
+  it('closes the wide card editor when pressing Escape', async () => {
+    stubCardFetch((url) => {
+      if (url.endsWith('/cards/c1')) return Promise.resolve(new Response(JSON.stringify({ card: record() }), { status: 200 }))
+      return Promise.resolve(new Response('{}', { status: 200 }))
+    })
+    const { container } = renderTab({ cards: [card({ cardId: 'c1', name: 'Aria' })] })
+    await openEditor(container)
+    clickButton(container, zh['cards.wideEdit'])
+    expect(container.querySelector('[role="dialog"]')).not.toBeNull()
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(container.querySelector('[role="dialog"]')).toBeNull()
+  })
 })

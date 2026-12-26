@@ -31,12 +31,22 @@ function skill(overrides: Partial<TavernWritingSkill> & Pick<TavernWritingSkill,
 }
 
 /** Render the section with recording callbacks. */
-function renderSection(skills: readonly TavernWritingSkill[]) {
+function renderSection(
+  skills: readonly TavernWritingSkill[],
+  activeScenario?: { readonly workspaceId: string; readonly title: string },
+) {
   const onReload = vi.fn(() => Promise.resolve())
   const onStatus = vi.fn()
   const onError = vi.fn()
   const view = render(
-    <WritingSkillsSection skills={skills} t={t} onReload={onReload} onStatus={onStatus} onError={onError} />,
+    <WritingSkillsSection
+      skills={skills}
+      activeScenario={activeScenario}
+      t={t}
+      onReload={onReload}
+      onStatus={onStatus}
+      onError={onError}
+    />,
   )
   return { ...view, onReload, onStatus, onError }
 }
@@ -268,6 +278,28 @@ describe('WritingSkillsSection', () => {
 
     await waitFor(() => { expect(onError).toHaveBeenCalledWith('写入失败') })
     expect(onReload).not.toHaveBeenCalled()
+  })
+
+  it('supports scenario-scoped writing skill creation and renders scenario badge', async () => {
+    const fetchMock = stubFetch(() => Promise.resolve(new Response(JSON.stringify({ skill: SAMPLE_SKILLS[0] }), { status: 200 })))
+    const scoped = skill({ id: 'sc-1', name: '雨夜专属技巧', scenarioId: 'ws-rain' })
+    const { container } = renderSection([scoped], { workspaceId: 'ws-rain', title: '雨夜迷城' })
+
+    expect(cardByName(container, '雨夜专属技巧').textContent).toContain(zh['skills.scenarioBadge'])
+
+    fireEvent.click(buttonByText(container, zh['skills.addNew']))
+    const scopeSelect = container.querySelector(`select[aria-label="${zh['skills.scopeLabel']}"]`) as HTMLSelectElement | null
+    expect(scopeSelect).not.toBeNull()
+    fireEvent.change(scopeSelect!, { target: { value: 'ws-rain' } })
+    fireEvent.change(container.querySelector(`input[aria-label="${zh['skills.name']}"]`)!, { target: { value: '迷雾节奏' } })
+    fireEvent.change(container.querySelector(`textarea[aria-label="${zh['skills.instructions']}"]`)!, { target: { value: '压低光线与声效。' } })
+    await act(async () => {
+      fireEvent.click(buttonByText(container, zh['skills.save']))
+      await Promise.resolve()
+    })
+
+    const body = JSON.parse(fetchMock.mock.calls[0]![1]?.body as string) as { scenarioId?: string | null }
+    expect(body.scenarioId).toBe('ws-rain')
   })
 })
 

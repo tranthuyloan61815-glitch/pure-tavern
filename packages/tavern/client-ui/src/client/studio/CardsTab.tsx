@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type ChangeEvent, type ReactNode } from 'react'
+import { useDeferredValue, useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from 'react'
 import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-locale/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
@@ -134,8 +134,19 @@ export function CardsTab({
     return [...tagSet].sort((a, b) => a.localeCompare(b))
   }, [cards])
 
+  const deferredSearch = useDeferredValue(searchQuery)
+
+  useEffect(() => {
+    if (!wideEditor) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setWideEditor(false)
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => { document.removeEventListener('keydown', onKeyDown) }
+  }, [wideEditor])
+
   const filteredCards = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase()
+    const q = deferredSearch.trim().toLowerCase()
     return cards.filter((card) => {
       if (selectedTag !== null && !card.tags.includes(selectedTag)) return false
       if (q === '') return true
@@ -146,7 +157,7 @@ export function CardsTab({
         || card.tags.some(tag => tag.toLowerCase().includes(q))
       )
     })
-  }, [cards, searchQuery, selectedTag])
+  }, [cards, deferredSearch, selectedTag])
 
   const setCardField = <K extends keyof CardForm>(field: K, value: CardForm[K]) => {
     /* v8 ignore next -- the inputs unmount when the form closes, so prev is never null */

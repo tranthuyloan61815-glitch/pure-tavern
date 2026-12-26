@@ -925,3 +925,114 @@ describe('imported worldbook mapping and overwrite safety', () => {
     expect(String(postedBody!['id'])).toMatch(/^wi-import-/u)
   })
 })
+
+describe('world entry filtering, batch toggles, ReDoS warning and wide editor Escape', () => {
+  /** Three entries covering comment, primary key, secondary key and content matches. */
+  function multiEntryBook(): TavernWorldInfoBook {
+    return book({
+      id: 'b-filter', name: '筛选书', enabled: false,
+      entries: [
+        { id: 'e1', comment: '守门人', keys: ['钥匙'], secondaryKeys: ['钟楼'], content: '第一条正文', enabled: true, constant: false, selective: false, selectiveLogic: 0, order: 1, depth: 4, position: 'before_char', role: 'system', probability: 100 },
+        { id: 'e2', comment: '摆渡人', keys: ['渡口'], secondaryKeys: ['夜色'], content: '第二条正文', enabled: false, constant: false, selective: false, selectiveLogic: 0, order: 2, depth: 4, position: 'before_char', role: 'system', probability: 100 },
+        { id: 'e3', comment: '记录者', keys: ['档案'], secondaryKeys: ['密室'], content: '第三条正文', enabled: true, constant: false, selective: false, selectiveLogic: 0, order: 3, depth: 4, position: 'before_char', role: 'system', probability: 100 },
+      ],
+    })
+  }
+
+  /** The entry rows inside an expanded book (excluding the filter input and batch buttons). */
+  function entryRows(container: HTMLElement): HTMLElement[] {
+    return Array.from(container.querySelectorAll('button')).filter(b => b.textContent?.includes('编辑词条'))
+      .map(b => b.closest('div')!.parentElement!)
+  }
+
+  it('filters expanded entries by comment, key, secondary key and content case-insensitively', () => {
+    const { container } = renderTab({ worldBooks: [multiEntryBook()] })
+    fireEvent.click(buttonWith(container, '词条列表'))
+    const filter = inputWith(container, '按备注、关键词或正文筛选词条…')
+    expect(entryRows(container)).toHaveLength(3)
+
+    fireEvent.change(filter, { target: { value: '守门' } })
+    expect(entryRows(container)).toHaveLength(1)
+    expect(entryRows(container)[0]!.textContent).toContain('守门人')
+
+    fireEvent.change(filter, { target: { value: 'DUKOU' } })
+    expect(entryRows(container)).toHaveLength(0)
+
+    fireEvent.change(filter, { target: { value: '渡口' } })
+    expect(entryRows(container)).toHaveLength(1)
+    expect(entryRows(container)[0]!.textContent).toContain('摆渡人')
+
+    fireEvent.change(filter, { target: { value: '密室' } })
+    expect(entryRows(container)).toHaveLength(1)
+    expect(entryRows(container)[0]!.textContent).toContain('记录者')
+
+    fireEvent.change(filter, { target: { value: '第二条正文' } })
+    expect(entryRows(container)).toHaveLength(1)
+    expect(entryRows(container)[0]!.textContent).toContain('摆渡人')
+
+    fireEvent.change(filter, { target: { value: '' } })
+    expect(entryRows(container)).toHaveLength(3)
+  })
+
+  it('disables and re-enables every entry of an expanded book via POST /api/tavern/worldbooks', async () => {
+    const fetchMock = stubFetch(() => Promise.resolve(new Response('{"book":{}}', { status: 200 })))
+    const { container, onReload } = renderTab({ worldBooks: [multiEntryBook()] })
+    fireEvent.click(buttonWith(container, '词条列表'))
+
+    await act(async () => {
+      fireEvent.click(buttonWith(container, '全部停用'))
+      await Promise.resolve()
+    })
+    expect(fetchMock.mock.calls[0]![0]).toContain('/api/tavern/worldbooks')
+    expect((fetchMock.mock.calls[0]![1] as RequestInit).method).toBe('POST')
+    const disabledBody = JSON.parse((fetchMock.mock.calls[0]![1] as RequestInit).body as string) as {
+      id: string
+      name: string
+      enabled: boolean
+      entries: { id: string; enabled: boolean }[]
+    }
+    expect(disabledBody).toMatchObject({ id: 'b-filter', name: '筛选书', enabled: false })
+    expect(disabledBody.entries.map(e => e.enabled)).toEqual([false, false, false])
+    expect(disabledBody.entries.map(e => e.id)).toEqual(['e1', 'e2', 'e3'])
+    expect(onReload).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      fireEvent.click(buttonWith(container, '全部启用'))
+      await Promise.resolve()
+    })
+    const enabledBody = JSON.parse((fetchMock.mock.calls[1]![1] as RequestInit).body as string) as {
+      entries: { enabled: boolean }[]
+    }
+    expect(enabledBody.entries.map(e => e.enabled)).toEqual([true, true, true])
+    expect(onReload).toHaveBeenCalledTimes(2)
+  })
+
+  it('warns live about catastrophic backtracking patterns and clears the warning for safe patterns', () => {
+    const warning = '警告：该正则可能存在灾难性回溯风险，运行时将被自动跳过'
+    const { container } = renderTab()
+    const find = inputWith(container, '查找正则 (/pattern/flags)')
+    expect(container.querySelector('[role="alert"]')).toBeNull()
+
+    fireEvent.change(find, { target: { value: '/(a+)+$/' } })
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe(warning)
+
+    fireEvent.change(find, { target: { value: '/(a+)/' } })
+    expect(container.querySelector('[role="alert"]')).toBeNull()
+
+    fireEvent.change(find, { target: { value: '/(a+)+$/' } })
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe(warning)
+
+    fireEvent.change(find, { target: { value: '' } })
+    expect(container.querySelector('[role="alert"]')).toBeNull()
+  })
+
+  it('closes the wide world-entry editor when Escape is pressed', () => {
+    const { container } = renderTab()
+    expect(container.querySelector('[role="dialog"]')).toBeNull()
+    fireEvent.click(buttonWith(container, '宽屏编辑'))
+    expect(container.querySelector('[role="dialog"]')).not.toBeNull()
+
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(container.querySelector('[role="dialog"]')).toBeNull()
+  })
+})
