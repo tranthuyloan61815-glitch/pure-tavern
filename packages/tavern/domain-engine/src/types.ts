@@ -295,3 +295,21 @@ export interface TavernChapterSummaryResult {
   readonly totalFloors: number
   readonly lastSummarizedFloor: number
 }
+
+/** Classification of a contiguous diff run when comparing two swipes. */
+export type TavernDiffSegmentKind = 'equal' | 'added' | 'removed'
+
+/** A contiguous run of unchanged, inserted, or deleted text. */
+export interface TavernDiffSegment {
+  readonly kind: TavernDiffSegmentKind
+  readonly text: string
+}
+
+/** Result of comparing two swipe texts, with mergeable segments and character stats. */
+export interface TavernSwipeDiffResult {
+  readonly segments: readonly TavernDiffSegment[]
+  readonly addedChars: number
+  readonly removedChars: number
+  readonly unchangedChars: number
+  readonly similarity: number
+}

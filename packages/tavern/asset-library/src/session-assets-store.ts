@@ -14,6 +14,7 @@ import { join } from 'node:path'
 import { atomicWriteFile, readJsonSafe, replaceOrAppend, safeId, withFileLock } from './store-io.ts'
 import type {
   TavernAuthorsNote,
+  TavernBookmark,
   TavernCastMember,
   TavernContextBudget,
   TavernGroupConfig,
@@ -24,14 +25,19 @@ import type {
   TavernUserProfile,
 } from './types.ts'
 
-/** Directories backing per-session memories, cast sheets, user profiles, and session configs. */
+/** Directories backing per-session memories, cast sheets, bookmarks, user profiles, and session configs. */
 export type SessionAssetDirs = {
   readonly memories: string
   readonly cast: string
+  readonly bookmarks: string
   readonly profile: string
   readonly sessionProfiles: string
   readonly sessionConfigs: string
 }
+
+/** Editable fields for creating or updating a named story bookmark / save slot. */
+export type BookmarkInput =
+  Omit<TavernBookmark, 'id' | 'sessionId' | 'createdAt' | 'updatedAt'> & { id?: string }
 
 /** Patch payload for updating per-session configuration (`null` clears optional sections). */
 export interface SessionConfigPatch {
@@ -319,6 +325,82 @@ export async function getSessionUserProfileInDir(
   sessionId: string,
 ): Promise<TavernSessionProfileSnapshot | null> {
   return readJsonSafe<TavernSessionProfileSnapshot>(join(dirs.sessionProfiles, `${safeId(sessionId)}.json`))
+}
+
+/**
+ * List named story bookmarks / save slots saved for a session.
+ * @param dirs - Directories backing the session assets.
+ * @param sessionId - Session identifier used to derive the file stem.
+ * @returns Bookmarks sorted newest first, or an empty array when none exist.
+ */
+export async function listBookmarksInDir(
+  dirs: SessionAssetDirs,
+  sessionId: string,
+): Promise<TavernBookmark[]> {
+  const raw = await readJsonSafe<TavernBookmark[]>(join(dirs.bookmarks, `${safeId(sessionId)}.json`))
+  return (raw ?? []).sort((a, b) => b.updatedAt - a.updatedAt)
+}
+
+/**
+ * Create or update a named story bookmark / save slot in a session.
+ * @param dirs - Directories backing the session assets.
+ * @param fileLocks - Per-path read-modify-write queue.
+ * @param sessionId - Session identifier used to derive the file stem.
+ * @param input - Bookmark fields to save.
+ * @returns The persisted bookmark record.
+ */
+export async function upsertBookmarkInDir(
+  dirs: SessionAssetDirs,
+  fileLocks: FileLocks,
+  sessionId: string,
+  input: BookmarkInput,
+): Promise<TavernBookmark> {
+  const filePath = join(dirs.bookmarks, `${safeId(sessionId)}.json`)
+  return withFileLock(fileLocks, filePath, async () => {
+    const all = await listBookmarksInDir(dirs, sessionId)
+    const now = Date.now()
+    const id = safeId(input.id ?? `bm-${now}-${randomUUID().slice(0, 8)}`, 'bm')
+    const idx = all.findIndex(b => b.id === id)
+    const existing = idx >= 0 ? all[idx] : undefined
+    const next: TavernBookmark = {
+      id,
+      sessionId,
+      name: input.name.trim() || `Checkpoint #${String(input.floorNo)}`,
+      note: input.note.trim(),
+      floorNo: Math.max(0, Math.floor(input.floorNo)),
+      targetSeq: Math.max(0, Math.floor(input.targetSeq)),
+      ...(input.swipeIndex !== undefined ? { swipeIndex: Math.max(0, Math.floor(input.swipeIndex)) } : {}),
+      ...(input.mvuSummary !== undefined && input.mvuSummary.trim() !== '' ? { mvuSummary: input.mvuSummary.trim() } : {}),
+      createdAt: existing !== undefined ? existing.createdAt : now,
+      updatedAt: now,
+    }
+    await atomicWriteFile(filePath, JSON.stringify(replaceOrAppend(all, idx, next), null, 2))
+    return next
+  })
+}
+
+/**
+ * Delete one named bookmark by id from a session.
+ * @param dirs - Directories backing the session assets.
+ * @param fileLocks - Per-path read-modify-write queue.
+ * @param sessionId - Session identifier used to derive the file stem.
+ * @param bookmarkId - Identifier of the bookmark to delete.
+ * @returns Whether a bookmark was removed.
+ */
+export async function deleteBookmarkInDir(
+  dirs: SessionAssetDirs,
+  fileLocks: FileLocks,
+  sessionId: string,
+  bookmarkId: string,
+): Promise<boolean> {
+  const filePath = join(dirs.bookmarks, `${safeId(sessionId)}.json`)
+  return withFileLock(fileLocks, filePath, async () => {
+    const all = await listBookmarksInDir(dirs, sessionId)
+    const next = all.filter(b => b.id !== bookmarkId)
+    if (next.length === all.length) return false
+    await atomicWriteFile(filePath, JSON.stringify(next, null, 2))
+    return true
+  })
 }
 
 /**

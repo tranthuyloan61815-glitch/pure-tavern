@@ -1,6 +1,7 @@
 import { parseSillyTavernChat } from '@deepseek-ai/dsh-tavern-asset-library/jsonl'
 import type {
   TavernAuthorsNote,
+  TavernBookmark,
   TavernCardRecord,
   TavernCardSummary,
   TavernCastMember,
@@ -33,6 +34,7 @@ import type {
   TavernSessionMvuProjection,
   TavernSessionRadar,
   TavernSessionSettings,
+  TavernSwipeDiffResult,
   TavernVarMap,
 } from '@deepseek-ai/dsh-tavern-domain-engine/types'
 import type { TavernImportMessageInput } from '@deepseek-ai/dsh-api-session-controller/client'
@@ -513,6 +515,39 @@ export const tavernApi = {
       `api/tavern/sessions/${encodeURIComponent(sessionId)}/group/next-speaker`,
       { method: 'POST', body: JSON.stringify({ cardId }) },
     )).group,
+  listBookmarks: async (sessionId: string): Promise<TavernBookmark[]> =>
+    (await apiRequest<{ bookmarks: TavernBookmark[] }>(
+      `api/tavern/sessions/${encodeURIComponent(sessionId)}/bookmarks`,
+    )).bookmarks,
+  upsertBookmark: async (sessionId: string, input: {
+    readonly id?: string
+    readonly name: string
+    readonly note?: string
+    readonly floorNo: number
+    readonly targetSeq: number
+    readonly swipeIndex?: number
+    readonly mvuSummary?: string
+  }): Promise<TavernBookmark> =>
+    (await apiRequest<{ bookmark: TavernBookmark }>(
+      `api/tavern/sessions/${encodeURIComponent(sessionId)}/bookmarks`,
+      { method: 'POST', body: JSON.stringify(input) },
+    )).bookmark,
+  deleteBookmark: async (sessionId: string, bookmarkId: string): Promise<boolean> =>
+    (await apiRequest<{ deleted: boolean }>(
+      `api/tavern/sessions/${encodeURIComponent(sessionId)}/bookmarks/${encodeURIComponent(bookmarkId)}`,
+      { method: 'DELETE' },
+    )).deleted,
+  getSwipeDiff: async (sessionId: string, targetSeq: number, a = 0, b = 1): Promise<{
+    readonly targetSeq: number
+    readonly swipeCount: number
+    readonly indexA: number
+    readonly indexB: number
+    readonly diff: TavernSwipeDiffResult
+    readonly stats: string
+  }> =>
+    apiRequest(
+      `api/tavern/sessions/${encodeURIComponent(sessionId)}/swipes/${String(targetSeq)}/diff?a=${String(a)}&b=${String(b)}`,
+    ),
   searchSessionHistory: async (sessionId: string, query: string, limit = 20): Promise<{
     readonly totalFloors: number
     readonly matches: readonly {

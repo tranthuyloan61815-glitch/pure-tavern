@@ -14,18 +14,22 @@ import { mkdir, readFile, readdir, rm, stat } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { normalizeWorldInfoEntry, parseCharacterCardBuffer } from './card-parser.ts'
 import {
+  deleteBookmarkInDir,
   deleteCastMemberInDir,
   deleteMemoryInDir,
   freezeUserProfileInDir,
   getSessionConfigInDir,
   getSessionUserProfileInDir,
   getUserProfileInDir,
+  listBookmarksInDir,
   listCastInDir,
   listMemoriesInDir,
   updateSessionConfigInDir,
   updateUserProfileInDir,
+  upsertBookmarkInDir,
   upsertCastMemberInDir,
   upsertMemoryInDir,
+  type BookmarkInput,
   type SessionConfigPatch,
 } from './session-assets-store.ts'
 import { assertStemFree, atomicWriteFile, readJsonListing, readJsonSafe, safeId, withFileLock } from './store-io.ts'
@@ -37,6 +41,7 @@ import {
 } from './writing-skills-store.ts'
 import {
   stripTavernPreviewMarkup,
+  type TavernBookmark,
   type TavernCardBaselineKind,
   type TavernCardPatch,
   type TavernCardRecord,
@@ -271,6 +276,7 @@ export class TavernAssetStore {
     readonly scenarios: string
     readonly memories: string
     readonly cast: string
+    readonly bookmarks: string
     readonly profile: string
     readonly sessionProfiles: string
     readonly sessionConfigs: string
@@ -295,6 +301,7 @@ export class TavernAssetStore {
       scenarios: join(rootDir, 'scenarios'),
       memories: join(rootDir, 'memories'),
       cast: join(rootDir, 'cast'),
+      bookmarks: join(rootDir, 'bookmarks'),
       profile: join(rootDir, 'profile'),
       sessionProfiles: join(rootDir, 'session-profiles'),
       sessionConfigs: join(rootDir, 'session-configs'),
@@ -1201,6 +1208,24 @@ export class TavernAssetStore {
   async updateSessionConfig(sessionId: string, patch: SessionConfigPatch): Promise<TavernSessionConfigRecord> {
     await this.ensureReady()
     return updateSessionConfigInDir(this.dirs, this.fileLocks, sessionId, patch)
+  }
+
+  /** List named story bookmarks / save slots saved for a session. */
+  async listBookmarks(sessionId: string): Promise<TavernBookmark[]> {
+    await this.ensureReady()
+    return listBookmarksInDir(this.dirs, sessionId)
+  }
+
+  /** Create or update a named story bookmark / save slot in a session. */
+  async upsertBookmark(sessionId: string, input: BookmarkInput): Promise<TavernBookmark> {
+    await this.ensureReady()
+    return upsertBookmarkInDir(this.dirs, this.fileLocks, sessionId, input)
+  }
+
+  /** Delete one named story bookmark by id from a session. */
+  async deleteBookmark(sessionId: string, bookmarkId: string): Promise<boolean> {
+    await this.ensureReady()
+    return deleteBookmarkInDir(this.dirs, this.fileLocks, sessionId, bookmarkId)
   }
 
   // ---- Pure Tavern 剧本档案管理 ----

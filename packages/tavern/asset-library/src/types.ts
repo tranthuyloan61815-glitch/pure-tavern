@@ -336,6 +336,20 @@ export interface TavernMemoryEntry {
   readonly updatedAt: number
 }
 
+/** Named story checkpoint / save-slot bookmark anchored to a session floor. */
+export interface TavernBookmark {
+  readonly id: string
+  readonly sessionId: string
+  readonly name: string
+  readonly note: string
+  readonly floorNo: number
+  readonly targetSeq: number
+  readonly swipeIndex?: number | undefined
+  readonly mvuSummary?: string | undefined
+  readonly createdAt: number
+  readonly updatedAt: number
+}
+
 /** Dynamic in-scene state tracked incrementally for a cast member. */
 export interface TavernCastState {
   readonly mood?: string | undefined

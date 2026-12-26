@@ -29,6 +29,7 @@ import {
 } from '../prompt-assembler.ts'
 import type { TavernSessionRadar, TavernVarMap } from '../types.ts'
 import { formatTavernStoryExport } from '../story-exporter.ts'
+import { computeLineDiff, summarizeDiffStats } from '../swipe-diff.ts'
 import { evaluateWritingSkills, mergeWithBuiltinWritingSkills } from '../writing-skills.ts'
 import {
   asOptionalBoolean,
@@ -945,6 +946,103 @@ export async function handleSessionRoutes(route: TavernRouteContext): Promise<bo
         sendJson(res, 200, { group: updated.groupConfig })
         return true
       }
+    }
+
+    if (resource === 'bookmarks') {
+      if (segs.length === 3 && method === 'GET') {
+        sendJson(res, 200, { bookmarks: await assetStore.listBookmarks(sessionId) })
+        return true
+      }
+      if (segs.length === 3 && method === 'POST') {
+        const body = await readBoundedJson(req, res)
+        if (body === null) return true
+        const name = asOptionalString(body['name'])?.trim()
+        const floorNo = asOptionalNumber(body['floorNo'])
+        const targetSeq = asOptionalNumber(body['targetSeq'])
+        if (!name || floorNo === undefined || targetSeq === undefined) {
+          sendJson(res, 400, { code: 'BAD_REQUEST', error: 'name, floorNo, and targetSeq are required' })
+          return true
+        }
+        const bad = rejectedFields(body, [
+          { name: 'id', read: asOptionalString },
+          { name: 'note', read: asOptionalString },
+          { name: 'swipeIndex', read: asOptionalNumber },
+          { name: 'mvuSummary', read: asOptionalString },
+        ])
+        if (bad.length > 0) {
+          sendJson(res, 400, { code: 'BAD_REQUEST', error: `Invalid field(s): ${bad.join(', ')}` })
+          return true
+        }
+        const id = asOptionalString(body['id'])
+        const swipeIndex = asOptionalNumber(body['swipeIndex'])
+        const mvuSummary = asOptionalString(body['mvuSummary'])
+        const bookmark = await assetStore.upsertBookmark(sessionId, {
+          ...(id !== undefined ? { id } : {}),
+          name,
+          note: asString(body['note'], ''),
+          floorNo,
+          targetSeq,
+          ...(swipeIndex !== undefined ? { swipeIndex } : {}),
+          ...(mvuSummary !== undefined ? { mvuSummary } : {}),
+        })
+        sendJson(res, 200, { bookmark })
+        return true
+      }
+      if (segs.length === 4 && method === 'DELETE') {
+        const deleted = await assetStore.deleteBookmark(sessionId, seg3)
+        sendJson(res, deleted ? 200 : 404, { deleted })
+        return true
+      }
+    }
+
+    if (resource === 'swipes' && segs.length === 5 && segs[4] === 'diff' && method === 'GET') {
+      const session = ctx.sessions.get(sessionId)
+      if (session === undefined) { sendJson(res, 404, { error: 'SESSION_NOT_FOUND' }); return true }
+      const targetSeq = Number(seg3)
+      if (!Number.isInteger(targetSeq) || targetSeq < 0) {
+        sendJson(res, 400, { code: 'BAD_REQUEST', error: 'Invalid targetSeq' })
+        return true
+      }
+      // oxlint-disable-next-line typescript/no-deprecated -- 收集同楼层多版 Swipe 原文以计算差异
+      const events = session.snapshotEvents()
+      const variants = new Map<number, string>()
+      for (const ev of events) {
+        if (ev.seq === targetSeq && ev.type === 'assistant/message') {
+          const text = ev.data.message.content.map(c => c.type === 'text' ? c.text : '').join('')
+          variants.set(0, stripMvuProtocolBlocks(text).trim())
+        } else if (ev.seq === targetSeq && ev.type === 'tavern/greeting') {
+          const text = ev.data.message.content.map(c => c.type === 'text' ? c.text : '').join('')
+          variants.set(ev.data.greetingIndex, stripMvuProtocolBlocks(text).trim())
+        } else if (ev.type === 'tavern/swipe-added' && ev.data.targetSeq === targetSeq) {
+          const text = ev.data.message.content.map(c => c.type === 'text' ? c.text : '').join('')
+          variants.set(ev.data.swipeIndex, stripMvuProtocolBlocks(text).trim())
+        } else if (ev.type === 'tavern/message-edited' && ev.data.targetSeq === targetSeq) {
+          const text = ev.data.message.content.map(c => c.type === 'text' ? c.text : '').join('')
+          variants.set(ev.data.swipeIndex ?? 0, stripMvuProtocolBlocks(text).trim())
+        }
+      }
+      if (variants.size === 0) {
+        sendJson(res, 404, { code: 'NOT_FOUND', error: `No swipeable floor found at seq ${String(targetSeq)}` })
+        return true
+      }
+      const indexA = Number(url.searchParams.get('a') ?? 0)
+      const indexB = Number(url.searchParams.get('b') ?? 1)
+      const textA = variants.get(indexA)
+      const textB = variants.get(indexB)
+      if (textA === undefined || textB === undefined) {
+        sendJson(res, 400, { code: 'BAD_REQUEST', error: `Swipe variant ${String(indexA)} or ${String(indexB)} does not exist` })
+        return true
+      }
+      const diff = computeLineDiff(textA, textB)
+      sendJson(res, 200, {
+        targetSeq,
+        swipeCount: variants.size,
+        indexA,
+        indexB,
+        diff,
+        stats: summarizeDiffStats(diff),
+      })
+      return true
     }
   }
 
