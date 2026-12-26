@@ -8,22 +8,26 @@
  * @module @deepseek-ai/dsh-tavern-domain-engine/creator-tools
  */
 
-import { dirname, join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
-import type { FileAttachmentRef, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
-import type {} from '@deepseek-ai/dsh-attachment'
 import type {} from '@deepseek-ai/dsh-api-workspace-controller'
-import type { Session } from '@deepseek-ai/dsh-session'
-import type { TavernAssetStore } from '@deepseek-ai/dsh-tavern-asset-library'
 import { parseCharacterCardBuffer } from '@deepseek-ai/dsh-tavern-asset-library/card-parser'
 import {
   TAVERN_REGEX_PLACEMENT,
   type TavernWorldInfoEntry,
-  type TavernWorldInfoPosition,
-  type TavernWorldInfoSelectiveLogic,
 } from '@deepseek-ai/dsh-tavern-asset-library/types'
 import { foldSurface, SessionId, tavernMessageProjections } from '@deepseek-ai/dsh-session'
-import { defineTool, type ToolDefinition, type ToolRunContext } from '@deepseek-ai/dsh-tools'
+import { defineTool, type ToolDefinition } from '@deepseek-ai/dsh-tools'
+import {
+  collectSessionAttachments,
+  DEFAULT_MATERIAL_READ_CHARS,
+  MAX_MATERIAL_READ_CHARS,
+  normalizePosition,
+  normalizeSelectiveLogic,
+  readAttachmentBuffer,
+  resolveScenariosRoot,
+  resolveSessionId,
+  stringifyResult,
+} from './creator-tools-helpers.ts'
 import {
   deriveSessionMvuProjection,
   findActiveCardBinding,
@@ -42,114 +46,6 @@ export const inject = ['tools', 'tavernAssets']
 
 /** 插件默认名称。 */
 export const name = 'tavern-creator-tools'
-
-const MAX_MATERIAL_READ_CHARS = 32_000
-const DEFAULT_MATERIAL_READ_CHARS = 12_000
-
-interface CollectedAttachment {
-  readonly kind: 'file' | 'image'
-  readonly id: string
-  readonly name: string
-  readonly mediaType: string
-  readonly byteLength: number
-  readonly ref: FileAttachmentRef | ImageAttachmentRef
-}
-
-function collectSessionAttachments(session: Session | undefined): CollectedAttachment[] {
-  if (session === undefined) return []
-  // oxlint-disable-next-line typescript/no-deprecated -- 从当前会话历史中提取用户上传的参考文件与角色卡附件
-  const events = session.snapshotEvents()
-  const byId = new Map<string, CollectedAttachment>()
-  for (const ev of events) {
-    if (ev.type !== 'user/message') continue
-    // A `user/message` event's data is the message itself; only assistant, system,
-    // developer, and tool events nest theirs under `data.message`.
-    const content = ev.data.content
-    if (!Array.isArray(content)) continue
-    for (const part of content) {
-      if (part === null || typeof part !== 'object') continue
-      const rec = part as { readonly type?: unknown; readonly attachment?: unknown }
-      if (rec.attachment === null || typeof rec.attachment !== 'object') continue
-      if (rec.type === 'file') {
-        const ref = rec.attachment as FileAttachmentRef
-        if (typeof ref.attachmentId === 'string' && !byId.has(ref.attachmentId)) {
-          byId.set(ref.attachmentId, {
-            kind: 'file',
-            id: ref.attachmentId,
-            name: ref.name || `${ref.attachmentId}.txt`,
-            mediaType: 'application/octet-stream',
-            byteLength: ref.bytes,
-            ref,
-          })
-        }
-      } else if (rec.type === 'image') {
-        const ref = rec.attachment as ImageAttachmentRef
-        if (typeof ref.attachmentId === 'string' && !byId.has(ref.attachmentId)) {
-          byId.set(ref.attachmentId, {
-            kind: 'image',
-            id: ref.attachmentId,
-            name: ref.name ?? `${ref.attachmentId}.png`,
-            mediaType: ref.mediaType,
-            byteLength: ref.bytes,
-            ref,
-          })
-        }
-      }
-    }
-  }
-  return [...byId.values()]
-}
-
-async function readAttachmentBuffer(
-  ctx: Context,
-  item: CollectedAttachment,
-  signal: AbortSignal,
-): Promise<Buffer> {
-  const attachments = ctx.get('attachments')
-  if (attachments === undefined) {
-    throw new Error('附件存储服务（attachments）当前不可用')
-  }
-  if (item.kind === 'file') {
-    const chunks: Buffer[] = []
-    for await (const chunk of attachments.readFileStream(item.ref as FileAttachmentRef, signal)) {
-      chunks.push(Buffer.from(chunk))
-    }
-    return Buffer.concat(chunks)
-  }
-  const stored = await attachments.readImage(item.ref as ImageAttachmentRef, signal)
-  return Buffer.from(stored.data)
-}
-
-function normalizePosition(pos: string | number | undefined): TavernWorldInfoPosition {
-  // The only caller reads a tool argument the schema declares as a string.
-  /* v8 ignore next -- the tool schema rejects a numeric position */
-  if (typeof pos === 'number' && Number.isFinite(pos)) return pos
-  if (pos === 'before_char' || pos === 'after_char' || pos === 'before_an' || pos === 'after_an' || pos === 'at_depth') {
-    return pos
-  }
-  if (typeof pos === 'string' && pos.trim() !== '' && Number.isFinite(Number(pos))) {
-    return Number(pos)
-  }
-  return 'after_char'
-}
-
-function normalizeSelectiveLogic(logic: number | undefined): TavernWorldInfoSelectiveLogic {
-  if (logic === 0 || logic === 1 || logic === 2 || logic === 3) return logic
-  return 0
-}
-
-function resolveScenariosRoot(ctx: Context, assetStore: TavernAssetStore): string {
-  return ctx.get('workspaceController')?.scenariosDirectory
-    ?? join(dirname(assetStore.rootDir), 'scenarios')
-}
-
-function stringifyResult(data: unknown): string {
-  return JSON.stringify(data, null, 2)
-}
-
-function resolveSessionId(exec: ToolRunContext): string | undefined {
-  return exec.agent?.session.id
-}
 
 /** 构造剧本制作模式专用的 Pure Tavern 资产读写与剧本发布工具集（不随 RP 游玩预设加载）。 */
 export function buildTavernCreatorTools(ctx: Context): ToolDefinition[] {

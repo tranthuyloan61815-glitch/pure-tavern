@@ -9,10 +9,30 @@
  * @module @deepseek-ai/dsh-tavern-asset-library/library-store
  */
 
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash } from 'node:crypto'
 import { mkdir, readFile, readdir, rm, stat } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { normalizeWorldInfoEntry, parseCharacterCardBuffer } from './card-parser.ts'
+import {
+  allocateScenarioDirectoryInDir,
+  buildScriptPromptBlockByIdInDir,
+  buildScriptPromptBlockInDir,
+  deleteScenarioInDir,
+  deleteScriptInDir,
+  getScenarioByDirectoryInDir,
+  getScenarioInDir,
+  getScriptForCardInDir,
+  getScriptInDir,
+  importScriptInDir,
+  listScenariosInDir,
+  listScriptsInDir,
+  updateScriptInDir,
+  upsertScenarioInDir,
+  type JsonDirLister,
+  type ScenarioInput,
+  type ScriptImportInput,
+  type ScriptPatch,
+} from './scenarios-scripts-store.ts'
 import {
   deleteBookmarkInDir,
   deleteCastMemberInDir,
@@ -52,7 +72,6 @@ import {
   type TavernQuickReply,
   type TavernRegexRule,
   type TavernScenarioProfile,
-  type TavernScriptChunk,
   type TavernScriptRecord,
   type TavernSessionConfigRecord,
   type TavernSessionProfileSnapshot,
@@ -191,51 +210,6 @@ export function createBuiltinDefaultTheme(now: number = Date.now()): TavernTheme
     },
     updatedAt: now,
   }
-}
-
-function splitScriptChunks(rawText: string): TavernScriptChunk[] {
-  const paragraphs = rawText.split(/\n{2,}/u).map(p => p.trim()).filter(Boolean)
-  const chunks: TavernScriptChunk[] = []
-  let buffer: string[] = []
-  let len = 0
-  const flush = (): void => {
-    if (buffer.length === 0) return
-    const text = buffer.join('\n\n')
-    const idx = chunks.length
-    // `flush` returns early on an empty buffer, so the first paragraph and the
-    // first line of a split are always present.
-    /* v8 ignore next 2 -- a flushed buffer is never empty */
-    const firstLine = (buffer[0] ?? '').split('\n')[0]?.slice(0, 40) ?? ''
-    chunks.push({ index: idx, title: `Section ${idx + 1}: ${firstLine}`, text })
-    buffer = []
-    len = 0
-  }
-  for (const para of paragraphs) {
-    if (len > 0 && len + para.length > 900) flush()
-    buffer.push(para)
-    len += para.length
-  }
-  flush()
-  // An empty chunk list means every paragraph was blank, which is the same
-  // condition as a blank raw text.
-  /* v8 ignore next 2 -- no chunks implies the text was blank */
-  if (chunks.length === 0 && rawText.trim() !== '') {
-    chunks.push({ index: 0, title: 'Section 1', text: rawText.trim() })
-  }
-  return chunks
-}
-
-function formatScriptPromptBlock(s: TavernScriptRecord | null): string {
-  if (s === null || s.chunkCount === 0) return ''
-  const idx = Math.min(Math.max(0, s.cursorIndex), s.chunkCount - 1)
-  const parts: string[] = []
-  const prevChunk = idx > 0 ? s.chunks[idx - 1] : undefined
-  const curChunk = s.chunks[idx]
-  const nextChunk = idx + 1 < s.chunkCount ? s.chunks[idx + 1] : undefined
-  if (prevChunk !== undefined) parts.push(`[Previous Segment #${idx}]\n${prevChunk.text}`)
-  if (curChunk !== undefined) parts.push(`[Current Script Segment #${idx + 1}/${s.chunkCount}]\n${curChunk.text}`)
-  if (nextChunk !== undefined) parts.push(`[Upcoming Preview #${idx + 2}]\n${nextChunk.text}`)
-  return `[Story Script: ${s.title} (Cursor ${idx + 1}/${s.chunkCount}; free deviation permitted)]\n${parts.join('\n\n')}`
 }
 
 const DIR_READ_CONCURRENCY = 16
@@ -982,43 +956,20 @@ export class TavernAssetStore {
   // ---- Story Scripts / Novels ----
 
   /** Import and chunk a story script or novel outline, optionally binding it to a character card. */
-  async importScript(input: { id?: string; title: string; rawText: string; boundCardId?: string }): Promise<TavernScriptRecord> {
+  async importScript(input: ScriptImportInput): Promise<TavernScriptRecord> {
     await this.ensureReady()
-    const sourceId = input.id ?? input.title.toLowerCase().replace(/\s+/g, '-')
-    const id = safeId(sourceId, 'script')
-    const filePath = join(this.dirs.scripts, `${id}.json`)
-    return withFileLock(this.fileLocks, filePath, async () => {
-      const now = Date.now()
-      // safeId is lossy, so "My Story" and "My/Story" share a file. Re-importing
-      // under the id that already owns the stem is an update; a different source id
-      // landing there would silently replace another script and inherit its cursor.
-      await assertStemFree(this.dirs.scripts, id, sourceId, 'script')
-      const existing = await readJsonSafe<TavernScriptRecord>(filePath)
-      const chunks = splitScriptChunks(input.rawText)
-      const record: TavernScriptRecord = {
-        id,
-        sourceId,
-        title: input.title,
-        chunks,
-        chunkCount: chunks.length,
-        // Re-importing over the same id replaces the text, so a cursor past the new
-        // chunk count would point at nothing; keeping it while it still addresses a
-        // chunk means re-importing a corrected script does not lose the reader's place.
-        cursorIndex: existing !== null && existing.cursorIndex < chunks.length ? existing.cursorIndex : 0,
-        ...(input.boundCardId ? { boundCardId: input.boundCardId } : {}),
-        createdAt: existing?.createdAt ?? now,
-        updatedAt: now,
-      }
-      await atomicWriteFile(filePath, JSON.stringify(record, null, 2))
-      this.invalidateCache(this.dirs.scripts)
-      return record
-    })
+    return importScriptInDir(
+      this.dirs,
+      this.fileLocks,
+      input,
+      () => { this.invalidateCache(this.dirs.scripts) },
+    )
   }
 
   /** List all saved story scripts. */
   async listScripts(): Promise<TavernScriptRecord[]> {
-    const items = await this.listJsonDir<TavernScriptRecord>(this.dirs.scripts)
-    return items.sort((a, b) => b.updatedAt - a.updatedAt)
+    const listJsonDir: JsonDirLister = <T>(dir: string) => this.listJsonDir<T>(dir)
+    return listScriptsInDir(this.dirs, listJsonDir)
   }
 
   // ---- Per-Scene Writing Skills ----
@@ -1052,81 +1003,47 @@ export class TavernAssetStore {
   /** Get one story script by id or by bound cardId. */
   async getScript(scriptId: string): Promise<TavernScriptRecord | null> {
     await this.ensureReady()
-    return readJsonSafe<TavernScriptRecord>(join(this.dirs.scripts, `${safeId(scriptId)}.json`))
+    return getScriptInDir(this.dirs, scriptId)
   }
 
   /** Resolve the active script bound to `cardId`, if any. */
   async getScriptForCard(cardId: string): Promise<TavernScriptRecord | null> {
-    const scripts = await this.listScripts()
-    return scripts.find(s => s.boundCardId === cardId) ?? null
+    const listJsonDir: JsonDirLister = <T>(dir: string) => this.listJsonDir<T>(dir)
+    return getScriptForCardInDir(this.dirs, listJsonDir, cardId)
   }
 
   /** Update a script's title, reading cursor, chunks or boundCardId. */
-  async updateScript(
-    scriptId: string,
-    patch: {
-      readonly title?: string
-      readonly cursorIndex?: number
-      readonly boundCardId?: string | null
-      readonly chunks?: readonly TavernScriptRecord['chunks'][number][]
-    },
-  ): Promise<TavernScriptRecord | null> {
+  async updateScript(scriptId: string, patch: ScriptPatch): Promise<TavernScriptRecord | null> {
     await this.ensureReady()
-    const filePath = join(this.dirs.scripts, `${safeId(scriptId)}.json`)
-    return withFileLock(this.fileLocks, filePath, async () => {
-      const existing = await readJsonSafe<TavernScriptRecord>(filePath)
-      if (existing === null) return null
-      const nextChunks = patch.chunks !== undefined && patch.chunks.length > 0
-        ? patch.chunks.map((c, idx) => ({
-          index: idx,
-          title: c.title.trim() || `Part ${String(idx + 1)}`,
-          text: c.text,
-        }))
-        : existing.chunks
-      const nextCount = nextChunks.length
-      const maxCursor = Math.max(0, nextCount - 1)
-      const nextCursor = patch.cursorIndex !== undefined
-        ? Math.min(Math.max(0, Math.floor(patch.cursorIndex)), maxCursor)
-        : Math.min(existing.cursorIndex, maxCursor)
-      const nextBound = patch.boundCardId === null ? undefined : (patch.boundCardId ?? existing.boundCardId)
-      const next: TavernScriptRecord = {
-        ...existing,
-        ...(patch.title !== undefined ? { title: patch.title } : {}),
-        chunks: nextChunks,
-        chunkCount: nextCount,
-        cursorIndex: nextCursor,
-        ...(nextBound !== undefined ? { boundCardId: nextBound } : {}),
-        updatedAt: Date.now(),
-      }
-      if (nextBound === undefined) {
-        delete (next as { boundCardId?: string }).boundCardId
-      }
-      await atomicWriteFile(join(this.dirs.scripts, `${existing.id}.json`), JSON.stringify(next, null, 2))
-      this.invalidateCache(this.dirs.scripts)
-      return next
-    })
+    return updateScriptInDir(
+      this.dirs,
+      this.fileLocks,
+      scriptId,
+      patch,
+      () => { this.invalidateCache(this.dirs.scripts) },
+    )
   }
 
   /** Delete a story script by id. */
   async deleteScript(scriptId: string): Promise<boolean> {
     await this.ensureReady()
-    const path = join(this.dirs.scripts, `${safeId(scriptId)}.json`)
-    return withFileLock(this.fileLocks, path, async () => {
-      const existed = (await readJsonSafe<TavernScriptRecord>(path)) !== null
-      await rm(path, { force: true })
-      this.invalidateCache(this.dirs.scripts)
-      return existed
-    })
+    return deleteScriptInDir(
+      this.dirs,
+      this.fileLocks,
+      scriptId,
+      () => { this.invalidateCache(this.dirs.scripts) },
+    )
   }
 
   /** Build the prompt snippet around the current script cursor. */
   async buildScriptPromptBlock(cardId: string): Promise<string> {
-    return formatScriptPromptBlock(await this.getScriptForCard(cardId))
+    const listJsonDir: JsonDirLister = <T>(dir: string) => this.listJsonDir<T>(dir)
+    return buildScriptPromptBlockInDir(this.dirs, listJsonDir, cardId)
   }
 
   /** 按剧本指定的正文 ID 生成当前游标上下文片段。 */
   async buildScriptPromptBlockById(scriptId: string): Promise<string> {
-    return formatScriptPromptBlock(await this.getScript(scriptId))
+    return buildScriptPromptBlockByIdInDir(this.dirs, scriptId)
   }
 
   // ---- Per-Session Memories & Cast Profiles ----
@@ -1232,140 +1149,49 @@ export class TavernAssetStore {
 
   /** 在集中托管的剧本根目录下创建不重名的新目录。 */
   async allocateScenarioDirectory(scenariosRoot: string, title: string): Promise<string> {
-    await mkdir(scenariosRoot, { recursive: true })
-    const stem = safeId(title.toLowerCase().replace(/\s+/g, '-'), 'scenario')
-    let candidate = join(scenariosRoot, stem)
-    let attempt = 0
-    while (attempt < 32) {
-      // A non-recursive mkdir claims the name atomically: two concurrent callers
-      // that both saw the name as free cannot both succeed, where a stat-then-
-      // mkdir pair let both through and hand them the same directory.
-      try {
-        await mkdir(candidate)
-        return candidate
-      } catch (error: unknown) {
-        // Every filesystem error carries `code`, so the fallback is unreachable.
-        /* v8 ignore start -- a filesystem error always carries a code */
-        const code = error !== null && typeof error === 'object' && 'code' in error
-          ? (error as { code?: string }).code
-          : undefined
-        // The scenarios root is created above, so the only failure left is a
-        // name that another caller already claimed.
-        if (code !== 'EEXIST') throw error
-        /* v8 ignore stop */
-        attempt += 1
-        candidate = join(scenariosRoot, `${stem}-${attempt}`)
-      }
-    }
-    const fallback = join(scenariosRoot, `${stem}-${randomUUID().slice(0, 8)}`)
-    await mkdir(fallback)
-    return fallback
+    return allocateScenarioDirectoryInDir(scenariosRoot, title)
   }
 
   /** 列出所有已保存的剧本档案，按最近更新时间倒序返回。 */
   async listScenarios(): Promise<TavernScenarioProfile[]> {
-    const items = await this.listJsonDir<TavernScenarioProfile>(this.dirs.scenarios)
-    return items.sort((a, b) => b.updatedAt - a.updatedAt)
+    const listJsonDir: JsonDirLister = <T>(dir: string) => this.listJsonDir<T>(dir)
+    return listScenariosInDir(this.dirs, listJsonDir)
   }
 
   /** 按所属 Workspace ID 读取剧本档案。 */
   async getScenario(workspaceId: string): Promise<TavernScenarioProfile | null> {
     await this.ensureReady()
-    const direct = await readJsonSafe<TavernScenarioProfile>(
-      join(this.dirs.scenarios, `${safeId(workspaceId, 'scenario')}.json`),
-    )
-    if (direct !== null && direct.workspaceId === workspaceId) return direct
-    const all = await this.listScenarios()
-    return all.find(item => item.workspaceId === workspaceId) ?? null
+    const listJsonDir: JsonDirLister = <T>(dir: string) => this.listJsonDir<T>(dir)
+    return getScenarioInDir(this.dirs, listJsonDir, workspaceId)
   }
 
   /** 按工作目录路径反查剧本档案。 */
   async getScenarioByDirectory(directory: string): Promise<TavernScenarioProfile | null> {
-    const target = resolve(directory)
-    const items = await this.listScenarios()
-    return items.find((item) => {
-      const candidate = resolve(item.directory)
-      // The exact comparison runs only off Windows, which this suite is not.
-      /* v8 ignore start -- this branch runs only off Windows */
-      return process.platform === 'win32'
-        ? candidate.toLowerCase() === target.toLowerCase()
-        : candidate === target
-      /* v8 ignore stop */
-    }) ?? null
+    const listJsonDir: JsonDirLister = <T>(dir: string) => this.listJsonDir<T>(dir)
+    return getScenarioByDirectoryInDir(this.dirs, listJsonDir, directory)
   }
 
   /** 创建或更新剧本档案，传入 null 可显式清除可选资产绑定。 */
-  async upsertScenario(input: {
-    readonly workspaceId: string
-    readonly title: string
-    readonly synopsis?: string | undefined
-    readonly directory: string
-    readonly defaultCardId?: string | null | undefined
-    readonly defaultPresetId?: string | null | undefined
-    readonly worldInfoIds?: readonly string[] | undefined
-    readonly regexIds?: readonly string[] | undefined
-    readonly scriptId?: string | null | undefined
-    readonly creatorSessionId?: string | null | undefined
-  }): Promise<TavernScenarioProfile> {
+  async upsertScenario(input: ScenarioInput): Promise<TavernScenarioProfile> {
     await this.ensureReady()
-    const stem = safeId(input.workspaceId, 'scenario')
-    const filePath = join(this.dirs.scenarios, `${stem}.json`)
-    return withFileLock(this.fileLocks, filePath, async () => {
-      const existing = await this.getScenario(input.workspaceId)
-      const now = Date.now()
-      const defaultCardId = input.defaultCardId === null
-        ? undefined
-        : (input.defaultCardId !== undefined ? input.defaultCardId || undefined : existing?.defaultCardId)
-      const defaultPresetId = input.defaultPresetId === null
-        ? undefined
-        : (input.defaultPresetId !== undefined ? input.defaultPresetId || undefined : existing?.defaultPresetId)
-      const scriptId = input.scriptId === null
-        ? undefined
-        : (input.scriptId !== undefined ? input.scriptId || undefined : existing?.scriptId)
-      const creatorSessionId = input.creatorSessionId === null
-        ? undefined
-        : (input.creatorSessionId !== undefined ? input.creatorSessionId || undefined : existing?.creatorSessionId)
-      const next: TavernScenarioProfile = {
-        workspaceId: input.workspaceId,
-        title: input.title,
-        synopsis: input.synopsis ?? existing?.synopsis ?? '',
-        directory: input.directory,
-        ...(defaultCardId !== undefined ? { defaultCardId } : {}),
-        ...(defaultPresetId !== undefined ? { defaultPresetId } : {}),
-        worldInfoIds: input.worldInfoIds ?? existing?.worldInfoIds ?? [],
-        regexIds: input.regexIds ?? existing?.regexIds ?? [],
-        ...(scriptId !== undefined ? { scriptId } : {}),
-        ...(creatorSessionId !== undefined ? { creatorSessionId } : {}),
-        createdAt: existing?.createdAt ?? now,
-        updatedAt: now,
-      }
-      // `safeId` is lossy, so two different workspace ids can derive one stem. Writing
-      // there would silently replace the other workspace's profile, so reject instead.
-      const occupant = await readJsonSafe<TavernScenarioProfile>(filePath)
-      if (occupant !== null && occupant.workspaceId !== input.workspaceId) {
-        throw new Error(
-          `tavern scenario stem "${stem}" is already owned by workspace "${occupant.workspaceId}"`
-          + ` and cannot hold workspace "${input.workspaceId}"`,
-        )
-      }
-      await atomicWriteFile(filePath, JSON.stringify(next, null, 2))
-      this.invalidateCache(this.dirs.scenarios)
-      return next
-    })
+    const listJsonDir: JsonDirLister = <T>(dir: string) => this.listJsonDir<T>(dir)
+    return upsertScenarioInDir(
+      this.dirs,
+      this.fileLocks,
+      listJsonDir,
+      input,
+      () => { this.invalidateCache(this.dirs.scenarios) },
+    )
   }
 
   /** 移除剧本档案记录（不删除磁盘文件与会话日志）。 */
   async deleteScenario(workspaceId: string): Promise<boolean> {
     await this.ensureReady()
-    const file = join(this.dirs.scenarios, `${safeId(workspaceId, 'scenario')}.json`)
-    return withFileLock(this.fileLocks, file, async () => {
-      const existing = await readJsonSafe<TavernScenarioProfile>(file)
-      if (existing !== null && existing.workspaceId === workspaceId) {
-        await rm(file, { force: true })
-        this.invalidateCache(this.dirs.scenarios)
-        return true
-      }
-      return false
-    })
+    return deleteScenarioInDir(
+      this.dirs,
+      this.fileLocks,
+      workspaceId,
+      () => { this.invalidateCache(this.dirs.scenarios) },
+    )
   }
 }
