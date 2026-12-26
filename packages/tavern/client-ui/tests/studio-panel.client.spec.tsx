@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 /**
- * The studio panel's own branches: the navigation params it reads, the stale
- * reload guard, the roving-tabindex keyboard navigation, the status and error
- * lines, and the five sub-tabs it switches between.
+ * The studio panel's own branches: the navigation params it reads, lazy
+ * per-scope reloads and their stale response guard, the roving-tabindex
+ * keyboard navigation, the status and error lines, and the five sub-tabs it
+ * switches between.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
@@ -78,7 +79,7 @@ function tabInfo(params: unknown): SidebarRightTabInfo {
   }
 }
 
-/** The ten reload routes and the field each answers. */
+/** The eleven reload routes and the field each answers. */
 const RELOAD_ROUTES: Array<[string, string]> = [
   ['/cards', 'cards'],
   ['/presets', 'presets'],
@@ -87,14 +88,68 @@ const RELOAD_ROUTES: Array<[string, string]> = [
   ['/scripts', 'scripts'],
   ['/memories', 'memories'],
   ['/cast', 'cast'],
+  ['/writing-skills', 'skills'],
   ['/profile', 'profile'],
   ['/themes', 'themes'],
   ['/quick-replies', 'quickReplies'],
 ]
 
+/** Map each reload route segment to its scope. */
+const SCOPE_ROUTES: ReadonlyArray<readonly [string, string]> = [
+  ['/cards', 'cards'],
+  ['/presets', 'presets'],
+  ['/worldbooks', 'world'],
+  ['/regex', 'world'],
+  ['/scripts', 'story'],
+  ['/memories', 'story'],
+  ['/cast', 'story'],
+  ['/writing-skills', 'story'],
+  ['/profile', 'profile'],
+  ['/themes', 'profile'],
+  ['/quick-replies', 'profile'],
+]
+
+type FetchMock = ReturnType<typeof vi.fn<(input: string | URL | Request, init?: RequestInit) => Promise<Response>>>
+
+/** Return every GET URL called on the fetch mock. */
+function calledRoutes(fetchMock: FetchMock): string[] {
+  return fetchMock.mock.calls
+    .filter(([, init]) => (init?.method ?? 'GET').toUpperCase() === 'GET')
+    .map(([input]) => (input instanceof Request ? input.url : input.toString()))
+}
+
+/** Count GET calls matching a route segment. */
+function countRoute(fetchMock: FetchMock, segment: string): number {
+  return calledRoutes(fetchMock).filter(url => url.includes(segment)).length
+}
+
+/** Assert that only the named scopes were fetched via GET, and how often. */
+function expectScopedCalls(
+  fetchMock: FetchMock,
+  scopes: readonly string[],
+  repeats: number = 1,
+): void {
+  for (const [segment, scope] of SCOPE_ROUTES) {
+    expect(countRoute(fetchMock, segment), segment)
+      .toBe(scopes.includes(scope) ? repeats : 0)
+  }
+}
+
+/** Trigger a tab's `onReload` by saving a world entry on the world tab. */
+async function saveWorldEntry(view: { container: HTMLElement }): Promise<void> {
+  const content = view.container.querySelector('textarea[aria-label="词条内容 (支持 [initvar] 初始化变量)"]')
+  expect(content).not.toBeNull()
+  fireEvent.change(content!, { target: { value: '新词条' } })
+  await act(async () => {
+    fireEvent.click(Array.from(view.container.querySelectorAll('button'))
+      .find(b => b.textContent?.includes('添加并保存词条'))!)
+    await Promise.resolve()
+  })
+}
+
 /** Stub `fetch` so every reload route answers an empty list. */
-function stubReload(overrides: Record<string, unknown> = {}): ReturnType<typeof vi.fn> {
-  const fetchMock = vi.fn((input: string | URL | Request) => {
+function stubReload(overrides: Record<string, unknown> = {}): FetchMock {
+  const fetchMock: FetchMock = vi.fn((input: string | URL | Request) => {
     const url = input instanceof Request ? input.url : input.toString()
     for (const [segment, field] of RELOAD_ROUTES) {
       if (url.includes(segment)) {
@@ -153,7 +208,7 @@ describe('navigation params', () => {
     await waitFor(() => { expect(fetchMock).toHaveBeenCalled() })
     // The injected session id is used, and the default sub-tab stays.
     expect(tabButton(view.container, 'cards').getAttribute('aria-selected')).toBe('true')
-    expect(fetchMock.mock.calls.some(c => String(c[0]).includes('/sessions/7/'))).toBe(false)
+    expect(calledRoutes(fetchMock).some(url => url.includes('/sessions/7/'))).toBe(false)
   })
 
   it('ignores a tab that is not one of the five', async () => {
@@ -170,11 +225,12 @@ describe('navigation params', () => {
     expect(tabButton(view.container, 'story').getAttribute('aria-selected')).toBe('true')
   })
 
-  it('reads a session id from the params and scopes the reload to it', async () => {
+  it('reads a session id from the params and scopes the initial cards load to it', async () => {
     const fetchMock = stubReload()
-    renderPanel({ params: { sessionId: 'sess-from-nav' } })
+    renderPanel({ params: { sessionId: 'sess-from-nav', tab: 'story' } })
     await waitFor(() => { expect(fetchMock).toHaveBeenCalled() })
-    expect(fetchMock.mock.calls.some(c => String(c[0]).includes('/sessions/sess-from-nav/'))).toBe(true)
+    expect(calledRoutes(fetchMock).some(url => url.includes('/sessions/sess-from-nav/memories'))).toBe(true)
+    expect(calledRoutes(fetchMock).some(url => url.includes('/sessions/sess-from-nav/cast'))).toBe(true)
   })
 
   it('follows a later params change to another sub-tab', async () => {
@@ -207,36 +263,108 @@ describe('navigation params', () => {
   })
 })
 
-describe('reload guard', () => {
-  it('notifies the host of the quick replies and the asset change', async () => {
+describe('scoped lazy reload', () => {
+  it('fetches only the cards scope on the default tab', async () => {
+    const fetchMock = stubReload()
+    const view = renderPanel()
+    await waitFor(() => { expect(countRoute(fetchMock, '/cards')).toBe(1) })
+    expectScopedCalls(fetchMock, ['cards'])
+    expect(view.container.textContent).toContain('角色卡')
+  })
+
+  it('notifies the host of the asset change when cards load and of quick replies when profile loads', async () => {
     stubReload({ quickReplies: [{ id: 'q1', label: '按钮', message: 'm', order: 0 }] })
     const onQuickRepliesChanged = vi.fn()
     const onAssetsChanged = vi.fn()
-    renderPanel({ onQuickRepliesChanged, onAssetsChanged })
+    const view = renderPanel({ onQuickRepliesChanged, onAssetsChanged })
+    await waitFor(() => { expect(onAssetsChanged).toHaveBeenCalled() })
+    expect(onQuickRepliesChanged).not.toHaveBeenCalled()
+    await act(async () => {
+      fireEvent.click(tabButton(view.container, 'profile'))
+    })
     await waitFor(() => { expect(onQuickRepliesChanged).toHaveBeenCalled() })
     expect(onQuickRepliesChanged.mock.calls[0]![0]).toHaveLength(1)
-    expect(onAssetsChanged).toHaveBeenCalled()
+    expect(onAssetsChanged).toHaveBeenCalledTimes(1)
   })
 
+  it('lazily fetches worldbooks and regex once when switching to world', async () => {
+    const fetchMock = stubReload()
+    const view = renderPanel()
+    await waitFor(() => { expect(countRoute(fetchMock, '/cards')).toBe(1) })
+    expectScopedCalls(fetchMock, ['cards'])
+
+    await act(async () => { fireEvent.click(tabButton(view.container, 'world')) })
+    await waitFor(() => { expectScopedCalls(fetchMock, ['cards', 'world']) })
+
+    await act(async () => { fireEvent.click(tabButton(view.container, 'cards')) })
+    await act(async () => { fireEvent.click(tabButton(view.container, 'world')) })
+    expectScopedCalls(fetchMock, ['cards', 'world'])
+  })
+
+  it('lazily fetches each remaining scope once on first visit', async () => {
+    const fetchMock = stubReload()
+    const view = renderPanel()
+    await waitFor(() => { expect(countRoute(fetchMock, '/cards')).toBe(1) })
+    expectScopedCalls(fetchMock, ['cards'])
+
+    const visited: string[] = ['cards']
+    for (const key of ['presets', 'world', 'story', 'profile']) {
+      await act(async () => { fireEvent.click(tabButton(view.container, key)) })
+      visited.push(key)
+      await waitFor(() => { expectScopedCalls(fetchMock, visited) })
+    }
+    expectScopedCalls(fetchMock, ['cards', 'presets', 'world', 'story', 'profile'])
+  })
+
+  it('refreshes only the scope whose onReload is called', async () => {
+    const fetchMock = stubReload()
+    const view = renderPanel()
+    await waitFor(() => { expect(countRoute(fetchMock, '/cards')).toBe(1) })
+    await act(async () => { fireEvent.click(tabButton(view.container, 'world')) })
+    await waitFor(() => { expectScopedCalls(fetchMock, ['cards', 'world']) })
+
+    // Saving a world entry calls WorldRegexTab's onReload, which refreshes only
+    // worldbooks + regex and leaves the already loaded cards scope alone.
+    await saveWorldEntry(view)
+    await waitFor(() => { expect(countRoute(fetchMock, '/worldbooks')).toBe(2) })
+    expect(countRoute(fetchMock, '/cards')).toBe(1)
+    expect(countRoute(fetchMock, '/regex')).toBe(2)
+    expect(countRoute(fetchMock, '/presets')).toBe(0)
+    expect(countRoute(fetchMock, '/scripts')).toBe(0)
+    expect(countRoute(fetchMock, '/themes')).toBe(0)
+  })
+
+  it('reloads the active scope again after a session switch', async () => {
+    const fetchMock = stubReload()
+    const info = tabInfo({ tab: 'world' })
+    const renderWithSession = (session: SessionId) => (
+      <TavernStudioPanel
+        {...standardSession}
+        useTabInfo={() => info}
+        sessionId={session}
+        sessions={{}}
+        t={t}
+      />
+    )
+    const view = render(renderWithSession('sess-a' as SessionId))
+    await waitFor(() => { expectScopedCalls(fetchMock, ['world']) })
+    await act(async () => { view.rerender(renderWithSession('sess-b' as SessionId)) })
+    await waitFor(() => { expectScopedCalls(fetchMock, ['world'], 2) })
+  })
+})
+
+describe('reload guard', () => {
   it('drops a response that a later reload superseded', async () => {
     let resolveFirst: (value: Response) => void = () => {}
-    let call = 0
+    let firstCall = true
     const fetchMock = vi.fn((input: string | URL | Request) => {
       const url = input instanceof Request ? input.url : input.toString()
-      call += 1
       // The first cards request stays pending until the second reload starts.
-      if (url.includes('/cards') && call <= 10) {
+      if (url.includes('/cards') && firstCall) {
+        firstCall = false
         return new Promise<Response>((resolve) => { resolveFirst = resolve })
       }
-      for (const [segment, field] of RELOAD_ROUTES) {
-        if (url.includes(segment)) {
-          const value = field === 'profile'
-            ? { draftText: '', confirmedText: '', defaultEnabledNewGames: false, rawAnswers: [], version: 0, updatedAt: 0 }
-            : []
-          return Promise.resolve(new Response(JSON.stringify({ [field]: value }), { status: 200 }))
-        }
-      }
-      return Promise.resolve(new Response('{}', { status: 200 }))
+      return Promise.resolve(new Response(JSON.stringify({ cards: [] }), { status: 200 }))
     })
     vi.stubGlobal('fetch', fetchMock)
 
@@ -262,9 +390,10 @@ describe('reload guard', () => {
         />,
       )
     })
+    await waitFor(() => { expect(calledRoutes(fetchMock).filter(url => url.includes('/cards'))).toHaveLength(2) })
     // The stale first response lands after the switch and must be dropped.
     await act(async () => {
-      resolveFirst(new Response(JSON.stringify({ cards: [{ cardId: 'stale', name: '过期' }] }), { status: 200 }))
+      resolveFirst(new Response(JSON.stringify({ cards: [{ cardId: 'stale', name: '过期', tags: [] }] }), { status: 200 }))
       await Promise.resolve()
     })
     expect(view.container.textContent).not.toContain('过期')
@@ -272,23 +401,15 @@ describe('reload guard', () => {
 
   it('drops an error that a later reload superseded', async () => {
     let rejectFirst: (reason: unknown) => void = () => {}
-    let call = 0
+    let firstCall = true
     const fetchMock = vi.fn((input: string | URL | Request) => {
       const url = input instanceof Request ? input.url : input.toString()
-      call += 1
       // The first cards request stays pending until the second reload starts.
-      if (url.includes('/cards') && call <= 10) {
+      if (url.includes('/cards') && firstCall) {
+        firstCall = false
         return new Promise<Response>((_resolve, reject) => { rejectFirst = reject })
       }
-      for (const [segment, field] of RELOAD_ROUTES) {
-        if (url.includes(segment)) {
-          const value = field === 'profile'
-            ? { draftText: '', confirmedText: '', defaultEnabledNewGames: false, rawAnswers: [], version: 0, updatedAt: 0 }
-            : []
-          return Promise.resolve(new Response(JSON.stringify({ [field]: value }), { status: 200 }))
-        }
-      }
-      return Promise.resolve(new Response('{}', { status: 200 }))
+      return Promise.resolve(new Response(JSON.stringify({ cards: [] }), { status: 200 }))
     })
     vi.stubGlobal('fetch', fetchMock)
 
@@ -313,12 +434,37 @@ describe('reload guard', () => {
         />,
       )
     })
+    await waitFor(() => { expect(calledRoutes(fetchMock).filter(url => url.includes('/cards'))).toHaveLength(2) })
     // The stale first request rejects after the switch and must be dropped.
     await act(async () => {
       rejectFirst(new Error('过期的失败'))
       await Promise.resolve()
     })
     expect(view.container.textContent).not.toContain('过期的失败')
+  })
+
+  it('drops a response from a superseded in-tab reload', async () => {
+    let resolveFirst: (value: Response) => void = () => {}
+    let calls = 0
+    const fetchMock = vi.fn((input: string | URL | Request, init?: RequestInit) => {
+      const url = input instanceof Request ? input.url : input.toString()
+      if (url.includes('/worldbooks') && (init?.method ?? 'GET') === 'GET') {
+        calls += 1
+        if (calls === 1) return new Promise<Response>((resolve) => { resolveFirst = resolve })
+      }
+      return Promise.resolve(new Response(JSON.stringify({ books: [], rules: [] }), { status: 200 }))
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const view = renderPanel({ params: { tab: 'world' } })
+    await waitFor(() => { expect(calls).toBe(1) })
+    await saveWorldEntry(view)
+    await waitFor(() => { expect(calls).toBe(2) })
+    await act(async () => {
+      resolveFirst(new Response(JSON.stringify({ books: [{ id: 'b1', name: '过期世界书' }] }), { status: 200 }))
+      await Promise.resolve()
+    })
+    expect(view.container.textContent).not.toContain('过期世界书')
   })
 
   it('reports a failed reload through the error line', async () => {

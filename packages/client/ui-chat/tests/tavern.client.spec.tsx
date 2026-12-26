@@ -513,6 +513,88 @@ describe('MVU status marker in display', () => {
     expect(box.value).toBe('{{char}}只是站在那儿，等{{user}}先开口。')
   })
 
+  it('evaluates ST conditional blocks and getvar macros from mvuVariables while preserving the raw edit template', () => {
+    const t = makeTranslate(zh)
+    const { host } = makeHost()
+    const base = makeGreetingNode()
+    const template = '{{#when::affection >= 50}}她微笑着靠近{{user}}，心情是{{getvar::mood}}。{{:else}}她礼貌地退后一步。{{/when}}'
+    const node: ChatNode<'tavern-greeting'> = {
+      ...base,
+      data: {
+        ...base.data,
+        blocks: [{ kind: 'text', text: template }],
+        tavernFloor: {
+          ...base.data.tavernFloor,
+          mvuVariables: { affection: 60, mood: '愉悦' },
+        },
+      },
+    }
+    const renderGreeting = (vars: Record<string, unknown>) => render(
+      <TavernGreetingNodeView
+        {...STANDARD_NODE_RUNTIME}
+        node={{
+          ...node,
+          data: { ...node.data, tavernFloor: { ...node.data.tavernFloor, mvuVariables: vars } },
+        }}
+        t={t}
+        openFile={() => {}}
+        inspectCall={undefined}
+        forkAt={() => {}}
+        loadImage={dummyLoadImage}
+        renderFactorySlot={() => null}
+        useTurnData={DUMMY_USE_TURN_DATA}
+        useDisclosure={DUMMY_USE_DISCLOSURE}
+        useGroupAction={DUMMY_USE_GROUP_ACTION}
+        tavernHost={{ ...host, userName: '林见深' }}
+      />,
+    )
+
+    const high = renderGreeting({ affection: 60, mood: '愉悦' })
+    expect(high.container.textContent).toContain('她微笑着靠近林见深，心情是愉悦。')
+    expect(high.container.textContent).not.toContain('她礼貌地退后一步')
+    expect(high.container.textContent).not.toContain('{{#when')
+    expect(high.container.textContent).not.toContain('{{getvar::mood}}')
+    fireEvent.click(high.getByText('编辑'))
+    expect((high.container.querySelector('textarea') as HTMLTextAreaElement).value).toBe(template)
+
+    high.unmount()
+    const low = renderGreeting({ affection: 20, mood: '愉悦' })
+    expect(low.container.textContent).toContain('她礼貌地退后一步')
+    expect(low.container.textContent).not.toContain('她微笑着靠近林见深')
+  })
+
+  it('collapses long MVU status tables by default and expands all rows on toggle', () => {
+    const t = makeTranslate(zh)
+    const variables = {
+      stats: { hp: 80, mp: 40, sp: 60 },
+      npc: { alice: { mood: 'happy', affection: 72 }, bob: { mood: 'wary' } },
+      flags: { rain: true, door: 'open', seen: false },
+    }
+    const view = render(<TavernMvuStatus variables={variables} t={t} />)
+    const rows = () => [...view.container.querySelectorAll('tbody tr')].map(tr => tr.querySelector('td')?.textContent)
+    expect(rows()).toEqual(['$.stats.hp', '$.stats.mp', '$.stats.sp', '$.npc.alice.mood', '$.npc.alice.affection', '$.npc.bob.mood'])
+
+    const toggle = view.container.querySelector('[data-tavern-mvu-toggle]') as HTMLButtonElement
+    expect(toggle).not.toBeNull()
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(toggle.textContent).toBe('+3')
+
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    expect(toggle.textContent).toBe('-')
+    expect(rows()).toEqual([
+      '$.stats.hp', '$.stats.mp', '$.stats.sp',
+      '$.npc.alice.mood', '$.npc.alice.affection', '$.npc.bob.mood',
+      '$.flags.rain', '$.flags.door', '$.flags.seen',
+    ])
+    expect(view.getByText('$.flags.seen')).toBeDefined()
+    expect(view.getByText('false')).toBeDefined()
+
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(rows().length).toBe(6)
+  })
+
   it('recovers character avatar image when cardId changes after a prior load error', () => {
     const t = makeTranslate(zh)
     const makeBanner = (cardId: string, cardName: string): ChatNode<'tavern-card'> => ({

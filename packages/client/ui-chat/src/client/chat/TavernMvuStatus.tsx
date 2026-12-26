@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import type { ChatViewSlotProps } from '../contract/slots.ts'
 import css from './TavernNodes.module.css'
 
@@ -57,6 +57,16 @@ export function meterPercentForMvuRow(path: string, valueText: string): number |
   return num
 }
 
+/** Rows beyond this count start collapsed to keep long status trees out of the chat flow. */
+const COLLAPSE_THRESHOLD = 8
+/** Number of rows shown before expansion. */
+const COLLAPSED_PREVIEW_ROWS = 6
+
+/** Return the top-level variable namespace of a flattened `$.a.b` path. */
+function mvuNamespace(path: string): string {
+  return path.slice(2).split('.', 1)[0] ?? path
+}
+
 /** Props of the in-flow MVU status panel rendered at an assistant floor's tail. */
 export interface TavernMvuStatusProps {
   /** Summary line recorded with the latest committed state, when present. */
@@ -76,9 +86,14 @@ export interface TavernMvuStatusProps {
  * @returns the panel element, or `null` when nothing was committed on this branch.
  */
 export function TavernMvuStatus({ summary, variables, t }: TavernMvuStatusProps): ReactNode {
+  const [expanded, setExpanded] = useState(false)
   const hasVariables = variables !== undefined && Object.keys(variables).length > 0
   if (summary === undefined && !hasVariables) return null
   const rows = hasVariables ? flattenMvuVariables(variables) : []
+  const collapsible = rows.length > COLLAPSE_THRESHOLD
+  const visibleRows = collapsible && !expanded ? rows.slice(0, COLLAPSED_PREVIEW_ROWS) : rows
+  const grouped = new Set(visibleRows.map(row => mvuNamespace(row.path))).size > 1
+  let lastNamespace: string | null = null
   return (
     <div className={css.mvuStatus} data-tavern-mvu-status="">
       <div className={css.mvuStatusHead}>{t('tavern.mvuPanelTitle')}</div>
@@ -86,7 +101,7 @@ export function TavernMvuStatus({ summary, variables, t }: TavernMvuStatusProps)
         {summary ?? t('tavern.mvuUpdated')}
       </div>
       {rows.length > 0 && (
-        <table className={css.mvuStatusTable}>
+        <table className={`${css.mvuStatusTable} ${grouped ? css.mvuStatusTableGrouped : ''}`}>
           <thead>
             <tr>
               <th>{t('tavern.mvuColPath')}</th>
@@ -94,10 +109,17 @@ export function TavernMvuStatus({ summary, variables, t }: TavernMvuStatusProps)
             </tr>
           </thead>
           <tbody>
-            {rows.map((row) => {
+            {visibleRows.map((row) => {
+              const namespace = mvuNamespace(row.path)
+              const groupStart = grouped && namespace !== lastNamespace
+              lastNamespace = namespace
               const pct = meterPercentForMvuRow(row.path, row.value)
               return (
-                <tr key={row.path}>
+                <tr
+                  key={row.path}
+                  className={groupStart ? css.mvuStatusGroupStart : undefined}
+                  data-mvu-group={grouped ? namespace : undefined}
+                >
                   <td className={css.mvuStatusKey}>{row.path}</td>
                   <td className={css.mvuStatusVal}>
                     <span className={css.mvuStatusValWrap}>
@@ -121,6 +143,17 @@ export function TavernMvuStatus({ summary, variables, t }: TavernMvuStatusProps)
             })}
           </tbody>
         </table>
+      )}
+      {collapsible && (
+        <button
+          type="button"
+          className={css.mvuStatusToggle}
+          data-tavern-mvu-toggle=""
+          aria-expanded={expanded}
+          onClick={() => { setExpanded(prev => !prev) }}
+        >
+          {expanded ? '-' : `+${rows.length - COLLAPSED_PREVIEW_ROWS}`}
+        </button>
       )}
     </div>
   )

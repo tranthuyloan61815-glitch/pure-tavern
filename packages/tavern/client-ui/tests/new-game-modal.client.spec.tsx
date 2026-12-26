@@ -101,7 +101,7 @@ describe('TavernNewGameButton and TavernNewGameOverlay', () => {
   it('starts a card run with the chosen greeting index and player name', async () => {
     const card = fullCard({ cardId: 'c1', name: '伊丽丝' })
     vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response(JSON.stringify({ card }), { status: 200 }))))
-    const onStartCard = vi.fn(async () => {})
+    const onStartCard = vi.fn(async (_card: TavernCardRecord) => {})
     render(
       <TavernNewGameOverlay
         useOpen={bindSnapshotSelector(createSnapshotStore(true))}
@@ -126,6 +126,51 @@ describe('TavernNewGameButton and TavernNewGameOverlay', () => {
       await Promise.resolve()
     })
     expect(onStartCard).toHaveBeenCalledWith(expect.objectContaining({ cardId: 'c1' }), 1, '阿星')
+  })
+
+  it('evaluates conditional greeting templates in the preview without altering the stored card', async () => {
+    const rawGreeting = '{{#when::flag}}A{{:else}}欢迎，{{user}}，我是{{char}}{{/when}}'
+    const card = fullCard({
+      cardId: 'c1',
+      name: '伊丽丝',
+      greetings: [rawGreeting],
+      data: {
+        name: '伊丽丝', description: '', personality: '', scenario: '', first_mes: rawGreeting,
+        mes_example: '', creator_notes: '', system_prompt: '', post_history_instructions: '',
+        alternate_greetings: [], tags: [], creator: '', character_version: '', extensions: {},
+      },
+    })
+    vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response(JSON.stringify({ card }), { status: 200 }))))
+    const onStartCard = vi.fn(async (_card: TavernCardRecord) => {})
+    render(
+      <TavernNewGameOverlay
+        useOpen={bindSnapshotSelector(createSnapshotStore(true))}
+        useScenarios={bindSnapshotSelector(createSnapshotStore([]))}
+        useCards={bindSnapshotSelector(createSnapshotStore([summary({ cardId: 'c1', name: '伊丽丝', greetingCount: 1 })]))}
+        sessions={{ tavern: { bindCard: vi.fn() } as never }}
+        onClose={vi.fn()}
+        onStartScenario={vi.fn(async () => {})}
+        onStartCard={onStartCard}
+        onOpenLibrary={vi.fn()}
+        onCardsChanged={vi.fn(async () => {})}
+        t={t}
+      />,
+    )
+    await waitFor(() => { expect(document.body.textContent).toContain('欢迎，旅行者，我是伊丽丝') })
+    expect(document.body.textContent).not.toContain('{{#when::flag}}')
+
+    fireEvent.change(document.querySelector('input[aria-label="如：Traveler / 林见深"]')!, { target: { value: '阿星' } })
+    await waitFor(() => { expect(document.body.textContent).toContain('欢迎，阿星，我是伊丽丝') })
+
+    await act(async () => {
+      fireEvent.click(Array.from(document.querySelectorAll('button')).find(b => b.textContent?.includes('以所选角色卡开始新局'))!)
+      await Promise.resolve()
+    })
+    expect(onStartCard).toHaveBeenCalledOnce()
+    const passedCard = onStartCard.mock.calls[0]?.[0]
+    expect(passedCard).toEqual(card)
+    expect(passedCard?.greetings).toEqual([rawGreeting])
+    expect(passedCard?.data.first_mes).toBe(rawGreeting)
   })
 
   it('auto-selects scenarios and cards that arrive asynchronously after the modal opens', async () => {

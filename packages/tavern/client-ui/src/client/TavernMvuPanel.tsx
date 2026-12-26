@@ -457,12 +457,13 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, listBack
                         ['injectPreset', 'status.injectPreset'],
                         ['injectPosture', 'status.injectPosture'],
                         ['injectGuides', 'status.injectGuides'],
+                        ['injectWritingSkills', 'status.injectWritingSkills'],
                       ] as const
                     ).map(([key, labelKey]) => (
                       <label key={key} className={css.toggleRow}>
                         <input
                           type="checkbox"
-                          checked={settings[key]}
+                          checked={settings[key] !== false}
                           onChange={(e) => {
                             void applySettings({ [key]: e.target.checked })
                           }}

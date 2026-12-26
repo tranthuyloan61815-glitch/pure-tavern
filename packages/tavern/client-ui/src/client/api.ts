@@ -422,6 +422,7 @@ export const tavernApi = {
     readonly injectPreset?: boolean
     readonly injectPosture?: boolean
     readonly injectGuides?: boolean
+    readonly injectWritingSkills?: boolean
     readonly backgroundModel?: { readonly provider: string; readonly model: string } | null
   }): Promise<TavernSessionSettings> =>
     (await apiRequest<{ settings: TavernSessionSettings }>(`api/tavern/sessions/${encodeURIComponent(sessionId)}/settings`, {

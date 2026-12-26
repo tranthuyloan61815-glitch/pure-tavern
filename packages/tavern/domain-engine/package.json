@@ -26,6 +26,10 @@
       "types": "./lib/types/sanitizer.d.ts",
       "default": "./lib/types/sanitizer.js"
     },
+    "./st-template": {
+      "types": "./lib/types/st-template.d.ts",
+      "default": "./lib/types/st-template.js"
+    },
     "./regex-engine": {
       "types": "./lib/types/regex-engine.d.ts",
       "default": "./lib/types/regex-engine.js"

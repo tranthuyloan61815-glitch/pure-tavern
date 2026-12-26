@@ -133,6 +133,8 @@ export interface TavernSessionSettings {
   readonly injectPreset: boolean
   readonly injectPosture: boolean
   readonly injectGuides: boolean
+  /** Whether per-scene writing skills are injected (omitted defaults to enabled). */
+  readonly injectWritingSkills?: boolean | undefined
   readonly backgroundModel?: {
     readonly provider: string
     readonly model: string

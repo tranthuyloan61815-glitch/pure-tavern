@@ -23,7 +23,7 @@ import type {
   TavernScenarioProfile,
 } from '@deepseek-ai/dsh-tavern-asset-library/types'
 import { applyTavernThemeToDocument, tavernApi } from './api.ts'
-import { en, TAVERN_UI_NS, zh } from './locales.ts'
+import { de, en, es, fr, ja, pt, ru, TAVERN_UI_NS, zh } from './locales.ts'
 import { TavernBrandMark, TavernMvuTitle, TavernSidebarBrandName, TavernStudioTitle } from './TavernBrandMark.tsx'
 import { TavernComposerDock, TavernHeroOptions, TavernNextStepSuggestions, type TavernDockInjected } from './TavernDockControls.tsx'
 import { TavernMvuPanel, type TavernBackgroundModelOption, type TavernMvuInjected } from './TavernMvuPanel.tsx'
@@ -149,12 +149,12 @@ export function apply(ctx: ClientContext): void {
     () => ctx.locale.register(TAVERN_UI_NS, {
       zh,
       en,
-      ja: en,
-      es: en,
-      fr: en,
-      de: en,
-      ru: en,
-      pt: en,
+      ja,
+      es,
+      fr,
+      de,
+      ru,
+      pt,
     }),
     'tavern-client-ui: dictionaries',
   )

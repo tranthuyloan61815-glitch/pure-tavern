@@ -49,6 +49,14 @@ export interface Config {
   memoryTopN?: number
   /** Cast profiles injected into the prompt tail. */
   castTopN?: number
+  /** Maximum per-scene writing skills injected per turn (0 disables). */
+  writingSkillsMaxActive?: number
+  /** Recent messages scanned when evaluating writing-skill triggers. */
+  writingSkillsScanMessages?: number
+  /** Automatically apply incremental cast updates returned by background settlement. */
+  autoCastSettlement?: boolean
+  /** Assistant-floor interval for automatic rolling chapter summaries (0 disables). */
+  chapterSummaryInterval?: number
   /** Trailing characters of the continued floor quoted in a continue instruction. */
   continueTailChars?: number
   /** World Info scan depth used when the bound preset declares none. */
@@ -96,6 +104,10 @@ export const ConfigSchema: z<Config, ResolvedConfig> = z.object({
   // of limiting the count, silently losing a memory or cast profile.
   memoryTopN: z.number().min(0).max(10_000).default(8),
   castTopN: z.number().min(0).max(10_000).default(8),
+  writingSkillsMaxActive: z.number().min(0).max(5).default(2),
+  writingSkillsScanMessages: z.number().min(0).max(20).default(3),
+  autoCastSettlement: z.boolean().default(true),
+  chapterSummaryInterval: z.number().min(0).max(200).default(10),
   continueTailChars: z.number().min(1).max(1_000_000).default(160),
   defaultScanDepth: z.number().min(0).max(10_000).default(6),
   defaultRecursionSteps: z.number().min(0).max(100).default(3),

@@ -9,6 +9,7 @@ import {
   type TavernCardRecord,
   type TavernCardSummary,
 } from '@deepseek-ai/dsh-tavern-asset-library/types'
+import { renderTavernDisplayTemplate } from '@deepseek-ai/dsh-tavern-domain-engine/st-template'
 import { tavernApi, tavernCardAvatarUrl } from './api.ts'
 import type { TAVERN_UI_NS } from './locales.ts'
 import css from './tavern-ui.module.css'
@@ -122,7 +123,12 @@ export function TavernQuickStartModal({
   const greetings = fullCard?.greetings ?? []
   const clampedGreetingIdx = greetings.length === 0 ? 0 : Math.min(greetingIndex, greetings.length - 1)
   const rawPreviewGreeting = greetings[clampedGreetingIdx] ?? ''
-  const previewGreeting = stripTavernPreviewMarkup(rawPreviewGreeting)
+  const previewGreeting = fullCard === null
+    ? ''
+    : stripTavernPreviewMarkup(renderTavernDisplayTemplate(rawPreviewGreeting, {
+      charName: fullCard.name,
+      userName: userName.trim() || t('status.defaultPlayerName'),
+    }))
 
   const modalFooter = (
     <div className={css.row} style={{ justifyContent: 'flex-end', width: '100%' }}>

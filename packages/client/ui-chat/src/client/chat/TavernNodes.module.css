@@ -258,6 +258,38 @@
   border-top: 0.5px solid var(--dsw-alias-border-l2);
 }
 
+.mvuStatusTableGrouped .mvuStatusGroupStart td {
+  border-top: 1px solid var(--dsw-alias-border-l3);
+}
+
+.mvuStatusTableGrouped .mvuStatusGroupStart:first-child td {
+  border-top: 0;
+}
+
+.mvuStatusToggle {
+  align-self: flex-start;
+  min-width: 28px;
+  height: 20px;
+  padding: 0 6px;
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-secondary);
+  font-family: var(--dsw-font-mono, ui-monospace, monospace);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+@media (hover: hover) {
+  .mvuStatusToggle:hover {
+    background: var(--dsw-alias-interactive-bg-active);
+    color: var(--dsw-alias-label-primary);
+  }
+}
+
 .mvuStatusKey {
   font-family: var(--dsw-font-mono, ui-monospace, monospace);
   color: var(--dsw-alias-label-secondary);

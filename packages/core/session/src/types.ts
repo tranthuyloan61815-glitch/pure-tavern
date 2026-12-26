@@ -593,6 +593,7 @@ export interface SessionEventMap {
     injectPreset?: boolean
     injectPosture?: boolean
     injectGuides?: boolean
+    injectWritingSkills?: boolean
     backgroundModel?: {
       provider: string
       model: string

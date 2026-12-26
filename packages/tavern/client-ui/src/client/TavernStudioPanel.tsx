@@ -28,6 +28,9 @@ import css from './tavern-ui.module.css'
 /** Studio 子页签标识。 */
 export type TavernStudioSubTab = 'cards' | 'presets' | 'world' | 'story' | 'profile'
 
+/** All studio sub-tabs, in the order their scopes are loaded for `'all'`. */
+const STUDIO_SCOPES: readonly TavernStudioSubTab[] = ['cards', 'presets', 'world', 'story', 'profile']
+
 /** 右侧栏酒馆工作室宿主注入能力。 */
 export interface TavernStudioInjected {
   readonly sessionId: SessionId
@@ -84,57 +87,103 @@ export function TavernStudioPanel({
   const [statusMsg, setStatusMsg] = useState<string | null>(null)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const reloadSeq = useRef(0)
+  const loadedScopesRef = useRef<Set<TavernStudioSubTab>>(new Set())
+  const lastSessionRef = useRef<SessionId>(activeSessionId)
+  const onQuickRepliesChangedRef = useRef(onQuickRepliesChanged)
+  const onAssetsChangedRef = useRef(onAssetsChanged)
+  onQuickRepliesChangedRef.current = onQuickRepliesChanged
+  onAssetsChangedRef.current = onAssetsChanged
 
   useEffect(() => {
     if (navParams.tab !== undefined) setSubTab(navParams.tab)
   }, [navParams.tab])
 
-  const reloadAll = useCallback(async () => {
+  const reloadScope = useCallback(async (scope: TavernStudioSubTab | 'all') => {
     setErrorMsg(null)
-    // A response for a previously active session must not land after the user
-    // switched sessions or unmounted the panel.
+    // A response for a previously active session, an unmounted panel, or a
+    // superseded reload must not commit state or fire host callbacks.
     const requestId = ++reloadSeq.current
-    try {
-      const [
-        nextCards, nextPresets, nextBooks, nextRules, nextScripts,
-        nextMemories, nextCast, nextProfile, nextThemes, nextQr, nextSkills,
-      ] = await Promise.all([
-        tavernApi.listCards(),
-        tavernApi.listPresets(),
-        tavernApi.listWorldBooks(),
-        tavernApi.listRegexRules(),
-        tavernApi.listScripts(),
-        tavernApi.listMemories(activeSessionId),
-        tavernApi.listCast(activeSessionId),
-        tavernApi.getUserProfile(),
-        tavernApi.listThemes(),
-        tavernApi.listQuickReplies(),
-        tavernApi.listWritingSkills().catch(() => []),
-      ])
+    const commit = (apply: () => void): void => {
       if (requestId !== reloadSeq.current) return
-      setCards(nextCards)
-      setPresets(nextPresets)
-      setWorldBooks(nextBooks)
-      setRegexRules(nextRules)
-      setScripts(nextScripts)
-      setMemories(nextMemories)
-      setCast(nextCast)
-      setProfile(nextProfile)
-      setThemes(nextThemes)
-      setQuickReplies(nextQr)
-      setWritingSkills(Array.isArray(nextSkills) ? nextSkills : [])
-      onQuickRepliesChanged?.(nextQr)
-      void onAssetsChanged?.()
+      apply()
+    }
+    const loadScope = (target: TavernStudioSubTab): Promise<void> => {
+      switch (target) {
+        case 'cards':
+          return tavernApi.listCards().then((nextCards) => {
+            commit(() => {
+              setCards(nextCards)
+              loadedScopesRef.current.add('cards')
+              void onAssetsChangedRef.current?.()
+            })
+          })
+        case 'presets':
+          return tavernApi.listPresets().then((nextPresets) => {
+            commit(() => {
+              setPresets(nextPresets)
+              loadedScopesRef.current.add('presets')
+              void onAssetsChangedRef.current?.()
+            })
+          })
+        case 'world':
+          return Promise.all([tavernApi.listWorldBooks(), tavernApi.listRegexRules()]).then(([nextBooks, nextRules]) => {
+            commit(() => {
+              setWorldBooks(nextBooks)
+              setRegexRules(nextRules)
+              loadedScopesRef.current.add('world')
+            })
+          })
+        case 'story':
+          return Promise.all([
+            tavernApi.listScripts(),
+            tavernApi.listMemories(activeSessionId),
+            tavernApi.listCast(activeSessionId),
+            tavernApi.listWritingSkills().catch(() => []),
+          ]).then(([nextScripts, nextMemories, nextCast, nextSkills]) => {
+            commit(() => {
+              setScripts(nextScripts)
+              setMemories(nextMemories)
+              setCast(nextCast)
+              setWritingSkills(Array.isArray(nextSkills) ? nextSkills : [])
+              loadedScopesRef.current.add('story')
+            })
+          })
+        case 'profile':
+          return Promise.all([
+            tavernApi.getUserProfile(),
+            tavernApi.listThemes(),
+            tavernApi.listQuickReplies(),
+          ]).then(([nextProfile, nextThemes, nextQr]) => {
+            commit(() => {
+              setProfile(nextProfile)
+              setThemes(nextThemes)
+              setQuickReplies(nextQr)
+              loadedScopesRef.current.add('profile')
+              onQuickRepliesChangedRef.current?.(nextQr)
+            })
+          })
+      }
+    }
+    const scopes: readonly TavernStudioSubTab[] = scope === 'all' ? STUDIO_SCOPES : [scope]
+    try {
+      await Promise.all(scopes.map(loadScope))
     } catch (error: unknown) {
       if (requestId !== reloadSeq.current) return
       setErrorMsg(error instanceof Error ? error.message : String(error))
     }
-  }, [activeSessionId, onAssetsChanged, onQuickRepliesChanged])
+  }, [activeSessionId])
 
   useEffect(() => {
-    void reloadAll()
-    return () => { reloadSeq.current += 1 }
-  }, [reloadAll])
+    if (lastSessionRef.current !== activeSessionId) {
+      lastSessionRef.current = activeSessionId
+      loadedScopesRef.current.clear()
+      reloadSeq.current += 1
+    }
+    if (loadedScopesRef.current.has(subTab)) return
+    void reloadScope(subTab)
+  }, [activeSessionId, subTab, reloadScope])
+
+  useEffect(() => () => { reloadSeq.current += 1 }, [])
 
   const tabs: Array<{ key: TavernStudioSubTab; label: string }> = [
     { key: 'cards', label: t('nav.cards') },
@@ -223,7 +272,7 @@ export function TavernStudioPanel({
             sessions={sessions}
             cards={cards}
             t={t}
-            onReload={reloadAll}
+            onReload={() => reloadScope('cards')}
             onStatus={setStatusMsg}
             onError={setErrorMsg}
           />
@@ -232,7 +281,7 @@ export function TavernStudioPanel({
           <PresetsTab
             presets={presets}
             t={t}
-            onReload={reloadAll}
+            onReload={() => reloadScope('presets')}
             onStatus={setStatusMsg}
             onError={setErrorMsg}
           />
@@ -242,7 +291,7 @@ export function TavernStudioPanel({
             worldBooks={worldBooks}
             regexRules={regexRules}
             t={t}
-            onReload={reloadAll}
+            onReload={() => reloadScope('world')}
             onStatus={setStatusMsg}
             onError={setErrorMsg}
           />
@@ -255,14 +304,15 @@ export function TavernStudioPanel({
               memories={memories}
               cast={cast}
               t={t}
-              onReload={reloadAll}
+              onReload={() => reloadScope('story')}
               onStatus={setStatusMsg}
               onError={setErrorMsg}
             />
             <WritingSkillsSection
               skills={writingSkills}
+              activeScenario={activeScenario}
               t={t}
-              onReload={reloadAll}
+              onReload={() => reloadScope('story')}
               onStatus={setStatusMsg}
               onError={setErrorMsg}
             />
@@ -276,7 +326,7 @@ export function TavernStudioPanel({
             quickReplies={quickReplies}
             t={t}
             {...(onThemeModeChange !== undefined ? { onThemeModeChange } : {})}
-            onReload={reloadAll}
+            onReload={() => reloadScope('profile')}
             onStatus={setStatusMsg}
             onError={setErrorMsg}
           />

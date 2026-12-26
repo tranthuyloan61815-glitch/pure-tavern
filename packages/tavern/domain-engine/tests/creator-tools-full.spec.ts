@@ -160,7 +160,7 @@ describe('tavern_list_assets', () => {
     const { call } = await boot()
     const summary = await call('tavern_list_assets', {})
     expect(Object.keys(summary)).toEqual([
-      'scenarios', 'cards', 'presets', 'worldBooks', 'regexRules', 'scripts',
+      'scenarios', 'cards', 'presets', 'worldBooks', 'regexRules', 'scripts', 'writingSkills',
     ])
     expect(Array.isArray(summary['cards'])).toBe(true)
     // The builtin preset is seeded on startup.
@@ -170,7 +170,7 @@ describe('tavern_list_assets', () => {
   it('requires an id for every non-summary detail kind', async () => {
     const { tools, execCtx } = await boot()
     const tool = tools.get('tavern_list_assets')!
-    for (const kind of ['scenario', 'card', 'worldbook', 'regex', 'preset', 'script']) {
+    for (const kind of ['scenario', 'card', 'worldbook', 'regex', 'preset', 'script', 'writing-skill']) {
       await expect(tool.execute({ detailKind: kind }, execCtx)).rejects.toThrow(/必须提供 id/)
       await expect(tool.execute({ detailKind: kind, id: '   ' }, execCtx)).rejects.toThrow(/必须提供 id/)
     }

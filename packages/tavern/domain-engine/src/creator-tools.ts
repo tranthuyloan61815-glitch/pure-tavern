@@ -35,6 +35,7 @@ import {
 } from './prompt-assembler.ts'
 import { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import { applyTavernRegex } from './regex-engine.ts'
+import { mergeWithBuiltinWritingSkills } from './writing-skills.ts'
 
 /** 创作工具运行所需的 Cordis 服务声明（其余可选宿主服务通过 ctx.get 按需读取）。 */
 export const inject = ['tools', 'tavernAssets']
@@ -157,12 +158,12 @@ export function buildTavernCreatorTools(ctx: Context): ToolDefinition[] {
   const listAssetsTool = defineTool({
     name: 'tavern_list_assets',
     description:
-      '查看 Pure Tavern 本地资产库。不传 detailKind 时返回全库清单（剧本、角色卡、预设、世界书、正则、长篇正文摘要）；'
-      + '传 detailKind 与 id 可读取具体某一项（如某张角色卡完整设定与开场白、某本世界书的全部词条）以便改编或迭代。',
+      '查看 Pure Tavern 本地资产库。不传 detailKind 时返回全库清单（剧本、角色卡、预设、世界书、正则、长篇正文、写作技巧摘要）；'
+      + '传 detailKind 与 id 可读取具体某一项（如某张角色卡完整设定与开场白、某本世界书的全部词条、某条写作技巧的完整提示词）以便改编或迭代。',
     parameters: {
       detailKind: {
         type: 'string',
-        enum: ['summary', 'scenario', 'card', 'worldbook', 'regex', 'preset', 'script'],
+        enum: ['summary', 'scenario', 'card', 'worldbook', 'regex', 'preset', 'script', 'writing-skill'],
         description: '查询粒度，默认 summary。',
       },
       id: {
@@ -212,14 +213,23 @@ export function buildTavernCreatorTools(ctx: Context): ToolDefinition[] {
         if (script === null) throw new Error(`未找到长篇剧本正文 ${id}`)
         return stringifyResult({ script })
       }
+      if (kind === 'writing-skill') {
+        const storedSkills = typeof assetStore.listWritingSkills === 'function'
+          ? await assetStore.listWritingSkills()
+          : []
+        const writingSkill = mergeWithBuiltinWritingSkills(storedSkills).find(item => item.id === id)
+        if (writingSkill === undefined) throw new Error(`未找到写作技巧 ${id}`)
+        return stringifyResult({ writingSkill })
+      }
 
-      const [scenarios, cards, presets, worldBooks, regexRules, scripts] = await Promise.all([
+      const [scenarios, cards, presets, worldBooks, regexRules, scripts, storedSkills] = await Promise.all([
         assetStore.listScenarios(),
         assetStore.listCards(),
         assetStore.listPresets(),
         assetStore.listWorldBooks(),
         assetStore.listRegexRules(),
         assetStore.listScripts(),
+        typeof assetStore.listWritingSkills === 'function' ? assetStore.listWritingSkills() : Promise.resolve([]),
       ])
       return stringifyResult({
         scenarios: scenarios.map(s => ({
@@ -244,6 +254,15 @@ export function buildTavernCreatorTools(ctx: Context): ToolDefinition[] {
         worldBooks: worldBooks.map(b => ({ id: b.id, name: b.name, enabled: b.enabled, entryCount: b.entries.length })),
         regexRules: regexRules.map(r => ({ id: r.id, scriptName: r.scriptName, disabled: r.disabled, findRegex: r.findRegex })),
         scripts: scripts.map(s => ({ id: s.id, title: s.title, totalChunks: s.chunks.length, boundCardId: s.boundCardId ?? null })),
+        writingSkills: mergeWithBuiltinWritingSkills(storedSkills).map(s => ({
+          id: s.id,
+          name: s.name,
+          sceneType: s.sceneType,
+          priority: s.priority,
+          enabled: s.enabled,
+          scenarioId: s.scenarioId ?? null,
+          isBuiltin: Boolean(s.isBuiltin),
+        })),
       })
     },
   })
@@ -784,6 +803,77 @@ export function buildTavernCreatorTools(ctx: Context): ToolDefinition[] {
     },
   })
 
+  const upsertWritingSkillTool = defineTool({
+    name: 'tavern_upsert_writing_skill',
+    description: '创建或更新按场景触发的写作技巧（含触发词、注入提示词、优先级与剧本绑定范围），用于迭代角色扮演的文风指导。',
+    parameters: {
+      id: {
+        type: 'string',
+        description: '可选：传入已有写作技巧 ID 做修改；省略则新建。',
+      },
+      name: {
+        type: 'string',
+        required: true,
+        description: '写作技巧名称。',
+      },
+      sceneType: {
+        type: 'string',
+        enum: ['dialogue', 'combat', 'mystery', 'romance', 'atmosphere', 'crisis', 'custom'],
+        description: '场景类型，默认 custom。',
+      },
+      description: {
+        type: 'string',
+        description: '写作技巧简介。',
+      },
+      triggers: {
+        type: 'array',
+        items: { type: 'string' },
+        description: '触发关键词或 /regex/ 表达式列表，命中近期正文时激活该技巧。',
+      },
+      instructions: {
+        type: 'string',
+        required: true,
+        description: '激活后注入尾部提示词的写作指导正文。',
+      },
+      priority: {
+        type: 'number',
+        description: '激活优先级，数值越大越优先。',
+      },
+      enabled: {
+        type: 'boolean',
+        description: '是否启用该技巧，默认 true。',
+      },
+      scenarioId: {
+        type: 'string',
+        description: '限定生效的剧本 ID；省略则对所有剧本生效。',
+      },
+    },
+    output: {
+      schema: { type: 'string' },
+      render: (_args, value) => [{ type: 'text', text: value }],
+    },
+    async execute(args, exec) {
+      exec.signal.throwIfAborted()
+      const name = args.name.trim()
+      const instructions = args.instructions.trim()
+      if (!name || !instructions) {
+        throw new Error('写作技巧的 name 与 instructions 不能为空')
+      }
+      const skill = await assetStore.upsertWritingSkill({
+        ...(args.id ? { id: args.id } : {}),
+        name,
+        instructions,
+        ...(args.sceneType !== undefined ? { sceneType: args.sceneType } : {}),
+        ...(args.description !== undefined ? { description: args.description } : {}),
+        ...(args.triggers !== undefined ? { triggers: args.triggers } : {}),
+        ...(args.priority !== undefined ? { priority: args.priority } : {}),
+        ...(args.enabled !== undefined ? { enabled: args.enabled } : {}),
+        ...(args.scenarioId !== undefined ? { scenarioId: args.scenarioId } : {}),
+      })
+      return stringifyResult({ skill })
+    },
+  })
+
   const inspectDiagnosticsTool = defineTool({
     name: 'tavern_inspect_session_diagnostics',
     description: '读取指定游玩会话的绑卡、正则规则数量、MVU 状态与最近后台任务报错、最近4条楼层文本摘要，用于排查显示或生成异常。',
@@ -840,6 +930,7 @@ export function buildTavernCreatorTools(ctx: Context): ToolDefinition[] {
     upsertRegexTool,
     importScriptTool,
     publishScenarioTool,
+    upsertWritingSkillTool,
     restoreOriginalTool,
     inspectDiagnosticsTool,
   ]

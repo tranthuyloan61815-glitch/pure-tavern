@@ -147,6 +147,7 @@ export function resolveSessionSettings(events: readonly SessionEvent[]): TavernS
   let injectPreset = true
   let injectPosture = true
   let injectGuides = true
+  let injectWritingSkills: boolean | undefined
   let backgroundModel: { readonly provider: string; readonly model: string } | null | undefined
   for (const event of events) {
     if (event.type !== 'tavern/settings-updated') continue
@@ -165,6 +166,7 @@ export function resolveSessionSettings(events: readonly SessionEvent[]): TavernS
     if (typeof event.data.injectPreset === 'boolean') injectPreset = event.data.injectPreset
     if (typeof event.data.injectPosture === 'boolean') injectPosture = event.data.injectPosture
     if (typeof event.data.injectGuides === 'boolean') injectGuides = event.data.injectGuides
+    if (typeof event.data.injectWritingSkills === 'boolean') injectWritingSkills = event.data.injectWritingSkills
     if (event.data.backgroundModel !== undefined) backgroundModel = event.data.backgroundModel
   }
   return {
@@ -175,6 +177,7 @@ export function resolveSessionSettings(events: readonly SessionEvent[]): TavernS
     injectPreset,
     injectPosture,
     injectGuides,
+    ...(injectWritingSkills !== undefined ? { injectWritingSkills } : {}),
     ...(backgroundModel !== undefined ? { backgroundModel } : {}),
   }
 }
@@ -604,6 +607,7 @@ export async function assembleTavernMessages(opts: {
   const effectivePreset = !isMinimal && sessionSettings.injectPreset
   const effectivePosture = !isMinimal && sessionSettings.injectPosture
   const effectiveGuides = !isMinimal && sessionSettings.injectGuides
+  const effectiveWritingSkills = !isMinimal && sessionSettings.injectWritingSkills !== false
   const effectiveMvu = sessionSettings.promptMode === 'full' && sessionSettings.mvuInjectMode !== 'display-only'
   const effectiveMemoryCast = !isMinimal
 
@@ -704,12 +708,14 @@ export async function assembleTavernMessages(opts: {
   if (castResult.promptBlock) {
     tailIncrementalBlocks.push(castResult.promptBlock)
   }
-  const writingSkillsResult = !isMinimal
+  const writingSkillsResult = effectiveWritingSkills
     ? evaluateWritingSkills({
       skills: mergeWithBuiltinWritingSkills(storedWritingSkills),
       recentTexts,
       postureSummary: posture?.summary,
       scenarioId: scenario?.workspaceId,
+      maxActive: opts.config.writingSkillsMaxActive,
+      scanMessages: opts.config.writingSkillsScanMessages,
     })
     : { activated: [], activatedIds: [], matchedSceneTypes: [], promptBlock: '' }
   if (writingSkillsResult.promptBlock) {

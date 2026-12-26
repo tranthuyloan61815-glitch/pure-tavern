@@ -7,6 +7,7 @@ import css from '../tavern-ui.module.css'
 
 export interface WritingSkillsSectionProps {
   readonly skills: readonly TavernWritingSkill[]
+  readonly activeScenario?: { readonly workspaceId: string; readonly title: string } | undefined
   readonly t: TranslateNS<typeof TAVERN_UI_NS>
   readonly onReload: () => Promise<void>
   readonly onStatus: (msg: string) => void
@@ -29,6 +30,7 @@ interface SkillForm {
   readonly description: string
   readonly triggers: string
   readonly instructions: string
+  readonly scenarioId: string
 }
 
 /** An empty form for creating a new writing skill. */
@@ -40,6 +42,7 @@ function emptySkillForm(): SkillForm {
     description: '',
     triggers: '',
     instructions: '',
+    scenarioId: '',
   }
 }
 
@@ -52,6 +55,7 @@ function skillToForm(skill: TavernWritingSkill): SkillForm {
     description: skill.description,
     triggers: skill.triggers.join(', '),
     instructions: skill.instructions,
+    scenarioId: skill.scenarioId ?? '',
   }
 }
 
@@ -70,7 +74,7 @@ function sceneLabel(t: TranslateNS<typeof TAVERN_UI_NS>, sceneType: TavernWritin
 
 /** 分场景写作技巧列表与内联创建/编辑表单。 */
 export function WritingSkillsSection({
-  skills, t, onReload, onStatus, onError,
+  skills, activeScenario, t, onReload, onStatus, onError,
 }: WritingSkillsSectionProps): ReactNode {
   const [filter, setFilter] = useState<SceneFilter>('all')
   const [editingId, setEditingId] = useState<string | null>(null)
@@ -129,6 +133,7 @@ export function WritingSkillsSection({
         description: form.description.trim(),
         triggers,
         instructions,
+        ...(form.scenarioId !== '' ? { scenarioId: form.scenarioId } : editingSkill?.scenarioId ? { scenarioId: null } : {}),
       })
       onStatus(t('skills.saved'))
       closeForm()
@@ -250,6 +255,23 @@ export function WritingSkillsSection({
               onChange={(e) => { setField('triggers', e.target.value) }}
             />
           </div>
+          {activeScenario !== undefined && (
+            <div className={css.fieldGroup}>
+              <label className={css.fieldLabel} htmlFor="tavern-skill-scope">{t('skills.scopeLabel')}</label>
+              <select
+                id="tavern-skill-scope"
+                className={css.select}
+                aria-label={t('skills.scopeLabel')}
+                value={form.scenarioId}
+                onChange={(e) => { setField('scenarioId', e.target.value) }}
+              >
+                <option value="">{t('skills.scopeGlobal')}</option>
+                <option value={activeScenario.workspaceId}>
+                  {t('skills.scopeScenario', { name: activeScenario.title })}
+                </option>
+              </select>
+            </div>
+          )}
           <div className={css.fieldGroup}>
             <label className={css.fieldLabel} htmlFor="tavern-skill-instructions">{t('skills.instructions')}</label>
             <textarea
@@ -288,6 +310,9 @@ export function WritingSkillsSection({
               <div className={css.row}>
                 <span className={css.cardName}>{skill.name}</span>
                 {skill.isBuiltin === true && <span className={css.scenarioTag}>{t('skills.builtinBadge')}</span>}
+                {skill.scenarioId !== undefined && skill.scenarioId !== '' && (
+                  <span className={css.scenarioTag}>{t('skills.scenarioBadge')}</span>
+                )}
                 <span className={css.scenarioTag}>{sceneLabel(t, skill.sceneType)}</span>
                 <span className={css.controlLabel}>{skill.priority}</span>
               </div>

@@ -3,6 +3,7 @@ import type { TavernClientActions } from '@deepseek-ai/dsh-api-session-controlle
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import type { PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import { renderTavernDisplayTemplate } from '@deepseek-ai/dsh-tavern-domain-engine/st-template'
 import type { TavernFloorMeta } from '../contract/chat-nodes.ts'
 import type { ChatNodeViewProps, ChatViewSlotProps, UsePresentation } from '../contract/slots.ts'
 import type { AssistantBlock } from '../contract/snapshot.ts'
@@ -505,17 +506,20 @@ export const TavernCardBannerView = memo(function TavernCardBannerView({
   )
 })
 
-/** 仅在展示层展开开场白里的 `{{char}}` 与 `{{user}}` 宏，不改写原始模板与会话日志。 */
+/** 仅在展示层展开开场白 ST 条件块与宏，不改写原始模板与会话日志。 */
 export function expandGreetingDisplayBlocks(
   blocks: readonly AssistantBlock[],
   charName: string,
   userName: string,
+  vars?: Record<string, unknown>,
 ): readonly AssistantBlock[] {
   return blocks.map((block) => {
     if (block.kind !== 'text') return block
-    const nextText = block.text
-      .replaceAll('{{char}}', charName)
-      .replaceAll('{{user}}', userName)
+    const nextText = renderTavernDisplayTemplate(block.text, {
+      charName,
+      userName,
+      ...(vars !== undefined ? { vars } : {}),
+    })
     return nextText === block.text ? block : { ...block, text: nextText }
   })
 }
@@ -551,7 +555,12 @@ export const TavernGreetingNodeView = memo(function TavernGreetingNodeView({
   const presentationHook: UsePresentation = usePresentation ?? (selector => selector(defaultPolicy))
   const plainText = blocksToEditableText(data.blocks)
   const displayUserName = tavernHost?.userName?.trim() || '旅行者'
-  const displayBlocks = expandGreetingDisplayBlocks(data.blocks, data.cardName, displayUserName)
+  const displayBlocks = expandGreetingDisplayBlocks(
+    data.blocks,
+    data.cardName,
+    displayUserName,
+    data.tavernFloor.mvuVariables,
+  )
   return (
     <div className={css.greetingRoot} data-tavern-greeting={data.cardId}>
       <div className={css.greetingHeader}>

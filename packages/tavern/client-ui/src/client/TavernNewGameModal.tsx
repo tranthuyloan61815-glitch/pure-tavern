@@ -9,6 +9,7 @@ import {
   type TavernCardSummary,
   type TavernScenarioProfile,
 } from '@deepseek-ai/dsh-tavern-asset-library/types'
+import { renderTavernDisplayTemplate } from '@deepseek-ai/dsh-tavern-domain-engine/st-template'
 import { tavernApi, tavernCardAvatarUrl } from './api.ts'
 import type { TAVERN_UI_NS } from './locales.ts'
 import { isDefaultWorkshopPath } from './TavernScenariosPage.tsx'
@@ -180,6 +181,12 @@ export function TavernNewGameOverlay({
   const greetings = fullCard?.greetings ?? []
   const clampedGreetingIdx = greetings.length === 0 ? 0 : Math.min(greetingIndex, greetings.length - 1)
   const rawPreviewGreeting = greetings[clampedGreetingIdx] ?? ''
+  const previewGreeting = fullCard === null
+    ? ''
+    : stripTavernPreviewMarkup(renderTavernDisplayTemplate(rawPreviewGreeting, {
+      charName: fullCard.name,
+      userName: userName.trim() || t('status.defaultPlayerName'),
+    }))
 
   const footer = (
     <div className={css.row} style={{ justifyContent: 'space-between', width: '100%' }}>
@@ -356,7 +363,7 @@ export function TavernNewGameOverlay({
                           </div>
                         )}
                       </div>
-                      <div className={css.quickStartGreetingBox}>{stripTavernPreviewMarkup(rawPreviewGreeting) || t('quickstart.noGreeting')}</div>
+                      <div className={css.quickStartGreetingBox}>{previewGreeting || t('quickstart.noGreeting')}</div>
                     </>
                   )}
                 </div>

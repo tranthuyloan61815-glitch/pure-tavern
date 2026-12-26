@@ -490,6 +490,7 @@ export async function handleSessionRoutes(route: TavernRouteContext): Promise<bo
         { name: 'injectPreset', read: asOptionalBoolean },
         { name: 'injectPosture', read: asOptionalBoolean },
         { name: 'injectGuides', read: asOptionalBoolean },
+        { name: 'injectWritingSkills', read: asOptionalBoolean },
         { name: 'backgroundModel', read: readBackgroundModel },
       ])
       if (rejected.length > 0) {
@@ -503,6 +504,7 @@ export async function handleSessionRoutes(route: TavernRouteContext): Promise<bo
       const injectPreset = asOptionalBoolean(body['injectPreset'])
       const injectPosture = asOptionalBoolean(body['injectPosture'])
       const injectGuides = asOptionalBoolean(body['injectGuides'])
+      const injectWritingSkills = asOptionalBoolean(body['injectWritingSkills'])
       const backgroundModel = readBackgroundModel(body['backgroundModel'])
       session.append('tavern/settings-updated', {
         ...(autoCandidates !== undefined ? { autoCandidates } : {}),
@@ -512,6 +514,7 @@ export async function handleSessionRoutes(route: TavernRouteContext): Promise<bo
         ...(injectPreset !== undefined ? { injectPreset } : {}),
         ...(injectPosture !== undefined ? { injectPosture } : {}),
         ...(injectGuides !== undefined ? { injectGuides } : {}),
+        ...(injectWritingSkills !== undefined ? { injectWritingSkills } : {}),
         ...(backgroundModel !== undefined ? { backgroundModel } : {}),
         updatedAt: Date.now(),
       })

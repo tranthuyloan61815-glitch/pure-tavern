@@ -9,9 +9,21 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { createSystemMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { foldSurface, SessionSeq, tavernMessageProjections, type Session } from '@deepseek-ai/dsh-session'
-import type { TavernAssetStore, TavernWorldInfoEntry } from '@deepseek-ai/dsh-tavern-asset-library'
+import type {
+  TavernAssetStore,
+  TavernCastMember,
+  TavernCastState,
+  TavernWorldInfoEntry,
+} from '@deepseek-ai/dsh-tavern-asset-library'
+import { applyCastIncrementalPatch, type TavernCastIncrementalPatch } from './cast-profile.ts'
 import { DEFAULT_TAVERN_CONFIG, type ResolvedConfig } from './config.ts'
-import { applyMvuCommands, extractMvuUpdateRules, formatMvuChangesForEvent, parseInlineMvuCommands } from './mvu-engine.ts'
+import {
+  applyMvuCommands,
+  extractMvuUpdateRules,
+  formatMvuChangesForEvent,
+  parseInlineMvuCommands,
+  stripMvuProtocolBlocks,
+} from './mvu-engine.ts'
 import { classifyAssistantFloorResponse } from './response-classifier.ts'
 import {
   computeNextMvuCommit,
@@ -126,6 +138,89 @@ function isFloorTargetStillCurrent(
   if (latestFloor === null || latestFloor.targetSeq !== targetSeq) return false
   if (swipeIndex !== undefined && latestFloor.swipeIndex !== swipeIndex) return false
   return true
+}
+
+function normalizeCastName(value: string): string {
+  return value.trim().toLowerCase().replace(/\s+/g, ' ')
+}
+
+function buildCastUpdateGuidance(cast: readonly TavernCastMember[]): string {
+  const catalog = cast.map(member => ({
+    name: member.name,
+    ...(member.aliases.length > 0 ? { aliases: member.aliases } : {}),
+  }))
+  return [
+    '本局已追踪人物（仅可更新以下人物，禁止新增未登记的路人档案）：',
+    JSON.stringify(catalog),
+    '如本轮剧情推进了人物状态，可额外返回可选字段 "castUpdates"：',
+    '[{"name":"...","presentInScene":true,"relationshipStage":"...","currentState":{"mood":"...","location":"...","outfitOverride":"...","condition":"..."},"milestone":"...","revealSecret":"..."}]',
+    'name 必须是上述人物姓名或别名之一；无变化时可省略 castUpdates 或返回空数组。',
+  ].join('\n')
+}
+
+function parseCastState(raw: unknown): TavernCastState | undefined {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const rec = raw as Record<string, unknown>
+  const state: { -readonly [K in keyof TavernCastState]?: string } = {}
+  for (const key of ['mood', 'location', 'outfitOverride', 'condition'] as const) {
+    const value = rec[key]
+    if (typeof value === 'string' && value.trim() !== '') state[key] = value.trim()
+  }
+  return Object.keys(state).length > 0 ? state : undefined
+}
+
+function buildCastPatch(
+  item: Record<string, unknown>,
+  member: TavernCastMember,
+  floor: number | undefined,
+): TavernCastIncrementalPatch {
+  const patch: {
+    presentInScene?: boolean | undefined
+    relationshipStage?: string | undefined
+    currentState?: TavernCastState | undefined
+    addMilestones?: { floor?: number | undefined; summary: string }[] | undefined
+    upsertSecrets?: { text: string; revealed: boolean }[] | undefined
+  } = {}
+  if (typeof item['presentInScene'] === 'boolean') patch.presentInScene = item['presentInScene']
+  if (typeof item['relationshipStage'] === 'string' && item['relationshipStage'].trim() !== '') {
+    patch.relationshipStage = item['relationshipStage'].trim()
+  }
+  const currentState = parseCastState(item['currentState'])
+  if (currentState !== undefined) patch.currentState = currentState
+  const milestone = typeof item['milestone'] === 'string' ? item['milestone'].trim() : ''
+  if (milestone !== '') {
+    patch.addMilestones = [{ ...(floor !== undefined ? { floor } : {}), summary: milestone }]
+  }
+  const secret = typeof item['revealSecret'] === 'string' ? item['revealSecret'].trim() : ''
+  if (secret !== '') {
+    const existing = (member.secrets ?? []).find(s => normalizeCastName(s.text) === normalizeCastName(secret))
+    patch.upsertSecrets = [{
+      ...(existing !== undefined ? { id: existing.id } : {}),
+      text: secret,
+      revealed: true,
+    }]
+  }
+  return patch
+}
+
+function collectVisibleStoryFloors(
+  session: Session,
+): readonly { readonly seq: number; readonly text: string }[] {
+  // oxlint-disable-next-line typescript/no-deprecated -- 统计可见故事楼层供章节摘要与增量里程碑编号
+  const events = session.snapshotEvents()
+  const eventBySeq = indexEventsBySeq(events)
+  const folded = foldSurface(events, [...tavernMessageProjections])
+  const floors: { seq: number; text: string }[] = []
+  for (const seq of folded.nodes) {
+    const msg = resolveFoldedFloorMessage(events, folded, seq, eventBySeq)
+    if (msg === undefined) continue
+    if (msg.role !== 'assistant' && !(msg.role === 'user' && msg.source.kind === 'user')) continue
+    const rawText = extractMessageText(msg.content)
+    const text = (msg.role === 'assistant' ? stripMvuProtocolBlocks(rawText) : rawText).trim()
+    if (text === '') continue
+    floors.push({ seq: Number(seq), text })
+  }
+  return floors
 }
 
 export class TavernBackgroundRunner {
@@ -395,6 +490,9 @@ export class TavernBackgroundRunner {
         const alreadyCommittedThisFloor = events.some(
           e => e.type === 'tavern/state-committed' && e.data.targetSeq === targetSeq && e.data.swipeIndex === swipeIndex,
         )
+        const existingCast = this.config.autoCastSettlement
+          ? await this.assetStore.listCast(session.id)
+          : []
 
         const sysPrompt = [
           '你是纯酒馆后台场记与状态结算器。只输出合法 JSON：',
@@ -406,6 +504,9 @@ export class TavernBackgroundRunner {
           mvuRules && !alreadyCommittedThisFloor
             ? `请同时根据以下规则生成本轮变量更新（规则中的提交工具名不适用本系统，按上面的 mvuScript 格式输出；若无变化则 mvuScript 留空）：\n${mvuRules}`
             : '本轮无需重复输出 mvuScript（留空字符串即可），仅总结在场人物姿势 posture。',
+          ...(this.config.autoCastSettlement && existingCast.length > 0
+            ? [buildCastUpdateGuidance(existingCast)]
+            : []),
         ].join('\n')
 
         const userPrompt = `最新正文:\n${floor.text.slice(0, this.config.settlementFloorChars)}`
@@ -499,6 +600,42 @@ export class TavernBackgroundRunner {
           }
         }
 
+        const rawCastUpdates = Array.isArray(parsed?.['castUpdates']) ? parsed['castUpdates'] : []
+        const hasCastUpdates = this.config.autoCastSettlement
+          && existingCast.length > 0
+          && rawCastUpdates.length > 0
+        const visibleFloors = (hasCastUpdates || this.config.chapterSummaryInterval > 0)
+          ? collectVisibleStoryFloors(session)
+          : undefined
+
+        if (hasCastUpdates) {
+          const floorNumber = visibleFloors !== undefined && visibleFloors.length > 0
+            ? visibleFloors.length
+            : undefined
+          // Re-read immediately before merging so manual Studio edits made while
+          // the background LLM was streaming are not overwritten, and track updates
+          // in-memory so duplicate updates to the same member accumulate cleanly.
+          const latestCast = [...(await this.assetStore.listCast(session.id))]
+          for (const rawUpdate of rawCastUpdates) {
+            if (rawUpdate === null || typeof rawUpdate !== 'object' || Array.isArray(rawUpdate)) continue
+            const item = rawUpdate as Record<string, unknown>
+            const name = typeof item['name'] === 'string' ? normalizeCastName(item['name']) : ''
+            if (name === '') continue
+            const matchIdx = latestCast.findIndex(candidate =>
+              normalizeCastName(candidate.name) === name
+              || candidate.aliases.some(alias => normalizeCastName(alias) === name),
+            )
+            if (matchIdx < 0) continue
+            const member = latestCast[matchIdx]
+            if (member === undefined) continue
+            const merged = applyCastIncrementalPatch(member, buildCastPatch(item, member, floorNumber))
+            latestCast[matchIdx] = merged
+            await this.assetStore.upsertCastMember(session.id, merged)
+          }
+        }
+
+        await this.maybeSummarizeChapter(session, visibleFloors)
+
         session.append('tavern/background-status', {
           targetSeq,
           task: 'settlement',
@@ -524,6 +661,61 @@ export class TavernBackgroundRunner {
     })
     this.settlementPromises.set(session.id, task)
     await task
+  }
+
+  /** Summarize accumulated unsummarized story floors when the configured interval is reached. */
+  private async maybeSummarizeChapter(
+    session: Session,
+    precomputedFloors?: readonly { readonly seq: number; readonly text: string }[],
+  ): Promise<void> {
+    if (this.config.chapterSummaryInterval <= 0) return
+    try {
+      const floors = precomputedFloors ?? collectVisibleStoryFloors(session)
+      const totalFloors = floors.length
+      if (totalFloors === 0) return
+      const existingMemories = await this.assetStore.listMemories(session.id)
+      const lastSummarizedFloor = existingMemories
+        .filter(m => m.kind === 'summary')
+        .reduce((max, m) => Math.max(max, m.floorEnd ?? 0), 0)
+      if (totalFloors - lastSummarizedFloor < this.config.chapterSummaryInterval) return
+
+      const floorStart = lastSummarizedFloor + 1
+      const maxChapterChars = Math.max(4000, this.config.settlementFloorChars * 3)
+      const chapterText = floors
+        .slice(floorStart - 1, totalFloors)
+        .map(f => f.text)
+        .join('\n\n')
+        .slice(0, maxChapterChars)
+      const sysPrompt = [
+        '你是纯酒馆章节摘要助手。根据给出的剧情片段撰写一段简洁的中文章节摘要，突出关键事件、人物关系变化与悬念。',
+        '只输出合法 JSON：{"title":"章节标题","content":"章节摘要"}，不要输出多余解释或 Markdown 前后缀。',
+      ].join('\n')
+      const raw = await this.callBackgroundLlm(
+        session,
+        sysPrompt,
+        `第 ${String(floorStart)} 至第 ${String(totalFloors)} 楼剧情:\n${chapterText}`,
+      )
+      if (classifyAssistantFloorResponse(raw).kind === 'upstream_blocked') return
+      const parsed = parseJsonObjectLoose(raw)
+      const title = typeof parsed?.['title'] === 'string' ? parsed['title'].trim() : ''
+      const content = typeof parsed?.['content'] === 'string' ? parsed['content'].trim() : ''
+      if (title === '' || content === '') return
+      await this.assetStore.upsertMemory(session.id, {
+        kind: 'summary',
+        title,
+        content,
+        floorStart,
+        floorEnd: totalFloors,
+        pinned: false,
+      })
+    } catch (error: unknown) {
+      // A chapter summary is supplementary: a failed summary must never fail settlement.
+      this.ctx.logger('tavern').warn(
+        'Chapter summary failed for session %s: %s',
+        session.id,
+        error instanceof Error ? error.message : String(error),
+      )
+    }
   }
 }
 
