@@ -27,6 +27,7 @@ export interface WritingSkillEvaluationResult {
   readonly activatedIds: readonly string[]
   readonly matchedSceneTypes: readonly TavernWritingSceneType[]
   readonly promptBlock: string
+  readonly matchedTriggersById?: Readonly<Record<string, readonly string[]>> | undefined
 }
 
 /** Create the six built-in writing skills with a shared timestamp. */
@@ -247,20 +248,20 @@ export function evaluateWritingSkills(opts: WritingSkillEvaluationOptions): Writ
   const lowerCorpus = corpus.toLowerCase()
 
   const hasScenario = opts.scenarioId !== undefined && opts.scenarioId !== ''
-  const scored: { skill: TavernWritingSkill; score: number; hits: number }[] = []
+  const scored: { skill: TavernWritingSkill; score: number; hits: number; matchedTriggers: string[] }[] = []
 
   if (corpus !== '') {
     for (const skill of opts.skills) {
       if (!skill.enabled) continue
       if (skill.scenarioId !== undefined && skill.scenarioId !== '' && skill.scenarioId !== opts.scenarioId) continue
-      let hits = 0
+      const matchedTriggers: string[] = []
       for (const trigger of skill.triggers) {
         const matcher = compileTrigger(trigger)
-        if (matcher !== null && matcher(corpus, lowerCorpus)) hits++
+        if (matcher !== null && matcher(corpus, lowerCorpus)) matchedTriggers.push(trigger)
       }
-      if (hits === 0) continue
+      if (matchedTriggers.length === 0) continue
       const scenarioBonus = hasScenario && skill.scenarioId === opts.scenarioId ? 100 : 0
-      scored.push({ skill, score: scenarioBonus + skill.priority, hits })
+      scored.push({ skill, score: scenarioBonus + skill.priority, hits: matchedTriggers.length, matchedTriggers })
     }
   }
 
@@ -285,5 +286,16 @@ export function evaluateWritingSkills(opts: WritingSkillEvaluationOptions): Writ
       ...activated.map(skill => `### ${skill.name} (${skill.sceneType})\n${skill.instructions.trim()}`),
     ].join('\n\n')
 
-  return { activated, activatedIds, matchedSceneTypes, promptBlock }
+  const matchedTriggersById: Record<string, readonly string[]> = {}
+  for (const entry of scored.slice(0, maxActive)) {
+    matchedTriggersById[entry.skill.id] = entry.matchedTriggers
+  }
+
+  return {
+    activated,
+    activatedIds,
+    matchedSceneTypes,
+    promptBlock,
+    ...(activated.length > 0 ? { matchedTriggersById } : {}),
+  }
 }

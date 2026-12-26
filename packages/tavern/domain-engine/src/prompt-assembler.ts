@@ -30,8 +30,8 @@ import {
   type TavernScenarioProfile,
   type TavernWorldInfoEntry,
 } from '@deepseek-ai/dsh-tavern-asset-library/types'
-import type { Workspace } from '@deepseek-ai/dsh-workspace'
 import { formatIncrementalCastPrompt } from './cast-profile.ts'
+import type { Workspace } from '@deepseek-ai/dsh-workspace'
 import type { ResolvedConfig } from './config.ts'
 import { expandDynamicMacros } from './macro-slash.ts'
 import {
@@ -62,6 +62,8 @@ import type {
   TavernSessionSettings,
   TavernVarMap,
   TavernWorldTimedState,
+  TavernWritingSkillActivationDetail,
+  WorldInfoActivationDetail,
 } from './types.ts'
 import { evaluateWorldInfo } from './world-info.ts'
 
@@ -77,6 +79,36 @@ function extractMessageText(message: Pick<Message, 'content'>): string {
     if (block.type === 'text') parts.push(block.text)
   }
   return parts.join('')
+}
+
+/**
+ * Rough bilingual token estimate for Prompt Inspector diagnostics.
+ *
+ * CJK characters average ~0.75 tokens and other characters ~0.28 tokens;
+ * a bare character count assumes ~3 characters per token.
+ * @param textOrChars - Message text or a character count.
+ * @returns Estimated token count rounded up.
+ */
+export function estimateTavernTokens(textOrChars: string | number): number {
+  if (typeof textOrChars === 'number') return Math.ceil(textOrChars / 3)
+  let cjk = 0
+  let other = 0
+  for (let i = 0; i < textOrChars.length; i++) {
+    const code = textOrChars.charCodeAt(i)
+    if (
+      (code >= 0x3400 && code <= 0x4dbf)
+      || (code >= 0x4e00 && code <= 0x9fff)
+      || (code >= 0xf900 && code <= 0xfaff)
+      || (code >= 0xff00 && code <= 0xffef)
+      || (code >= 0x3040 && code <= 0x30ff)
+      || (code >= 0xac00 && code <= 0xd7af)
+    ) {
+      cjk += 1
+    } else {
+      other += 1
+    }
+  }
+  return Math.ceil(cjk * 0.75 + other * 0.28)
 }
 
 /**
@@ -540,9 +572,15 @@ export interface TavernAssemblyDiagnostic {
   readonly assets: ActiveTavernRuntimeAssets
   readonly settings: TavernSessionSettings
   readonly activatedWorldInfoIds: readonly string[]
+  readonly activatedWorldInfoDetails: readonly WorldInfoActivationDetail[]
   readonly activatedWritingSkillIds: readonly string[]
+  readonly activatedWritingSkillDetails: readonly TavernWritingSkillActivationDetail[]
   readonly activeCastIds: readonly string[]
   readonly worldInfoChars: number
+  readonly castChars: number
+  readonly writingSkillsChars: number
+  readonly memoriesChars: number
+  readonly historyChars: number
   readonly userProfileChars: number
   readonly cardSystemChars: number
   readonly mesExampleChars: number
@@ -691,11 +729,12 @@ export async function assembleTavernMessages(opts: {
     tailIncrementalBlocks.push(`[Current Character Posture & Scene Position]\n${posture.summary.trim()}`)
   }
   if (scriptBlock) tailIncrementalBlocks.push(scriptBlock)
+  let memoriesChars = 0
   if (memories.length > 0) {
     const pinnedFirst = [...memories].sort((a, b) => Number(b.pinned) - Number(a.pinned))
-    tailIncrementalBlocks.push(
-      `[Long-Term Story Memory]\n${pinnedFirst.slice(0, opts.config.memoryTopN).map(m => `- ${m.title}: ${m.content}`).join('\n')}`,
-    )
+    const memoriesBlock = `[Long-Term Story Memory]\n${pinnedFirst.slice(0, opts.config.memoryTopN).map(m => `- ${m.title}: ${m.content}`).join('\n')}`
+    memoriesChars = memoriesBlock.length
+    tailIncrementalBlocks.push(memoriesBlock)
   }
   const castResult = cast.length > 0
     ? formatIncrementalCastPrompt({
@@ -721,6 +760,12 @@ export async function assembleTavernMessages(opts: {
   if (writingSkillsResult.promptBlock) {
     tailIncrementalBlocks.push(writingSkillsResult.promptBlock)
   }
+  const activatedWritingSkillDetails: TavernWritingSkillActivationDetail[] = writingSkillsResult.activated.map(skill => ({
+    id: skill.id,
+    name: skill.name,
+    sceneType: skill.sceneType,
+    matchedTriggers: writingSkillsResult.matchedTriggersById?.[skill.id] ?? [],
+  }))
 
   const applyPromptRegex = (text: string): string =>
     applyTavernRegex({
@@ -897,9 +942,15 @@ export async function assembleTavernMessages(opts: {
     assets,
     settings: sessionSettings,
     activatedWorldInfoIds: wi.activatedIds,
+    activatedWorldInfoDetails: wi.activationDetails ?? [],
     activatedWritingSkillIds: writingSkillsResult.activatedIds,
+    activatedWritingSkillDetails,
     activeCastIds: castResult.activeIds,
     worldInfoChars: wi.combinedText.length,
+    castChars: castResult.promptBlock.length,
+    writingSkillsChars: writingSkillsResult.promptBlock.length,
+    memoriesChars,
+    historyChars: historyOut.reduce((sum, msg) => sum + extractMessageText(msg).length, 0),
     userProfileChars: frozenProfile?.enabled && frozenProfile.frozenText ? frozenProfile.frozenText.length : 0,
     cardSystemChars: !isMinimal ? (card?.data.system_prompt?.length ?? 0) : 0,
     mesExampleChars: !isMinimal ? (card?.data.mes_example?.length ?? 0) : 0,
@@ -1023,6 +1074,7 @@ export async function inspectTavernPromptAssembly(opts: {
   const trailingSystemCount = messages.slice(1).filter(m => m.role === 'system').length
   const presetOverrides = extractPresetSamplingOverrides(assets.preset.sampling)
   const totalChars = messages.reduce((sum, m) => sum + m.chars, 0)
+  const estimatedTokens = assembled.reduce((sum, msg) => sum + estimateTavernTokens(extractMessageText(msg)), 0)
   return {
     presetId: assets.preset.id,
     presetName: assets.preset.name,
@@ -1043,8 +1095,14 @@ export async function inspectTavernPromptAssembly(opts: {
           : {}),
     },
     activatedWorldInfoIds: diag?.activatedWorldInfoIds ?? [],
+    ...(diag !== undefined && diag.activatedWorldInfoDetails.length > 0
+      ? { activatedWorldInfoDetails: diag.activatedWorldInfoDetails }
+      : {}),
     ...(diag !== undefined && diag.activatedWritingSkillIds.length > 0
       ? { activatedWritingSkillIds: diag.activatedWritingSkillIds }
+      : {}),
+    ...(diag !== undefined && diag.activatedWritingSkillDetails.length > 0
+      ? { activatedWritingSkillDetails: diag.activatedWritingSkillDetails }
       : {}),
     ...(diag !== undefined && diag.activeCastIds.length > 0
       ? { activeCastIds: diag.activeCastIds }
@@ -1055,8 +1113,13 @@ export async function inspectTavernPromptAssembly(opts: {
       mesExampleChars: diag?.mesExampleChars ?? 0,
       postHistoryChars: diag?.postHistoryChars ?? 0,
       worldInfoChars: diag?.worldInfoChars ?? 0,
+      castChars: diag?.castChars ?? 0,
+      writingSkillsChars: diag?.writingSkillsChars ?? 0,
+      memoriesChars: diag?.memoriesChars ?? 0,
+      historyChars: diag?.historyChars ?? 0,
     },
     totalChars,
+    estimatedTokens,
     messages,
   }
 }

@@ -15,6 +15,7 @@ import type {
   TavernWorldInfoEntry,
   TavernWorldTimedEntryState,
   TavernWorldTimedState,
+  WorldInfoActivationDetail,
   WorldInfoEvaluationResult,
 } from './types.ts'
 
@@ -113,6 +114,10 @@ function matchesKeyword(corpus: ScannedCorpus, rawKey: string, entry: TavernWorl
   return getWholeWordRegex(needle).test(source)
 }
 
+function findMatchingPrimaryKey(entry: TavernWorldInfoEntry, corpus: ScannedCorpus): string | undefined {
+  return entry.keys.find(k => matchesKeyword(corpus, k, entry))
+}
+
 function entryMatchesCorpus(entry: TavernWorldInfoEntry, corpus: ScannedCorpus): boolean {
   if (entry.keys.length === 0) return false
   const primaryMatch = entry.keys.some(k => matchesKeyword(corpus, k, entry))
@@ -153,6 +158,7 @@ export function evaluateWorldInfo(opts: EvaluateWorldInfoOptions): WorldInfoEval
 
   const enabled = opts.entries.filter(e => e.enabled && e.content.trim() !== '')
   const activatedMap = new Map<string, TavernWorldInfoEntry>()
+  const activationReasons = new Map<string, { reason: WorldInfoActivationDetail['reason']; matchedKey?: string }>()
   // Drop windows that have already elapsed. Carrying them forward kept every
   // entry that ever fired in the timed state, and that state is written to the
   // session log each turn, so a long conversation grew without bound.
@@ -191,17 +197,29 @@ export function evaluateWorldInfo(opts: EvaluateWorldInfoOptions): WorldInfoEval
       const isStickyActive = timed !== undefined && turn <= timed.stickyUntilTurn
       if (!isStickyActive && timed !== undefined && turn <= timed.cooldownUntilTurn) continue
 
-      let matched = entry.constant || isStickyActive
-      if (!matched) {
-        const corpus = recursionCorpus ?? getPass0Corpus(entry.scanDepth ?? globalScanDepth)
-        matched = entryMatchesCorpus(entry, corpus)
+      let reason: WorldInfoActivationDetail['reason'] | undefined
+      let matchedKey: string | undefined
+      if (entry.constant) {
+        reason = 'constant'
+      } else if (isStickyActive) {
+        reason = 'sticky'
+      } else if (pass > 0) {
+        /* v8 ignore next -- pass > 0 always builds a recursion corpus */
+        const corpus = recursionCorpus
+        if (corpus !== undefined) matchedKey = findMatchingPrimaryKey(entry, corpus)
+        if (matchedKey !== undefined && entryMatchesCorpus(entry, corpus)) reason = 'recursion'
+      } else {
+        const corpus = getPass0Corpus(entry.scanDepth ?? globalScanDepth)
+        matchedKey = findMatchingPrimaryKey(entry, corpus)
+        if (matchedKey !== undefined && entryMatchesCorpus(entry, corpus)) reason = 'keyword'
       }
-      if (!matched) continue
+      if (reason === undefined) continue
 
       const prob = entry.probability
       if (prob < 100 && randomFn() * 100 >= prob) continue
 
       activatedMap.set(entry.id, entry)
+      activationReasons.set(entry.id, matchedKey !== undefined ? { reason, matchedKey } : { reason })
       stepNew.push(entry)
 
       if ((entry.sticky ?? 0) > 0 || (entry.cooldown ?? 0) > 0) {
@@ -250,8 +268,22 @@ export function evaluateWorldInfo(opts: EvaluateWorldInfoOptions): WorldInfoEval
     ...atDepth.map(d => d.content),
   ].join('\n\n')
 
+  const activationDetails: WorldInfoActivationDetail[] = ordered.map((entry) => {
+    const activation = activationReasons.get(entry.id)
+    /* v8 ignore next -- every activated entry records its reason */
+    const reason = activation?.reason ?? 'keyword'
+    return {
+      id: entry.id,
+      comment: entry.comment,
+      reason,
+      ...(activation?.matchedKey !== undefined ? { matchedKey: activation.matchedKey } : {}),
+      chars: formatContent(entry).length,
+    }
+  })
+
   return {
     activatedIds: ordered.map(e => e.id),
+    activationDetails,
     beforeChar,
     afterChar,
     beforeAn,

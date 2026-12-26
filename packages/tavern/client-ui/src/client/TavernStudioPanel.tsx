@@ -20,6 +20,7 @@ import type { TAVERN_UI_NS } from './locales.ts'
 import { CardsTab } from './studio/CardsTab.tsx'
 import { PresetsTab } from './studio/PresetsTab.tsx'
 import { ProfileThemeTab } from './studio/ProfileThemeTab.tsx'
+import { PromptInspectorSection } from './studio/PromptInspectorSection.tsx'
 import { StoryCastTab } from './studio/StoryCastTab.tsx'
 import { WorldRegexTab } from './studio/WorldRegexTab.tsx'
 import { WritingSkillsSection } from './studio/WritingSkillsSection.tsx'
@@ -278,13 +279,20 @@ export function TavernStudioPanel({
           />
         )}
         {subTab === 'presets' && (
-          <PresetsTab
-            presets={presets}
-            t={t}
-            onReload={() => reloadScope('presets')}
-            onStatus={setStatusMsg}
-            onError={setErrorMsg}
-          />
+          <>
+            <PresetsTab
+              presets={presets}
+              t={t}
+              onReload={() => reloadScope('presets')}
+              onStatus={setStatusMsg}
+              onError={setErrorMsg}
+            />
+            <PromptInspectorSection
+              sessionId={activeSessionId}
+              t={t}
+              onError={setErrorMsg}
+            />
+          </>
         )}
         {subTab === 'world' && (
           <WorldRegexTab
