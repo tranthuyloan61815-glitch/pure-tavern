@@ -12,6 +12,7 @@ import type {
 import { tavernApi } from './api.ts'
 import type { TAVERN_UI_NS, TavernUiKey } from './locales.ts'
 import { MvuVariableTree } from './MvuVariableTree.tsx'
+import { TavernAuthorsNoteCard, TavernSceneRadar } from './TavernSceneRadar.tsx'
 import css from './tavern-ui.module.css'
 
 /** Background settlement status values mapped to their localized labels. */
@@ -462,71 +463,22 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, listBack
                 </select>
               </label>
               {settings.promptMode !== 'minimal' && (
-                <details
-                  className={css.detailsDisclosure}
-                  onToggle={(e) => {
-                    const isOpen = e.currentTarget.open
-                    setAnOpen(isOpen)
-                    if (isOpen) void loadAuthorsNote()
-                  }}
-                >
-                  <summary className={css.detailsSummary}>{t('authorsNote.title')}</summary>
-                  {anOpen && (
-                    <div className={css.cardGrid} data-testid="authors-note-editor">
-                      <label className={css.toggleRow}>
-                        <input
-                          type="checkbox"
-                          checked={anEnabled}
-                          onChange={(e) => { setAnEnabled(e.target.checked) }}
-                        />
-                        <span>{t('authorsNote.enabled')}</span>
-                      </label>
-                      <textarea
-                        className={css.textarea}
-                        rows={3}
-                        value={anContent}
-                        aria-label={t('authorsNote.title')}
-                        placeholder={t('authorsNote.placeholder')}
-                        onChange={(e) => { setAnContent(e.target.value) }}
-                      />
-                      <div className={css.row}>
-                        <label className={css.controlRow}>
-                          <span className={css.controlLabel}>{t('authorsNote.depthLabel')}</span>
-                          <input
-                            type="number"
-                            min={0}
-                            max={100}
-                            className={css.input}
-                            style={{ width: '64px' }}
-                            value={anDepth}
-                            onChange={(e) => { setAnDepth(Math.max(0, Number(e.target.value) || 0)) }}
-                          />
-                        </label>
-                        <label className={css.controlRow}>
-                          <span className={css.controlLabel}>{t('authorsNote.intervalLabel')}</span>
-                          <input
-                            type="number"
-                            min={1}
-                            max={50}
-                            className={css.input}
-                            style={{ width: '64px' }}
-                            value={anInterval}
-                            onChange={(e) => { setAnInterval(Math.max(1, Number(e.target.value) || 1)) }}
-                          />
-                        </label>
-                        <button
-                          type="button"
-                          className={`${css.btn} ${css.btnPrimary}`}
-                          disabled={loading}
-                          onClick={() => { void saveAuthorsNote() }}
-                        >
-                          {t('authorsNote.saveBtn')}
-                        </button>
-                      </div>
-                      {anStatus !== null && <div className={css.statusLine}>{anStatus}</div>}
-                    </div>
-                  )}
-                </details>
+                <TavernAuthorsNoteCard
+                  open={anOpen}
+                  disabled={loading}
+                  content={anContent}
+                  enabled={anEnabled}
+                  depth={anDepth}
+                  interval={anInterval}
+                  status={anStatus}
+                  onOpen={() => { setAnOpen(true); void loadAuthorsNote() }}
+                  onContentChange={setAnContent}
+                  onEnabledChange={setAnEnabled}
+                  onDepthChange={setAnDepth}
+                  onIntervalChange={setAnInterval}
+                  onSave={() => { void saveAuthorsNote() }}
+                  t={t}
+                />
               )}
               {settings.promptMode !== 'minimal' && (
                 <details className={css.detailsDisclosure}>
@@ -559,47 +511,7 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, listBack
           )}
         </div>
 
-        {radar !== null && (radar.activeCast.length > 0 || radar.activatedSkills.length > 0 || radar.totalFloors > 0) && (
-          <div className={css.section} data-testid="scene-radar">
-            <div className={css.sectionTitle}>{t('status.radarTitle')}</div>
-            <div className={css.statusLine}>
-              {t('status.radarFloors', {
-                total: String(radar.totalFloors),
-                summarized: String(radar.lastSummarizedFloor),
-              })}
-            </div>
-            {radar.activeCast.length > 0 && (
-              <>
-                <div className={css.fieldLabel}>{t('status.radarActiveCast')}</div>
-                <div className={css.row} style={{ flexWrap: 'wrap' }}>
-                  {radar.activeCast.map(member => (
-                    <span
-                      key={member.id}
-                      className={css.pillBtn}
-                      title={[
-                        member.relationshipStage,
-                        member.mood,
-                        member.location,
-                      ].filter(Boolean).join(' / ') || undefined}
-                    >
-                      {member.name}
-                    </span>
-                  ))}
-                </div>
-              </>
-            )}
-            {radar.activatedSkills.length > 0 && (
-              <>
-                <div className={css.fieldLabel}>{t('status.radarActiveSkills')}</div>
-                <div className={css.row} style={{ flexWrap: 'wrap' }}>
-                  {radar.activatedSkills.map(skill => (
-                    <span key={skill.id} className={css.pillBtn}>{skill.name}</span>
-                  ))}
-                </div>
-              </>
-            )}
-          </div>
-        )}
+        <TavernSceneRadar radar={radar} t={t} />
 
         {/* 2. 持续 Guide */}
         <div className={css.section}>
