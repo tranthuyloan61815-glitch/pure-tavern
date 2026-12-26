@@ -221,3 +221,62 @@ describe('renderTavernDisplayTemplate — safety', () => {
     expect(Date.now() - start).toBeLessThan(5000)
   })
 })
+
+
+describe('renderTavernDisplayTemplate v2 sandbox macros', () => {
+  it('supports setvar, addvar, incvar, decvar without mutating caller vars', () => {
+    const original: Record<string, unknown> = { score: 10, label: '序' }
+    const out = renderTavernDisplayTemplate(
+      '{{setvar::gold::5}}{{addvar::gold::3}}{{incvar::score}}/{{decvar::gold}}/{{getvar::gold}}/{{addvar::label::章}}{{getvar::label}}{{#when::gold::gte::7}}!{{/when}}',
+      { vars: original },
+    )
+    expect(out).toBe('11/7/7/序章!')
+    expect(original).toEqual({ score: 10, label: '序' })
+  })
+
+  it('collapses adjacent whitespace around {{trim}}', () => {
+    const out = renderTavernDisplayTemplate('第一句  \n  {{trim}}  \n  第二句')
+    expect(out).toBe('第一句第二句')
+  })
+
+  it('evaluates random, pick, and roll deterministically for a given seed', () => {
+    const tpl = '{{random::红::蓝::绿}}|{{pick::剑::盾::杖}}|{{roll::2d6+3}}'
+    const a = renderTavernDisplayTemplate(tpl, { seed: 'tavern-seed-42' })
+    const b = renderTavernDisplayTemplate(tpl, { seed: 'tavern-seed-42' })
+    expect(a).toBe(b)
+    const parts = a.split('|')
+    expect(['红', '蓝', '绿']).toContain(parts[0])
+    expect(['剑', '盾', '杖']).toContain(parts[1])
+    const rollVal = Number(parts[2])
+    expect(rollVal).toBeGreaterThanOrEqual(5)
+    expect(rollVal).toBeLessThanOrEqual(15)
+  })
+
+  it('iterates arrays with {{#each}} supporting this, @index, object props, else, and item cap', () => {
+    const items = [
+      { name: '短剑', qty: 1 },
+      { name: '药水', qty: 3 },
+    ]
+    const out = renderTavernDisplayTemplate(
+      '{{#each bag}}[{{@index}}:{{.name}}x{{getvar::this.qty}}]{{/each}}',
+      { vars: { bag: items } },
+    )
+    expect(out).toBe('[0:短剑x1][1:药水x3]')
+
+    const empty = renderTavernDisplayTemplate('{{#each bag}}x{{:else}}空背包{{/each}}', { vars: { bag: [] } })
+    expect(empty).toBe('空背包')
+
+    const huge = Array.from({ length: 120 }, (_, i) => String(i))
+    const capped = renderTavernDisplayTemplate('{{#each list}}#{{/each}}', { vars: { list: huge } })
+    expect(capped.length).toBe(64)
+  })
+
+  it('enforces macro step budget cleanly without hanging', () => {
+    const many = '{{incvar::c}},'.repeat(800)
+    const start = performance.now()
+    const out = renderTavernDisplayTemplate(many, { vars: {} })
+    expect(performance.now() - start).toBeLessThan(100)
+    expect(out.endsWith(',500')).toBe(true)
+    expect(out).not.toContain(',501')
+  })
+})

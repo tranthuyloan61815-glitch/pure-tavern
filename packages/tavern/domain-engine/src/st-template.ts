@@ -25,6 +25,14 @@ const MAX_PATH_SEGMENTS = 32
 const MAX_PATH_LENGTH = 1024
 /** Maximum number of comparison operands parsed from an array literal. */
 const MAX_ARRAY_ITEMS = 64
+/** Maximum number of items iterated by a single `{{#each}}` block. */
+const MAX_EACH_ITEMS = 64
+/** Maximum display macro evaluations permitted in a single render call. */
+const MAX_MACRO_STEPS = 500
+/** Maximum rendered output character length before truncation. */
+const MAX_OUTPUT_LENGTH = 200_000
+/** Internal sentinel emitted by `{{trim}}` and collapsed against adjacent whitespace. */
+const TRIM_SENTINEL = '\uE000TAVERN_TRIM\uE001'
 
 /** Path segments that must never be traversed during variable lookup. */
 const FORBIDDEN_PATH_SEGMENTS = new Set(['__proto__', 'constructor', 'prototype'])
@@ -34,9 +42,22 @@ export interface TavernTemplateContext {
   readonly vars?: TavernVarMap | Readonly<Record<string, unknown>> | undefined
   readonly charName?: string | undefined
   readonly userName?: string | undefined
+  /** Optional deterministic seed for `{{random}}`, `{{pick}}`, and `{{roll}}`. */
+  readonly seed?: string | number | undefined
 }
 
-type BlockKind = 'when' | 'if' | 'unless'
+type BlockKind = 'when' | 'if' | 'unless' | 'each'
+
+interface RenderState {
+  readonly vars: Record<string, unknown>
+  readonly charName?: string | undefined
+  readonly userName?: string | undefined
+  readonly seed: string
+  readonly loopItem?: unknown
+  readonly loopIndex?: number | undefined
+  steps: number
+  macroIndex: number
+}
 
 interface BlockNode {
   readonly kind: BlockKind
@@ -56,10 +77,10 @@ interface BlockFrame {
   inElse: boolean
 }
 
-/** Match an opening `{{#when::…}}`, `{{#when …}}`, `{{#if …}}`, or `{{#unless …}}` tag. */
-const BLOCK_OPEN = /^#\s*(when|if|unless)(?:::(?=\S)|\s+)([\s\S]*)$/iu
-/** Match a closing `{{/when}}`, `{{/if}}`, or `{{/unless}}` tag. */
-const BLOCK_CLOSE = /^\/\s*(when|if|unless)\s*$/iu
+/** Match an opening `{{#when::…}}`, `{{#when …}}`, `{{#if …}}`, `{{#unless …}}`, or `{{#each …}}` tag. */
+const BLOCK_OPEN = /^#\s*(when|if|unless|each)(?:::(?=\S)|\s+)([\s\S]*)$/iu
+/** Match a closing `{{/when}}`, `{{/if}}`, `{{/unless}}`, or `{{/each}}` tag. */
+const BLOCK_CLOSE = /^\/\s*(when|if|unless|each)\s*$/iu
 /** Match either `{{:else}}` or `{{else}}`. */
 const ELSE_TAG = /^(?::else|else)\s*$/iu
 /** Match a direct dot-path variable shorthand in a condition. */
@@ -126,7 +147,7 @@ function parseSegments(text: string): readonly Segment[] {
     const open = BLOCK_OPEN.exec(inner)
     if (open !== null) {
       const kind = open[1]?.toLowerCase()
-      if ((kind === 'when' || kind === 'if' || kind === 'unless') && stack.length < MAX_BLOCK_DEPTH) {
+      if ((kind === 'when' || kind === 'if' || kind === 'unless' || kind === 'each') && stack.length < MAX_BLOCK_DEPTH) {
         pushText(text.slice(cursor, at))
         stack.push({
           kind,
@@ -192,24 +213,126 @@ function parseSegments(text: string): readonly Segment[] {
   return roots
 }
 
+/** Deterministic 32-bit FNV-1a hash for flicker-free display macros. */
+function hash32(input: string): number {
+  let h = 0x811c9dc5
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i)
+    h = Math.imul(h, 0x01000193)
+  }
+  return h >>> 0
+}
+
+/** Deep-clone plain objects into null-prototype maps so sandbox mutations never escape. */
+function cloneSafeVars(input: Readonly<Record<string, unknown>> | undefined, depth = 0): Record<string, unknown> {
+  const out = Object.create(null) as Record<string, unknown>
+  if (input === undefined || depth > MAX_BLOCK_DEPTH) return out
+  for (const [k, v] of Object.entries(input)) {
+    if (FORBIDDEN_PATH_SEGMENTS.has(k.toLowerCase())) continue
+    if (v !== null && typeof v === 'object' && !Array.isArray(v)) {
+      out[k] = cloneSafeVars(v as Readonly<Record<string, unknown>>, depth + 1)
+    } else if (Array.isArray(v)) {
+      out[k] = v.slice(0, MAX_EACH_ITEMS)
+    } else {
+      out[k] = v
+    }
+  }
+  return out
+}
+
+/** Write a safe dot-path inside the sandboxed working variable map. */
+function setSafePath(vars: Record<string, unknown>, rawPath: string, value: unknown): boolean {
+  const parts = parseSafePath(rawPath)
+  if (parts === undefined) return false
+  let cur: Record<string, unknown> = vars
+  for (let i = 0; i < parts.length - 1; i++) {
+    const seg = parts[i]
+    if (seg === undefined) return false
+    const next = cur[seg]
+    if (next !== null && typeof next === 'object' && !Array.isArray(next)) {
+      cur = next as Record<string, unknown>
+    } else {
+      const created = Object.create(null) as Record<string, unknown>
+      cur[seg] = created
+      cur = created
+    }
+  }
+  const leaf = parts[parts.length - 1]
+  if (leaf === undefined) return false
+  cur[leaf] = value
+  return true
+}
+
+/** Roll a bounded deterministic dice expression (`NdM`, `dM`, `NdM+K`, `NdM-K`). */
+function evalDeterministicRoll(spec: string, seed: string): string | null {
+  const m = /^(\d*)d(\d+)([+-]\d+)?$/iu.exec(spec.trim())
+  if (m === null) return null
+  const count = m[1] === '' ? 1 : Number(m[1])
+  const sides = Number(m[2])
+  const mod = m[3] !== undefined ? Number(m[3]) : 0
+  if (!Number.isInteger(count) || count < 1 || count > 100) return null
+  if (!Number.isInteger(sides) || sides < 1 || sides > 10_000) return null
+  if (!Number.isFinite(mod)) return null
+  let total = mod
+  for (let i = 0; i < count; i++) {
+    total += (hash32(`${seed}#${String(i)}`) % sides) + 1
+  }
+  return String(total)
+}
+
 /** Render a segment tree, expanding display macros only in the chosen branches. */
 function renderSegments(
   segments: readonly Segment[],
-  ctx: TavernTemplateContext | undefined,
+  state: RenderState,
   depth: number,
 ): string {
   let out = ''
   for (const segment of segments) {
+    if (out.length >= MAX_OUTPUT_LENGTH || state.steps >= MAX_MACRO_STEPS) break
     if (typeof segment === 'string') {
-      out += expandMacros(segment, ctx)
+      out += expandMacrosWithState(segment, state)
       continue
     }
     if (depth >= MAX_BLOCK_DEPTH) continue
-    const truth = evaluateCondition(segment.expr, ctx, 0)
+    if (segment.kind === 'each') {
+      const target = lookupPath(state.vars, segment.expr)
+      if (Array.isArray(target) && target.length > 0) {
+        const limit = Math.min(target.length, MAX_EACH_ITEMS)
+        for (let i = 0; i < limit; i++) {
+          if (out.length >= MAX_OUTPUT_LENGTH || state.steps >= MAX_MACRO_STEPS) break
+          state.steps += 1
+          const item: unknown = target[i]
+          const childVars = Object.create(state.vars) as Record<string, unknown>
+          childVars['this'] = item
+          const childState: RenderState = {
+            vars: childVars,
+            charName: state.charName,
+            userName: state.userName,
+            seed: `${state.seed}:each:${String(i)}`,
+            loopItem: item,
+            loopIndex: i,
+            steps: state.steps,
+            macroIndex: state.macroIndex,
+          }
+          out += renderSegments(segment.then, childState, depth + 1)
+          state.steps = childState.steps
+          state.macroIndex = childState.macroIndex
+        }
+      } else if (segment.elseParts !== undefined) {
+        out += renderSegments(segment.elseParts, state, depth + 1).trim()
+      }
+      continue
+    }
+    const evalCtx: TavernTemplateContext = {
+      vars: state.vars,
+      charName: state.charName,
+      userName: state.userName,
+    }
+    const truth = evaluateCondition(segment.expr, evalCtx, 0)
     const selected = (segment.kind === 'unless' ? !truth : truth) ? segment.then : segment.elseParts
-    if (selected !== undefined) out += renderSegments(selected, ctx, depth + 1).trim()
+    if (selected !== undefined) out += renderSegments(selected, state, depth + 1).trim()
   }
-  return out
+  return out.length > MAX_OUTPUT_LENGTH ? out.slice(0, MAX_OUTPUT_LENGTH) : out
 }
 
 /** Convert any resolved value to display text. */
@@ -254,7 +377,98 @@ function lookupPath(vars: Readonly<Record<string, unknown>> | undefined, rawPath
   return cur
 }
 
-/** Expand `{{getvar::…}}`, `{{getglobalvar::…}}`, `{{char}}`, and `{{user}}`. */
+const DISPLAY_MACRO_RE = new RegExp(
+  '\\{\\{\\s*(?:(?:getvar|getglobalvar|setvar|addvar|incvar|decvar|random|pick|roll)::[^{}]*?'
+  + '|char|user|trim|this|@index|\\.[a-z_][\\w$.]*)\\s*\\}\\}',
+  'giu',
+)
+
+/** Expand display macros inside literal text with sandboxed variable & budget state. */
+function expandMacrosWithState(text: string, state: RenderState): string {
+  if (!text.includes('{{')) return text
+  return text.replace(DISPLAY_MACRO_RE, (raw) => {
+    if (state.steps >= MAX_MACRO_STEPS) return ''
+    state.steps += 1
+    const macroIdx = state.macroIndex++
+    const inner = raw.slice(2, -2).trim()
+    const lower = inner.toLowerCase()
+
+    if (lower === 'char') return state.charName ?? raw
+    if (lower === 'user') return state.userName ?? raw
+    if (lower === 'trim') return TRIM_SENTINEL
+    if (lower === 'this') return state.loopItem !== undefined ? stringifyValue(state.loopItem) : raw
+    if (lower === '@index') return state.loopIndex !== undefined ? String(state.loopIndex) : raw
+    if (inner.startsWith('.') && state.loopItem !== null && typeof state.loopItem === 'object') {
+      return stringifyValue(lookupPath(state.loopItem as Readonly<Record<string, unknown>>, inner.slice(1)))
+    }
+
+    const sep = inner.indexOf('::')
+    if (sep < 0) return raw
+    const cmd = inner.slice(0, sep).trim().toLowerCase()
+    const rest = inner.slice(sep + 2)
+
+    if (cmd === 'getvar' || cmd === 'getglobalvar') {
+      const path = rest.trim()
+      if (state.loopItem !== undefined && (path === 'this' || path.startsWith('this.'))) {
+        if (path === 'this') return stringifyValue(state.loopItem)
+        if (state.loopItem !== null && typeof state.loopItem === 'object') {
+          return stringifyValue(lookupPath(state.loopItem as Readonly<Record<string, unknown>>, path.slice(5)))
+        }
+        return ''
+      }
+      return stringifyValue(lookupPath(state.vars, path))
+    }
+
+    if (cmd === 'setvar') {
+      const valSep = rest.indexOf('::')
+      if (valSep < 0) return ''
+      const key = rest.slice(0, valSep).trim()
+      const rawVal = rest.slice(valSep + 2).trim()
+      const numVal = finiteNumber(rawVal)
+      setSafePath(state.vars, key, numVal !== undefined ? numVal : rawVal)
+      return ''
+    }
+
+    if (cmd === 'addvar') {
+      const valSep = rest.indexOf('::')
+      if (valSep < 0) return ''
+      const key = rest.slice(0, valSep).trim()
+      const rawDelta = rest.slice(valSep + 2).trim()
+      const cur = lookupPath(state.vars, key)
+      const curNum = cur === undefined ? 0 : finiteNumber(cur)
+      const deltaNum = finiteNumber(rawDelta)
+      if (curNum !== undefined && deltaNum !== undefined) {
+        setSafePath(state.vars, key, curNum + deltaNum)
+      } else {
+        setSafePath(state.vars, key, `${stringifyValue(cur)}${rawDelta}`)
+      }
+      return ''
+    }
+
+    if (cmd === 'incvar' || cmd === 'decvar') {
+      const key = rest.trim()
+      const cur = lookupPath(state.vars, key)
+      const curNum = cur === undefined ? 0 : (finiteNumber(cur) ?? 0)
+      const nextVal = curNum + (cmd === 'incvar' ? 1 : -1)
+      return setSafePath(state.vars, key, nextVal) ? String(nextVal) : ''
+    }
+
+    if (cmd === 'random' || cmd === 'pick') {
+      const options = rest.split('::')
+      if (options.length === 0) return ''
+      const chosen = options[hash32(`${state.seed}:${String(macroIdx)}:${inner}`) % options.length]
+      return chosen ?? ''
+    }
+
+    if (cmd === 'roll') {
+      return evalDeterministicRoll(rest, `${state.seed}:${String(macroIdx)}:${inner}`) ?? raw
+    }
+
+    return raw
+  })
+}
+
+/** Expand `{{getvar::…}}`, `{{getglobalvar::…}}`, `{{char}}`, and `{{user}}` inside conditions. */
 function expandMacros(text: string, ctx: TavernTemplateContext | undefined): string {
   if (!text.includes('{{')) return text
   return text.replace(/\{\{\s*(?:getvar|getglobalvar)::[^{}]*?\s*\}\}|\{\{\s*(?:char|user)\s*\}\}/giu, (raw) => {
@@ -583,5 +797,16 @@ function evaluateCondition(
  */
 export function renderTavernDisplayTemplate(raw: string, ctx?: TavernTemplateContext): string {
   if (!raw.includes('{{')) return raw
-  return renderSegments(parseSegments(raw), ctx, 0)
+  const state: RenderState = {
+    vars: cloneSafeVars(ctx?.vars),
+    charName: ctx?.charName,
+    userName: ctx?.userName,
+    seed: ctx?.seed !== undefined ? String(ctx.seed) : String(hash32(raw)),
+    steps: 0,
+    macroIndex: 0,
+  }
+  const rendered = renderSegments(parseSegments(raw), state, 0)
+  return rendered.includes(TRIM_SENTINEL)
+    ? rendered.replace(new RegExp(`[ \\t\\r\\n]*${TRIM_SENTINEL}[ \\t\\r\\n]*`, 'gu'), '')
+    : rendered
 }
