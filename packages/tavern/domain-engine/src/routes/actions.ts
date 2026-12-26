@@ -14,6 +14,7 @@ import {
   resolveScenarioForSession,
   resolveSessionTavernAssets,
 } from '../prompt-assembler.ts'
+import { evaluateTavernSandbox, type TavernSandboxEvalMode } from '../sandbox-eval.ts'
 import type { TavernVarMap } from '../types.ts'
 import {
   asString,
@@ -116,6 +117,57 @@ export async function handleActionRoutes(route: TavernRouteContext): Promise<boo
       : 'Summarize the key plot beats, relationship shifts, and active facts concisely.'
     const text = await runHostLlmPrompt(ctx, config, systemPrompt, input)
     sendJson(res, 200, { text })
+    return true
+  }
+
+  // ---- Read-only Macro / ST Template / Regex Live Sandbox ----
+  if (method === 'POST' && segs.length === 2 && segs[0] === 'sandbox' && segs[1] === 'eval') {
+    const body = await readBoundedJson(req, res)
+    if (body === null) return true
+    const template = typeof body['template'] === 'string' ? body['template'] : ''
+    const rawMode = body['mode']
+    const mode: TavernSandboxEvalMode = rawMode === 'display-template' || rawMode === 'slash-dry-run' || rawMode === 'prompt-macro'
+      ? rawMode
+      : 'display-template'
+    const sessionId = typeof body['sessionId'] === 'string' && body['sessionId'] ? SessionId(body['sessionId']) : undefined
+    const session = sessionId !== undefined ? ctx.sessions.get(sessionId) : undefined
+    let charName = typeof body['charName'] === 'string' ? body['charName'] : undefined
+    let userName = typeof body['userName'] === 'string' ? body['userName'] : undefined
+    let vars: Record<string, unknown> = {}
+    let rules = await assetStore.listRegexRules()
+
+    if (session !== undefined) {
+      // oxlint-disable-next-line typescript/no-deprecated -- 只读沙盒加载会话实时变量与规则快照
+      const events = session.snapshotEvents()
+      const scenario = await resolveScenarioForSession(ctx.get('workspaceRegistry')?.list(), session, assetStore)
+      const assets = await resolveSessionTavernAssets(events, assetStore, scenario)
+      vars = { ...deriveSessionMvuProjection(events, assets.mergedWorldEntries).variables }
+      rules = [...assets.rules]
+      charName = charName ?? assets.card?.name ?? assets.boundEvent?.data.cardName
+      userName = userName ?? assets.userName
+    }
+    if (body['mockVars'] !== null && typeof body['mockVars'] === 'object' && !Array.isArray(body['mockVars'])) {
+      vars = { ...vars, ...(body['mockVars'] as Record<string, unknown>) }
+    }
+    const placement = typeof body['placement'] === 'number' && Number.isFinite(body['placement'])
+      ? body['placement']
+      : undefined
+    const depth = typeof body['depth'] === 'number' && Number.isFinite(body['depth'])
+      ? body['depth']
+      : undefined
+    const applyRules = body['applyRegex'] === true
+    const result = evaluateTavernSandbox({
+      template,
+      mode,
+      charName,
+      userName,
+      vars,
+      rules: applyRules ? rules : [],
+      placement,
+      depth,
+      sanitizeHtml: body['sanitizeHtml'] !== false,
+    })
+    sendJson(res, 200, { result })
     return true
   }
 

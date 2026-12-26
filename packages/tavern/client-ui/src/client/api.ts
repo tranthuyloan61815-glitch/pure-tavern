@@ -590,6 +590,54 @@ export const tavernApi = {
       method: 'POST',
       body: JSON.stringify({ task, input }),
     })).text,
+  evaluateSandbox: async (input: {
+    readonly template: string
+    readonly mode?: 'prompt-macro' | 'display-template' | 'slash-dry-run'
+    readonly sessionId?: string
+    readonly charName?: string
+    readonly userName?: string
+    readonly mockVars?: Record<string, unknown>
+    readonly applyRegex?: boolean
+    readonly placement?: number
+    readonly depth?: number
+    readonly sanitizeHtml?: boolean
+  }): Promise<{
+    readonly mode: 'prompt-macro' | 'display-template' | 'slash-dry-run'
+    readonly expandedText: string
+    readonly finalText: string
+    readonly sanitizedHtml?: string
+    readonly varOps: readonly MvuCommand[]
+    readonly nextVars?: TavernVarMap
+    readonly slashOutput?: string
+    readonly regexTrace: readonly {
+      readonly id: string
+      readonly scriptName: string
+      readonly matched: boolean
+      readonly skippedRedos: boolean
+      readonly durationMs: number
+    }[]
+    readonly durationMs: number
+  }> =>
+    (await apiRequest<{ result: {
+      readonly mode: 'prompt-macro' | 'display-template' | 'slash-dry-run'
+      readonly expandedText: string
+      readonly finalText: string
+      readonly sanitizedHtml?: string
+      readonly varOps: readonly MvuCommand[]
+      readonly nextVars?: TavernVarMap
+      readonly slashOutput?: string
+      readonly regexTrace: readonly {
+        readonly id: string
+        readonly scriptName: string
+        readonly matched: boolean
+        readonly skippedRedos: boolean
+        readonly durationMs: number
+      }[]
+      readonly durationMs: number
+    } }>('api/tavern/sandbox/eval', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    })).result,
 
   listScenarios: async (): Promise<TavernScenarioProfile[]> =>
     (await apiRequest<{ scenarios: TavernScenarioProfile[] }>('api/tavern/scenarios')).scenarios,
