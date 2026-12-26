@@ -718,7 +718,7 @@ export async function assembleTavernMessages(opts: {
 
   // Partition the transcript and extract recent texts in one pass instead of
   // multiple filter/map loops over long conversations.
-  const rawTranscript: Message[] = []
+  const rawTranscript: (Message & { readonly role: 'user' | 'assistant' })[] = []
   const recentTexts: string[] = []
   const inheritedSystemMessages: Message[] = []
   for (const msg of sliced.messages) {

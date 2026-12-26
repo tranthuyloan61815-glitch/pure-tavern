@@ -155,7 +155,7 @@ function buildCastMembers(sessionId: string): TavernCastMember[] {
       relationshipStage: active ? 'wary ally' : 'off-scene',
       currentState: { mood: 'cautious', location: '钟楼前厅' },
       milestones: mentioned || active
-        ? [{ id: `ms-${i}-1`, floor: 20 + i * 10, summary: `第 ${20 + i * 10} 层留下的证词` }]
+        ? [{ id: `ms-${i}-1`, floor: 20 + i * 10, summary: `第 ${20 + i * 10} 层留下的证词`, createdAt: 1000 + i }]
         : [],
       secrets: mentioned || active
         ? [{ id: `sec-${i}-1`, text: `人物${i} 隐瞒了钥匙的去向`, revealed: i % 2 === 0 }]

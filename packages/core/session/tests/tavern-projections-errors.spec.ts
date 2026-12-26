@@ -4,11 +4,9 @@
 import { describe, expect, it } from 'vitest'
 import {
   createAssistantMessage,
-  createMessage,
   createSystemMessage,
   createTavernGreetingMessage,
   createUserMessage,
-  freezeMessage,
   type AssistantMessage,
   type Message,
 } from '@deepseek-ai/dsh-llm'
@@ -43,7 +41,7 @@ function projectionEvent<T extends 'tavern/swipe-added' | 'tavern/swipe-selected
   type: T,
   data: SessionEvent<T>['data'],
 ): SessionEvent<T> {
-  return { seq: SessionSeq(999), type, time: 0, data }
+  return { seq: SessionSeq(999), type, time: 0, data } as SessionEvent<T>
 }
 
 /** Assistant message used as a valid swipe candidate. */
@@ -110,9 +108,7 @@ describe('tavern projection validation guards', () => {
   it('rejects negative, float, NaN, and non-safe-integer swipeIndex on every projection', () => {
     const { context, assistantSeq, userSeq } = fixture()
     const candidate = assistant('Another take.')
-    const editedUser = freezeMessage({
-      id: 'edit-user',
-      role: 'user',
+    const editedUser = createUserMessage({
       content: [{ type: 'text', text: 'Two ales.' }],
       source: { kind: 'tavern-edit', editor: 'user', baseKind: 'user' },
     })
@@ -146,11 +142,9 @@ describe('tavern projection validation guards', () => {
     const { context, assistantSeq } = fixture()
     const missing = SessionSeq(4242)
     const candidate = assistant('Another take.')
-    const editedAssistant = freezeMessage({
-      id: 'edit-assistant',
-      role: 'assistant',
+    const editedAssistant = createAssistantMessage({
       content: [{ type: 'text', text: 'Edited.' }],
-      source: { kind: 'tavern-edit', editor: 'assistant', baseKind: 'assistant' },
+      source: { provider: 'mock', model: 'mock-rp' },
     })
 
     expect(() => tavernSwipeAddedProjection.project(projectionEvent('tavern/swipe-added', {
@@ -209,15 +203,11 @@ describe('tavern projection validation guards', () => {
     const { context, assistantSeq, userSeq } = fixture()
     const candidate = assistant('Another take.')
     const brokenMessages: readonly Message[] = [
-      { ...candidate, id: '' },
-      { ...candidate, role: '' },
-      { ...candidate, source: {} },
-      createMessage({
-        role: 'assistant',
-        content: [{ type: 'text', text: 'text' }],
-        // A missing source kind is what a malformed durable row would carry.
-      }),
-      { ...candidate, content: 'not an array' },
+      { ...candidate, id: '' } as never,
+      { ...candidate, role: '' } as never,
+      { ...candidate, source: {} } as never,
+      { id: candidate.id, role: 'assistant', content: [{ type: 'text', text: 'text' }] } as never,
+      { ...candidate, content: 'not an array' } as never,
     ]
 
     for (const message of brokenMessages) {
@@ -227,13 +217,13 @@ describe('tavern projection validation guards', () => {
         turn: 1,
         step: 1,
         activate: true,
-        message,
+        message: message as never,
       }), context)).toThrow(/projected message requires/)
 
       expect(() => tavernSwipeSelectedProjection.project(projectionEvent('tavern/swipe-selected', {
         targetSeq: assistantSeq,
         swipeIndex: 1,
-        message,
+        message: message as never,
       }), context)).toThrow(/projected message requires/)
 
       expect(() => tavernMessageEditedProjection.project(projectionEvent('tavern/message-edited', {
@@ -261,13 +251,13 @@ describe('tavern projection validation guards', () => {
       turn: 1,
       step: 1,
       activate: true,
-      message: user('Wrong role.'),
+      message: user('Wrong role.') as never,
     }), context)).toThrow(/expected assistant role message, got "user"/)
 
     expect(() => tavernSwipeSelectedProjection.project(projectionEvent('tavern/swipe-selected', {
       targetSeq: assistantSeq,
       swipeIndex: 1,
-      message: createSystemMessage('Wrong role.'),
+      message: createSystemMessage('Wrong role.') as never,
     }), context)).toThrow(/expected assistant role message, got "system"/)
   })
 
@@ -310,7 +300,7 @@ describe('tavern projection validation guards', () => {
         content: [{ type: 'text', text: 'rolled 17' }],
         source: { kind: 'tool', callId: 'call-1' },
         toolCallId: 'call-1',
-      },
+      } as never,
     }, { surfaceOp: 'append' })
     const events = session.snapshotEvents()
     const context = contextOf(events, [tool.seq])
@@ -370,7 +360,7 @@ describe('tavern projection validation guards', () => {
       turn: 1,
       step: 1,
       activate: false,
-      message: { ...candidate, id: '' },
+      message: { ...candidate, id: '' } as never,
     })).toThrow(/projected message requires a non-empty id/)
 
     expect(() => event({
@@ -379,7 +369,7 @@ describe('tavern projection validation guards', () => {
       turn: 1,
       step: 1,
       activate: false,
-      message: user('Wrong role.'),
+      message: user('Wrong role.') as never,
     })).toThrow(/expected assistant role message, got "user"/)
 
     expect(() => event({

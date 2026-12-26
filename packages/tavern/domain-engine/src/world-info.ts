@@ -206,8 +206,10 @@ export function evaluateWorldInfo(opts: EvaluateWorldInfoOptions): WorldInfoEval
       } else if (pass > 0) {
         /* v8 ignore next -- pass > 0 always builds a recursion corpus */
         const corpus = recursionCorpus
-        if (corpus !== undefined) matchedKey = findMatchingPrimaryKey(entry, corpus)
-        if (matchedKey !== undefined && entryMatchesCorpus(entry, corpus)) reason = 'recursion'
+        if (corpus !== undefined) {
+          matchedKey = findMatchingPrimaryKey(entry, corpus)
+          if (matchedKey !== undefined && entryMatchesCorpus(entry, corpus)) reason = 'recursion'
+        }
       } else {
         const corpus = getPass0Corpus(entry.scanDepth ?? globalScanDepth)
         matchedKey = findMatchingPrimaryKey(entry, corpus)

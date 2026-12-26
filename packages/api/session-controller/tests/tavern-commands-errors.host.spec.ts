@@ -15,6 +15,7 @@ import {
 } from '@deepseek-ai/dsh-llm'
 import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
+import type { SessionId } from '@deepseek-ai/dsh-session'
 import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import SessionProjectionCache from '@deepseek-ai/dsh-session-projection-cache'
 import Storage from '@deepseek-ai/dsh-storage'
@@ -138,7 +139,9 @@ describe('SessionController pure-tavern command error paths', () => {
   })
 
   /** Create a session with one greeting floor, optionally routing to a specific model. */
-  async function createBoundSession(selection?: { provider: string; model: string }): Promise<{ sessionId: string; greetingSeq: number }> {
+  async function createBoundSession(
+    selection?: { provider: string; model: string },
+  ): Promise<{ sessionId: SessionId; greetingSeq: number }> {
     const created = await commands.create({ cwd: join(root, 'work') })
     if (selection !== undefined) {
       await commands.selectModel({ sessionId: created.sessionId, ...selection })
@@ -153,7 +156,7 @@ describe('SessionController pure-tavern command error paths', () => {
   }
 
   /** Import a transcript with two swipes on one assistant floor, flushed for truncate. */
-  async function createImportedSession(): Promise<{ sessionId: string; eventCount: number; floorSeq: number }> {
+  async function createImportedSession(): Promise<{ sessionId: SessionId; eventCount: number; floorSeq: number }> {
     const imported = await commands.importClassicChat({
       cwd: join(root, 'work'),
       format: 'jsonl',
