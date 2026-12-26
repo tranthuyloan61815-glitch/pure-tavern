@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from 'react'
 import {
   DEFAULT_SCENARIO_DIRECTORY,
   DEFAULT_WORKSPACE_DIRECTORY,
@@ -28,7 +28,7 @@ import type {
   TavernPreset,
   TavernScenarioProfile,
 } from '@deepseek-ai/dsh-tavern-asset-library/types'
-import { tavernCardAvatarUrl } from './api.ts'
+import { tavernApi, tavernCardAvatarUrl } from './api.ts'
 import type { TAVERN_UI_NS } from './locales.ts'
 import css from './tavern-ui.module.css'
 
@@ -196,6 +196,9 @@ export function TavernScenariosPage({
   const [deleteAck, setDeleteAck] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [deleteError, setDeleteError] = useState<string | null>(null)
+  const [bundleStatus, setBundleStatus] = useState<string | null>(null)
+  const [bundleBusy, setBundleBusy] = useState(false)
+  const bundleInputRef = useRef<HTMLInputElement | null>(null)
 
   useEffect(() => {
     void onRefresh()
@@ -249,6 +252,48 @@ export function TavernScenariosPage({
       })
   }, [deleteAck, deleteTarget, deleting, onDeleteScenario, t])
 
+  const handleExportBundle = useCallback(async (entry: ScenarioEntry) => {
+    setBundleBusy(true)
+    setDeleteError(null)
+    setBundleStatus(null)
+    try {
+      const { filename, bundle } = await tavernApi.exportScenarioBundle(entry.workspaceId, true)
+      const blob = new Blob([`${JSON.stringify(bundle, null, 2)}\n`], { type: 'application/json;charset=utf-8' })
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = filename
+      link.click()
+      URL.revokeObjectURL(url)
+      setBundleStatus(t('scenariosPage.bundleExported', { name: entry.displayTitle }))
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error)
+      setDeleteError(t('scenariosPage.bundleFailed', { error: message }))
+    } finally {
+      setBundleBusy(false)
+    }
+  }, [t])
+
+  const handleImportBundleFile = useCallback(async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (file === undefined) return
+    setBundleBusy(true)
+    setDeleteError(null)
+    setBundleStatus(null)
+    try {
+      const parsed: unknown = JSON.parse(await file.text())
+      const result = await tavernApi.importScenarioBundle(parsed)
+      setBundleStatus(t('scenariosPage.bundleImported', { name: result.scenario.title }))
+      await onRefresh()
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error)
+      setDeleteError(t('scenariosPage.bundleFailed', { error: message }))
+    } finally {
+      setBundleBusy(false)
+    }
+  }, [onRefresh, t])
+
   return (
     <section
       className={css.scenariosPage}
@@ -267,15 +312,32 @@ export function TavernScenariosPage({
               </div>
               <p className={css.scenariosSubtitle}>{t('scenariosPage.subtitle')}</p>
             </div>
-            <Button
-              variant="primary"
-              size="sm"
-              className={css.scenariosCreateBtn}
-              icon={<IconPlusOutlineRegular size={13} />}
-              onClick={onCreateScenario}
-            >
-              {t('scenariosPage.create')}
-            </Button>
+            <input
+              ref={bundleInputRef}
+              type="file"
+              accept=".json,.tavern-scenario.json,application/json"
+              className={css.hiddenInput}
+              onChange={(event) => { void handleImportBundleFile(event) }}
+            />
+            <div className={css.bannerActions}>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={bundleBusy}
+                onClick={() => { bundleInputRef.current?.click() }}
+              >
+                {t('scenariosPage.importBundle')}
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
+                className={css.scenariosCreateBtn}
+                icon={<IconPlusOutlineRegular size={13} />}
+                onClick={onCreateScenario}
+              >
+                {t('scenariosPage.create')}
+              </Button>
+            </div>
           </div>
 
           <div className={css.scenariosToolbar}>
@@ -301,6 +363,9 @@ export function TavernScenariosPage({
             </div>
           </div>
 
+          {bundleStatus !== null && (
+            <div className={css.statusLine} role="status">{bundleStatus}</div>
+          )}
           {deleteError !== null && (
             <div className={css.scenariosError} role="alert">{deleteError}</div>
           )}
@@ -417,6 +482,14 @@ export function TavernScenariosPage({
                         onClick={() => { onEditScenario(entry.workspaceId, entry.displayTitle) }}
                       >
                         {t('scenariosPage.settings')}
+                      </Button>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={bundleBusy}
+                        onClick={() => { void handleExportBundle(entry) }}
+                      >
+                        {t('scenariosPage.exportBundle')}
                       </Button>
                       {!entry.isDefault && (
                         <Button

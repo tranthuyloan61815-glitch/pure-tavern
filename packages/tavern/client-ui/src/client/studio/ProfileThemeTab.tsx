@@ -62,6 +62,7 @@ export function ProfileThemeTab({
   sessionId, profile, themes, quickReplies, t, onThemeModeChange, onReload, onStatus, onError,
 }: ProfileThemeTabProps): ReactNode {
   const backdropInputRef = useRef<HTMLInputElement | null>(null)
+  const libraryBackupInputRef = useRef<HTMLInputElement | null>(null)
   const [draftText, setDraftText] = useState(profile?.draftText ?? '')
   const [confirmedText, setConfirmedText] = useState(profile?.confirmedText ?? '')
   const [defaultEnabled, setDefaultEnabled] = useState(profile?.defaultEnabledNewGames ?? false)
@@ -311,6 +312,47 @@ export function ProfileThemeTab({
       setQrLabel('')
       setQrMessage('')
       onStatus(t('studio.quickReplyAdded'))
+      await onReload()
+    } catch (error: unknown) {
+      onError(error instanceof Error ? error.message : String(error))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleExportLibrary = async () => {
+    setBusy(true)
+    try {
+      const { filename, backup } = await tavernApi.exportLibraryBackup()
+      const blob = new Blob([`${JSON.stringify(backup, null, 2)}\n`], { type: 'application/json;charset=utf-8' })
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = filename
+      link.click()
+      URL.revokeObjectURL(url)
+      onStatus(t('profile.libraryExported'))
+    } catch (error: unknown) {
+      onError(error instanceof Error ? error.message : String(error))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleImportLibraryFile = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (file === undefined) return
+    setBusy(true)
+    try {
+      const parsed: unknown = JSON.parse(await file.text())
+      const summary = await tavernApi.importLibraryBackup(parsed)
+      onStatus(t('profile.libraryImported', {
+        presets: String(summary.presets),
+        worldBooks: String(summary.worldBooks),
+        regexRules: String(summary.regexRules),
+        writingSkills: String(summary.writingSkills),
+      }))
       await onReload()
     } catch (error: unknown) {
       onError(error instanceof Error ? error.message : String(error))
@@ -599,6 +641,25 @@ export function ProfileThemeTab({
             </button>
           </div>
         ))}
+      </div>
+
+      <div className={css.section}>
+        <div className={css.sectionTitle}>{t('profile.backupTitle')}</div>
+        <input
+          ref={libraryBackupInputRef}
+          type="file"
+          accept=".json,application/json"
+          className={css.hiddenInput}
+          onChange={(e) => { void handleImportLibraryFile(e) }}
+        />
+        <div className={css.row}>
+          <button type="button" className={css.btn} disabled={busy} onClick={() => { void handleExportLibrary() }}>
+            {t('profile.exportLibrary')}
+          </button>
+          <button type="button" className={css.btn} disabled={busy} onClick={() => { libraryBackupInputRef.current?.click() }}>
+            {t('profile.importLibrary')}
+          </button>
+        </div>
       </div>
     </>
   )

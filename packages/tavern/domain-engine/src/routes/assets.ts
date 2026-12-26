@@ -17,6 +17,10 @@ import type {
 } from '@deepseek-ai/dsh-tavern-asset-library/types'
 import { mergeWithBuiltinWritingSkills } from '../writing-skills.ts'
 import {
+  exportLibraryBackup,
+  importLibraryBackup,
+} from '../scenario-bundle.ts'
+import {
   asOptionalBoolean,
   asOptionalNumber,
   asOptionalNumberArray,
@@ -787,6 +791,29 @@ export async function handleAssetRoutes(route: TavernRouteContext): Promise<bool
       }
       const profile = await assetStore.updateUserProfile(readUserProfileInput(body))
       sendJson(res, 200, { profile })
+      return true
+    }
+  }
+
+  // ---- Global Library Backup / Restore ----
+  if (segs[0] === 'library') {
+    if (method === 'GET' && segs[1] === 'export' && segs.length === 2) {
+      const backup = await exportLibraryBackup(assetStore)
+      sendJson(res, 200, { filename: 'tavern-library-backup.json', backup })
+      return true
+    }
+    if (method === 'POST' && segs[1] === 'import' && segs.length === 2) {
+      const body = await readBoundedJson(req, res)
+      if (body === null) return true
+      try {
+        const result = await importLibraryBackup(assetStore, body)
+        sendJson(res, 200, result)
+      } catch (error: unknown) {
+        sendJson(res, 400, {
+          code: 'BAD_REQUEST',
+          error: error instanceof Error ? error.message : String(error),
+        })
+      }
       return true
     }
   }

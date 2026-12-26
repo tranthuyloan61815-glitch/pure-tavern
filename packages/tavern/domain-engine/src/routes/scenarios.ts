@@ -7,6 +7,11 @@
 import { dirname, join } from 'node:path'
 import type {} from '@deepseek-ai/dsh-api-workspace-controller'
 import { WorkspaceId } from '@deepseek-ai/dsh-workspace'
+import {
+  buildScenarioBundle,
+  importScenarioBundleAssets,
+  validateScenarioBundle,
+} from '../scenario-bundle.ts'
 import { asString, readBoundedJson, sendJson, type TavernRouteContext } from './shared.ts'
 
 /**
@@ -159,6 +164,88 @@ export async function handleScenarioRoutes(route: TavernRouteContext): Promise<b
           path: workspace.path,
           title: workspace.title,
         },
+      })
+      return true
+    }
+
+    if (method === 'GET' && segs.length === 3 && segs[2] === 'export') {
+      const workspaceId = seg1
+      const liveWs = workspacesSvc?.get(WorkspaceId(workspaceId))
+      const existing = await assetStore.getScenario(workspaceId)
+      const scenario = existing !== null
+        ? { ...existing, title: liveWs?.title ?? existing.title }
+        : liveWs !== undefined
+          ? {
+            workspaceId,
+            title: liveWs.title,
+            synopsis: '',
+            directory: liveWs.path,
+            worldInfoIds: [],
+            regexIds: [],
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+          }
+          : null
+      if (scenario === null) {
+        sendJson(res, 404, { code: 'SCENARIO_NOT_FOUND', error: '剧本不存在' })
+        return true
+      }
+      const includeAvatar = url.searchParams.get('includeAvatar') !== '0'
+      const bundle = await buildScenarioBundle(assetStore, scenario, { includeAvatar })
+      const safeTitle = scenario.title.replace(/[\\/:*?"<>|]+/g, '_') || 'scenario'
+      sendJson(res, 200, { filename: `${safeTitle}.tavern-scenario.json`, bundle })
+      return true
+    }
+
+    if (method === 'POST' && segs.length === 2 && seg1 === 'import') {
+      const body = await readBoundedJson(req, res)
+      if (body === null) return true
+      let bundle: ReturnType<typeof validateScenarioBundle>
+      try {
+        bundle = validateScenarioBundle(body)
+      } catch (error: unknown) {
+        sendJson(res, 400, {
+          code: 'BAD_REQUEST',
+          error: error instanceof Error ? error.message : String(error),
+        })
+        return true
+      }
+      if (workspacesSvc === undefined) {
+        sendJson(res, 503, { code: 'WORKSPACE_UNAVAILABLE', error: '工作区注册服务不可用' })
+        return true
+      }
+      let finalTitle = bundle.scenario.title
+      if (resolveTitleConflict(finalTitle)) {
+        let suffix = 2
+        while (resolveTitleConflict(`${bundle.scenario.title} (${String(suffix)})`) && suffix < 100) {
+          suffix += 1
+        }
+        finalTitle = `${bundle.scenario.title} (${String(suffix)})`
+      }
+      const scenariosRoot = ctx.get('workspaceController')?.scenariosDirectory
+        ?? join(dirname(assetStore.rootDir), 'scenarios')
+      const directory = await assetStore.allocateScenarioDirectory(scenariosRoot, finalTitle)
+      const workspace = await workspacesSvc.create(directory, finalTitle)
+      const imported = await importScenarioBundleAssets(assetStore, bundle, workspace.id)
+      const scenario = await assetStore.upsertScenario({
+        workspaceId: workspace.id,
+        title: workspace.title,
+        synopsis: bundle.scenario.synopsis,
+        directory: workspace.path,
+        defaultCardId: imported.defaultCardId ?? null,
+        defaultPresetId: imported.defaultPresetId ?? null,
+        worldInfoIds: imported.worldInfoIds,
+        regexIds: imported.regexIds,
+        scriptId: imported.scriptId ?? null,
+      })
+      sendJson(res, 201, {
+        scenario,
+        workspace: {
+          workspaceId: workspace.id,
+          path: workspace.path,
+          title: workspace.title,
+        },
+        imported,
       })
       return true
     }

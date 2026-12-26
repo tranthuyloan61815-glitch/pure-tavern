@@ -501,4 +501,37 @@ export const tavernApi = {
       `api/tavern/scenarios/${encodeURIComponent(workspaceId)}${deleteWorkspace ? '?deleteWorkspace=1' : ''}`,
       { method: 'DELETE' },
     )).deleted,
+  exportScenarioBundle: async (workspaceId: string, includeAvatar = true): Promise<{
+    readonly filename: string
+    readonly bundle: Record<string, unknown>
+  }> =>
+    apiRequest<{ filename: string; bundle: Record<string, unknown> }>(
+      `api/tavern/scenarios/${encodeURIComponent(workspaceId)}/export${includeAvatar ? '' : '?includeAvatar=0'}`,
+    ),
+  importScenarioBundle: async (bundle: unknown): Promise<{
+    readonly scenario: TavernScenarioProfile
+    readonly workspace: { readonly workspaceId: string; readonly path: string; readonly title: string }
+  }> =>
+    apiRequest('api/tavern/scenarios/import', {
+      method: 'POST',
+      body: JSON.stringify(bundle),
+    }),
+  exportLibraryBackup: async (): Promise<{
+    readonly filename: string
+    readonly backup: Record<string, unknown>
+  }> =>
+    apiRequest<{ filename: string; backup: Record<string, unknown> }>('api/tavern/library/export'),
+  importLibraryBackup: async (backup: unknown): Promise<{
+    readonly presets: number
+    readonly worldBooks: number
+    readonly regexRules: number
+    readonly themes: number
+    readonly quickReplies: number
+    readonly writingSkills: number
+    readonly profileUpdated: boolean
+  }> =>
+    apiRequest('api/tavern/library/import', {
+      method: 'POST',
+      body: JSON.stringify(backup),
+    }),
 }
