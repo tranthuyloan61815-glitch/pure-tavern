@@ -1,0 +1,308 @@
+/**
+ * Directory-scoped persistence for per-session assets and user profiles.
+ *
+ * Extracted from `library-store.ts` so `TavernAssetStore` composes these helpers
+ * with its own directory list cache and `withFileLock`. Every helper preserves the
+ * file naming, locking, legacy `rawAnswers` normalization, and incremental cast
+ * field preservation of the original store methods.
+ *
+ * @module @deepseek-ai/dsh-tavern-asset-library/session-assets-store
+ */
+
+import { randomUUID } from 'node:crypto'
+import { join } from 'node:path'
+import { atomicWriteFile, readJsonSafe, replaceOrAppend, safeId, withFileLock } from './store-io.ts'
+import type {
+  TavernCastMember,
+  TavernMemoryEntry,
+  TavernProfileAnswer,
+  TavernSessionProfileSnapshot,
+  TavernUserProfile,
+} from './types.ts'
+
+/** Directories backing per-session memories, cast sheets, and user profiles. */
+export type SessionAssetDirs = {
+  readonly memories: string
+  readonly cast: string
+  readonly profile: string
+  readonly sessionProfiles: string
+}
+
+/** Per-path read-modify-write queue owned by the store instance. */
+export type FileLocks = Map<string, Promise<unknown>>
+
+/** Editable fields for creating or updating a stored memory entry. */
+export type MemoryInput =
+  Omit<TavernMemoryEntry, 'id' | 'sessionId' | 'createdAt' | 'updatedAt'> & { id?: string }
+
+/** Editable fields for creating or updating a stored NPC cast member. */
+export type CastMemberInput =
+  Omit<TavernCastMember, 'id' | 'sessionId' | 'updatedAt'> & { id?: string }
+
+/** Editable fields for updating the global user profile, including `confirm`. */
+export type UserProfilePatch = Partial<TavernUserProfile> & { readonly confirm?: boolean }
+
+/**
+ * List all memory entries recorded for a session.
+ * @param dirs - Directories backing the session assets.
+ * @param sessionId - Session identifier used to derive the file stem.
+ * @returns The stored entries, or an empty array when none exist.
+ */
+export async function listMemoriesInDir(
+  dirs: SessionAssetDirs,
+  sessionId: string,
+): Promise<TavernMemoryEntry[]> {
+  const raw = await readJsonSafe<TavernMemoryEntry[]>(join(dirs.memories, `${safeId(sessionId)}.json`))
+  return raw ?? []
+}
+
+/**
+ * Append or update a memory/summary entry for a session.
+ * @param dirs - Directories backing the session assets.
+ * @param fileLocks - Per-path read-modify-write queue.
+ * @param sessionId - Session identifier used to derive the file stem.
+ * @param entry - Memory fields to write.
+ * @returns The persisted entry.
+ */
+export async function upsertMemoryInDir(
+  dirs: SessionAssetDirs,
+  fileLocks: FileLocks,
+  sessionId: string,
+  entry: MemoryInput,
+): Promise<TavernMemoryEntry> {
+  // The lock is a directory beside the file, so the parent directory must exist
+  // before the cycle can claim it.
+  const filePath = join(dirs.memories, `${safeId(sessionId)}.json`)
+  return withFileLock(fileLocks, filePath, async () => {
+    const all = await listMemoriesInDir(dirs, sessionId)
+    const now = Date.now()
+    // A timestamp alone collides when two entries are written in the same
+    // millisecond, so a random suffix keeps the second from overwriting the first.
+    const id = safeId(entry.id ?? `mem-${now}-${randomUUID().slice(0, 8)}`, 'mem')
+    const idx = all.findIndex(m => m.id === id)
+    const existing = idx >= 0 ? all[idx] : undefined
+    const next: TavernMemoryEntry = {
+      ...entry,
+      id,
+      sessionId,
+      createdAt: existing !== undefined ? existing.createdAt : now,
+      updatedAt: now,
+    }
+    await atomicWriteFile(filePath, JSON.stringify(replaceOrAppend(all, idx, next), null, 2))
+    return next
+  })
+}
+
+/**
+ * Delete one memory entry by id from a session.
+ * @param dirs - Directories backing the session assets.
+ * @param fileLocks - Per-path read-modify-write queue.
+ * @param sessionId - Session identifier used to derive the file stem.
+ * @param memoryId - Id of the memory entry to remove.
+ * @returns Whether an entry was removed.
+ */
+export async function deleteMemoryInDir(
+  dirs: SessionAssetDirs,
+  fileLocks: FileLocks,
+  sessionId: string,
+  memoryId: string,
+): Promise<boolean> {
+  const filePath = join(dirs.memories, `${safeId(sessionId)}.json`)
+  return withFileLock(fileLocks, filePath, async () => {
+    const all = await listMemoriesInDir(dirs, sessionId)
+    const next = all.filter(m => m.id !== memoryId)
+    if (next.length === all.length) return false
+    await atomicWriteFile(filePath, JSON.stringify(next, null, 2))
+    return true
+  })
+}
+
+/**
+ * List NPC cast members tracked in a session.
+ * @param dirs - Directories backing the session assets.
+ * @param sessionId - Session identifier used to derive the file stem.
+ * @returns The stored cast members, or an empty array when none exist.
+ */
+export async function listCastInDir(
+  dirs: SessionAssetDirs,
+  sessionId: string,
+): Promise<TavernCastMember[]> {
+  const raw = await readJsonSafe<TavernCastMember[]>(join(dirs.cast, `${safeId(sessionId)}.json`))
+  return raw ?? []
+}
+
+/**
+ * Create or update an NPC cast member sheet in a session.
+ *
+ * Incremental fields from the existing sheet (`presentInScene`,
+ * `relationshipStage`, `currentState`, `milestones`, `secrets`) are preserved
+ * unless explicitly supplied in `member`.
+ * @param dirs - Directories backing the session assets.
+ * @param fileLocks - Per-path read-modify-write queue.
+ * @param sessionId - Session identifier used to derive the file stem.
+ * @param member - Cast member fields to write.
+ * @returns The persisted cast member.
+ */
+export async function upsertCastMemberInDir(
+  dirs: SessionAssetDirs,
+  fileLocks: FileLocks,
+  sessionId: string,
+  member: CastMemberInput,
+): Promise<TavernCastMember> {
+  const filePath = join(dirs.cast, `${safeId(sessionId)}.json`)
+  return withFileLock(fileLocks, filePath, async () => {
+    const all = await listCastInDir(dirs, sessionId)
+    const now = Date.now()
+    const id = safeId(member.id ?? member.name.toLowerCase().replace(/\s+/g, '-'), 'cast')
+    // An explicit id addresses that member alone, so renaming one member onto
+    // another's name cannot overwrite the other record.
+    const idx = member.id !== undefined
+      ? all.findIndex(m => m.id === id)
+      : all.findIndex(m => m.id === id || m.name === member.name)
+    const existing = idx >= 0 ? all[idx] : undefined
+    const next: TavernCastMember = {
+      ...(existing?.presentInScene !== undefined ? { presentInScene: existing.presentInScene } : {}),
+      ...(existing?.relationshipStage !== undefined ? { relationshipStage: existing.relationshipStage } : {}),
+      ...(existing?.currentState !== undefined ? { currentState: existing.currentState } : {}),
+      ...(existing?.milestones !== undefined ? { milestones: existing.milestones } : {}),
+      ...(existing?.secrets !== undefined ? { secrets: existing.secrets } : {}),
+      ...member,
+      id: existing !== undefined ? existing.id : id,
+      sessionId,
+      updatedAt: now,
+    }
+    await atomicWriteFile(filePath, JSON.stringify(replaceOrAppend(all, idx, next), null, 2))
+    return next
+  })
+}
+
+/**
+ * Delete one NPC cast member by id from a session.
+ * @param dirs - Directories backing the session assets.
+ * @param fileLocks - Per-path read-modify-write queue.
+ * @param sessionId - Session identifier used to derive the file stem.
+ * @param memberId - Id of the cast member to remove.
+ * @returns Whether a member was removed.
+ */
+export async function deleteCastMemberInDir(
+  dirs: SessionAssetDirs,
+  fileLocks: FileLocks,
+  sessionId: string,
+  memberId: string,
+): Promise<boolean> {
+  const filePath = join(dirs.cast, `${safeId(sessionId)}.json`)
+  return withFileLock(fileLocks, filePath, async () => {
+    const all = await listCastInDir(dirs, sessionId)
+    const next = all.filter(m => m.id !== memberId)
+    if (next.length === all.length) return false
+    await atomicWriteFile(filePath, JSON.stringify(next, null, 2))
+    return true
+  })
+}
+
+/**
+ * Read the global user preference profile, normalizing legacy string answers.
+ * @param dirs - Directories backing the session assets.
+ * @returns The stored profile, or an empty default profile when none is saved.
+ */
+export async function getUserProfileInDir(dirs: SessionAssetDirs): Promise<TavernUserProfile> {
+  const saved = await readJsonSafe<TavernUserProfile>(join(dirs.profile, 'default.json'))
+  if (saved === null) {
+    return {
+      rawAnswers: [],
+      draftText: '',
+      confirmedText: '',
+      defaultEnabledNewGames: false,
+      version: 0,
+      updatedAt: Date.now(),
+    }
+  }
+  // Older profiles stored answers as plain strings. Normalize them for the
+  // current object shape without rewriting the file; the next update writes
+  // the normalized array back.
+  const storedAnswers: readonly (TavernProfileAnswer | string)[] = Array.isArray(saved.rawAnswers) ? saved.rawAnswers : []
+  const rawAnswers = storedAnswers.flatMap((entry, index): TavernProfileAnswer[] => {
+    if (typeof entry === 'string') {
+      return [{
+        id: `legacy-${index}`,
+        topic: 'legacy',
+        question: '',
+        answer: entry,
+        createdAt: 0,
+      }]
+    }
+    return [entry]
+  })
+  return { ...saved, rawAnswers }
+}
+
+/**
+ * Update the global user preference profile (draft / confirm / interview answer / default toggle).
+ * @param dirs - Directories backing the session assets.
+ * @param fileLocks - Per-path read-modify-write queue.
+ * @param patch - Profile fields to update, plus `confirm` to bump the version.
+ * @returns The persisted profile.
+ */
+export async function updateUserProfileInDir(
+  dirs: SessionAssetDirs,
+  fileLocks: FileLocks,
+  patch: UserProfilePatch,
+): Promise<TavernUserProfile> {
+  const filePath = join(dirs.profile, 'default.json')
+  return withFileLock(fileLocks, filePath, async () => {
+    const current = await getUserProfileInDir(dirs)
+    const draftText = patch.draftText ?? current.draftText
+    const nextVersion = patch.confirm ? current.version + 1 : current.version
+    const confirmedText = patch.confirm ? (patch.confirmedText ?? draftText) : (patch.confirmedText ?? current.confirmedText)
+    const next: TavernUserProfile = {
+      rawAnswers: patch.rawAnswers ?? current.rawAnswers,
+      draftText: patch.confirm ? confirmedText : draftText,
+      confirmedText,
+      defaultEnabledNewGames: patch.defaultEnabledNewGames ?? current.defaultEnabledNewGames,
+      version: nextVersion,
+      updatedAt: Date.now(),
+    }
+    await atomicWriteFile(filePath, JSON.stringify(next, null, 2))
+    return next
+  })
+}
+
+/**
+ * Freeze the confirmed user profile for a newly started session.
+ * @param dirs - Directories backing the session assets.
+ * @param sessionId - Session identifier used to derive the snapshot file stem.
+ * @param forceEnable - Override the profile's default-enabled toggle.
+ * @returns The written snapshot.
+ */
+export async function freezeUserProfileInDir(
+  dirs: SessionAssetDirs,
+  sessionId: string,
+  forceEnable?: boolean,
+): Promise<TavernSessionProfileSnapshot> {
+  const globalProfile = await getUserProfileInDir(dirs)
+  const enabled = forceEnable !== undefined
+    ? forceEnable
+    : (globalProfile.defaultEnabledNewGames && globalProfile.confirmedText.trim() !== '')
+  const snapshot: TavernSessionProfileSnapshot = {
+    sessionId,
+    frozenVersion: globalProfile.version,
+    frozenText: enabled ? globalProfile.confirmedText.trim() : '',
+    enabled,
+    frozenAt: Date.now(),
+  }
+  await atomicWriteFile(join(dirs.sessionProfiles, `${safeId(sessionId)}.json`), JSON.stringify(snapshot, null, 2))
+  return snapshot
+}
+
+/**
+ * Read the frozen user profile snapshot for a session, or null if not frozen.
+ * @param dirs - Directories backing the session assets.
+ * @param sessionId - Session identifier used to derive the file stem.
+ * @returns The stored snapshot, or `null` when none exists.
+ */
+export async function getSessionUserProfileInDir(
+  dirs: SessionAssetDirs,
+  sessionId: string,
+): Promise<TavernSessionProfileSnapshot | null> {
+  return readJsonSafe<TavernSessionProfileSnapshot>(join(dirs.sessionProfiles, `${safeId(sessionId)}.json`))
+}

@@ -10,9 +10,22 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rm, stat } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { parseCharacterCardBuffer } from './card-parser.ts'
+import {
+  deleteCastMemberInDir,
+  deleteMemoryInDir,
+  freezeUserProfileInDir,
+  getSessionUserProfileInDir,
+  getUserProfileInDir,
+  listCastInDir,
+  listMemoriesInDir,
+  updateUserProfileInDir,
+  upsertCastMemberInDir,
+  upsertMemoryInDir,
+} from './session-assets-store.ts'
+import { assertStemFree, atomicWriteFile, readJsonListing, readJsonSafe, safeId, withFileLock } from './store-io.ts'
 import {
   deleteWritingSkillInDir,
   listWritingSkillsFromDir,
@@ -26,10 +39,8 @@ import {
   type TavernCardRecord,
   type TavernCardSummary,
   type TavernCastMember,
-  type TavernDerivedId,
   type TavernMemoryEntry,
   type TavernPreset,
-  type TavernProfileAnswer,
   type TavernQuickReply,
   type TavernRegexRule,
   type TavernScenarioProfile,
@@ -42,187 +53,6 @@ import {
   type TavernWorldInfoEntry,
   type TavernWritingSkill,
 } from './types.ts'
-
-/**
- * Sanitize user/external identifiers to safe file-stem tokens.
- *
- * The mapping is intentionally lossy, so it is not injective: `"a b"` and `"a-b"`
- * share a stem, and on a case-insensitive filesystem `Foo` and `foo` share a file.
- * Callers that write an entity under a derived id must therefore reject a stem
- * already owned by a different entity instead of overwriting it.
- * @param raw - Identifier from a user, a card, or an external file.
- * @param prefix - Stem prefix used when the sanitized value is empty.
- * @returns A filesystem-safe stem of at most 96 characters.
- */
-function safeId(raw: string, prefix = 'item'): string {
-  const cleaned = raw
-    .trim()
-    .replace(/[^a-zA-Z0-9._-]+/g, '-')
-    .replace(/\.{2,}/g, '-')
-    .replace(/^[.-]+|[.-]+$/g, '')
-  if (!cleaned) {
-    return `${prefix}-${randomUUID().slice(0, 8)}`
-  }
-  return cleaned.slice(0, 96)
-}
-
-/**
- * Reject a derived stem that another entity already owns.
- *
- * `safeId` is lossy, so two different source ids can derive one file. Writing
- * there would silently replace the other entity's record and answer 200, so this
- * throws instead. Records keep the source id they were written under, and the
- * file name is only a derived stem.
- * @param dir - Directory holding this entity kind.
- * @param stem - Derived file stem.
- * @param entityId - Source id this call is writing.
- * @param kind - Entity name used in the failure message.
- * @throws When a different entity already occupies `stem`.
- */
-async function assertStemFree(
-  dir: string,
-  stem: string,
-  sourceId: string,
-  kind: string,
-): Promise<void> {
-  const occupant = await readJsonSafe<TavernDerivedId & { readonly id: string }>(join(dir, `${stem}.json`))
-  // A record written before `sourceId` existed can only answer with its stem,
-  // so it is treated as owning that stem.
-  const occupantSourceId = occupant?.sourceId ?? occupant?.id
-  if (occupant !== null && occupantSourceId !== sourceId) {
-    throw new Error(
-      `tavern ${kind} stem "${stem}" is already owned by "${occupantSourceId}"`
-      + ` and cannot hold "${sourceId}"`,
-    )
-  }
-}
-
-/**
- * Run a read-modify-write cycle against one file with no interleaving.
- *
- * A whole-array rewrite read the file, changed it, and wrote it back, so two
- * concurrent callers — background settlement and a user delete — both read the
- * same array and the second write dropped the first change.
- *
- * The queue belongs to the store instance: two stores rooted at one directory
- * serialize against each other only when they share it, which production does
- * not do, and a lock directory on disk was tried and dropped — it lost writes
- * under the full suite's parallel load and a crash could strand it.
- * @param locks - This store's per-path queue.
- * @param filePath - File the cycle reads and writes.
- * @param cycle - The read-modify-write work.
- * @returns Whatever `cycle` returns.
- */
-async function withFileLock<T>(
-  locks: Map<string, Promise<unknown>>,
-  filePath: string,
-  cycle: () => Promise<T>,
-): Promise<T> {
-  const previous = locks.get(filePath) ?? Promise.resolve()
-  // A rejected predecessor must not reject this cycle; only its completion matters.
-  const next = previous.then(cycle, cycle)
-  locks.set(filePath, next)
-  try {
-    return await next
-  } finally {
-    if (locks.get(filePath) === next) locks.delete(filePath)
-  }
-}
-
-/**
- * Write a file so a reader never observes a partial value.
- *
- * The bytes land in a sibling temp file and a rename publishes them. On Windows
- * a rename over an existing file can fail with EPERM/EACCES while another handle
- * holds the target, so the rename is retried briefly; falling back to an
- * in-place overwrite is not an option, because a crash mid-write leaves a
- * truncated asset that no later load can parse.
- * @param filePath - Destination path.
- * @param data - Bytes to write.
- * @throws When the temp write fails, or the rename keeps failing past the retries.
- */
-async function atomicWriteFile(filePath: string, data: string | Uint8Array): Promise<void> {
-  const tempPath = `${filePath}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`
-  await writeFile(tempPath, data)
-  let lastError: unknown
-  for (let attempt = 0; attempt < 5; attempt++) {
-    try {
-      await rename(tempPath, filePath)
-      return
-    } catch (error: unknown) {
-      lastError = error
-      // Every filesystem error carries `code`, so the fallback is unreachable.
-      /* v8 ignore start -- a filesystem error always carries a code */
-      const code = error !== null && typeof error === 'object' && 'code' in error
-        ? (error as { code?: string }).code
-        : undefined
-      // The temp file is written in the destination directory, so a rename there
-      // fails only with one of the three retryable codes.
-      if (code !== 'EPERM' && code !== 'EACCES' && code !== 'EBUSY') break
-      /* v8 ignore stop */
-      await new Promise<void>((resolve) => { setTimeout(resolve, 20 * (attempt + 1)) })
-    }
-  }
-  // `force` makes the removal succeed even when the temp file is already gone.
-  /* v8 ignore next 2 -- a forced removal does not fail */
-  await rm(tempPath, { force: true }).catch(() => undefined)
-  throw lastError
-}
-
-/**
- * Read one JSON asset file, distinguishing absence from corruption.
- *
- * A missing file is a normal "not stored yet" answer; an unparsable file is a
- * durable-state fault that must fail loud, because returning `null` there makes a
- * truncated asset disappear from listings while the file still occupies its id.
- * @param filePath - Absolute path to the JSON file.
- * @returns The parsed value, or `null` only when the file does not exist.
- * @throws When the file exists but cannot be read or parsed.
- */
-async function readJsonSafe<T>(filePath: string): Promise<T | null> {
-  let raw: string
-  try {
-    raw = await readFile(filePath, 'utf8')
-  } catch (error: unknown) {
-    // Every filesystem error carries `code`, so the fallback is unreachable.
-    /* v8 ignore start -- a filesystem error always carries a code */
-    const code = error !== null && typeof error === 'object' && 'code' in error
-      ? (error as { code?: string }).code
-      : undefined
-    /* v8 ignore stop */
-    if (code === 'ENOENT') return null
-    throw error
-  }
-  try {
-    return JSON.parse(raw) as T
-  } catch (error: unknown) {
-    throw new Error(
-      // `JSON.parse` throws a `SyntaxError`, never a non-Error value.
-      /* v8 ignore next -- JSON.parse always throws an Error */
-      `tavern asset ${filePath} is not valid JSON: ${error instanceof Error ? error.message : String(error)}`,
-      { cause: error },
-    )
-  }
-}
-
-/**
- * Read one JSON asset file for a directory listing or a startup scan.
- *
- * Unlike {@link readJsonSafe}, an unparsable file is skipped rather than thrown:
- * one truncated asset must not stop the whole library from loading. Callers that
- * need the fault reported read through `readJsonSafe` by id.
- * @param filePath - Absolute path to the JSON file.
- * @returns The parsed value, or `null` when the file is missing or unparsable.
- */
-async function readJsonListing<T>(filePath: string): Promise<T | null> {
-  try {
-    return await readJsonSafe<T>(filePath)
-  } catch {
-    // One unparsable asset must not stop a directory listing or the startup
-    // scan; an id lookup still goes through readJsonSafe and reports it.
-    return null
-  }
-}
 
 /** Build the built-in default SillyTavern preset used on clean workspaces. */
 export function createBuiltinDefaultPreset(now: number = Date.now()): TavernPreset {
@@ -418,10 +248,6 @@ async function mapWithConcurrency<T, R>(
   const workerCount = Math.min(limit, items.length)
   await Promise.all(Array.from({ length: workerCount }, () => runWorker()))
   return results
-}
-
-function replaceOrAppend<T>(items: readonly T[], idx: number, next: T): T[] {
-  return idx >= 0 ? items.map((item, i) => (i === idx ? next : item)) : [...items, next]
 }
 
 /**
@@ -1261,8 +1087,7 @@ export class TavernAssetStore {
   /** List all memory entries recorded for a session. */
   async listMemories(sessionId: string): Promise<TavernMemoryEntry[]> {
     await this.ensureReady()
-    const raw = await readJsonSafe<TavernMemoryEntry[]>(join(this.dirs.memories, `${safeId(sessionId)}.json`))
-    return raw ?? []
+    return listMemoriesInDir(this.dirs, sessionId)
   }
 
   /** Append or update a memory/summary entry for a session. */
@@ -1270,48 +1095,20 @@ export class TavernAssetStore {
     sessionId: string,
     entry: Omit<TavernMemoryEntry, 'id' | 'sessionId' | 'createdAt' | 'updatedAt'> & { id?: string },
   ): Promise<TavernMemoryEntry> {
-    // The lock is a directory beside the file, so the parent directory must exist
-    // before the cycle can claim it.
     await this.ensureReady()
-    const filePath = join(this.dirs.memories, `${safeId(sessionId)}.json`)
-    return withFileLock(this.fileLocks, filePath, async () => {
-      const all = await this.listMemories(sessionId)
-      const now = Date.now()
-      // A timestamp alone collides when two entries are written in the same
-      // millisecond, so a random suffix keeps the second from overwriting the first.
-      const id = safeId(entry.id ?? `mem-${now}-${randomUUID().slice(0, 8)}`, 'mem')
-      const idx = all.findIndex(m => m.id === id)
-      const existing = idx >= 0 ? all[idx] : undefined
-      const next: TavernMemoryEntry = {
-        ...entry,
-        id,
-        sessionId,
-        createdAt: existing !== undefined ? existing.createdAt : now,
-        updatedAt: now,
-      }
-      await atomicWriteFile(filePath, JSON.stringify(replaceOrAppend(all, idx, next), null, 2))
-      return next
-    })
+    return upsertMemoryInDir(this.dirs, this.fileLocks, sessionId, entry)
   }
 
   /** Delete one memory entry by id from a session. */
   async deleteMemory(sessionId: string, memoryId: string): Promise<boolean> {
     await this.ensureReady()
-    const filePath = join(this.dirs.memories, `${safeId(sessionId)}.json`)
-    return withFileLock(this.fileLocks, filePath, async () => {
-      const all = await this.listMemories(sessionId)
-      const next = all.filter(m => m.id !== memoryId)
-      if (next.length === all.length) return false
-      await atomicWriteFile(filePath, JSON.stringify(next, null, 2))
-      return true
-    })
+    return deleteMemoryInDir(this.dirs, this.fileLocks, sessionId, memoryId)
   }
 
   /** List NPC cast members tracked in a session. */
   async listCast(sessionId: string): Promise<TavernCastMember[]> {
     await this.ensureReady()
-    const raw = await readJsonSafe<TavernCastMember[]>(join(this.dirs.cast, `${safeId(sessionId)}.json`))
-    return raw ?? []
+    return listCastInDir(this.dirs, sessionId)
   }
 
   /** Create or update an NPC cast member sheet in a session. */
@@ -1320,44 +1117,13 @@ export class TavernAssetStore {
     member: Omit<TavernCastMember, 'id' | 'sessionId' | 'updatedAt'> & { id?: string },
   ): Promise<TavernCastMember> {
     await this.ensureReady()
-    const filePath = join(this.dirs.cast, `${safeId(sessionId)}.json`)
-    return withFileLock(this.fileLocks, filePath, async () => {
-      const all = await this.listCast(sessionId)
-      const now = Date.now()
-      const id = safeId(member.id ?? member.name.toLowerCase().replace(/\s+/g, '-'), 'cast')
-      // An explicit id addresses that member alone, so renaming one member onto
-      // another's name cannot overwrite the other record.
-      const idx = member.id !== undefined
-        ? all.findIndex(m => m.id === id)
-        : all.findIndex(m => m.id === id || m.name === member.name)
-      const existing = idx >= 0 ? all[idx] : undefined
-      const next: TavernCastMember = {
-        ...(existing?.presentInScene !== undefined ? { presentInScene: existing.presentInScene } : {}),
-        ...(existing?.relationshipStage !== undefined ? { relationshipStage: existing.relationshipStage } : {}),
-        ...(existing?.currentState !== undefined ? { currentState: existing.currentState } : {}),
-        ...(existing?.milestones !== undefined ? { milestones: existing.milestones } : {}),
-        ...(existing?.secrets !== undefined ? { secrets: existing.secrets } : {}),
-        ...member,
-        id: existing !== undefined ? existing.id : id,
-        sessionId,
-        updatedAt: now,
-      }
-      await atomicWriteFile(filePath, JSON.stringify(replaceOrAppend(all, idx, next), null, 2))
-      return next
-    })
+    return upsertCastMemberInDir(this.dirs, this.fileLocks, sessionId, member)
   }
 
   /** Delete one NPC cast member by id from a session. */
   async deleteCastMember(sessionId: string, memberId: string): Promise<boolean> {
     await this.ensureReady()
-    const filePath = join(this.dirs.cast, `${safeId(sessionId)}.json`)
-    return withFileLock(this.fileLocks, filePath, async () => {
-      const all = await this.listCast(sessionId)
-      const next = all.filter(m => m.id !== memberId)
-      if (next.length === all.length) return false
-      await atomicWriteFile(filePath, JSON.stringify(next, null, 2))
-      return true
-    })
+    return deleteCastMemberInDir(this.dirs, this.fileLocks, sessionId, memberId)
   }
 
   // ---- Cross-Session User Profile (3-state + Per-Session Freeze) ----
@@ -1365,80 +1131,24 @@ export class TavernAssetStore {
   /** Read the global user preference profile. */
   async getUserProfile(): Promise<TavernUserProfile> {
     await this.ensureReady()
-    const saved = await readJsonSafe<TavernUserProfile>(join(this.dirs.profile, 'default.json'))
-    if (saved === null) {
-      return {
-        rawAnswers: [],
-        draftText: '',
-        confirmedText: '',
-        defaultEnabledNewGames: false,
-        version: 0,
-        updatedAt: Date.now(),
-      }
-    }
-    // Older profiles stored answers as plain strings. Normalize them for the
-    // current object shape without rewriting the file; the next update writes
-    // the normalized array back.
-    const storedAnswers: readonly (TavernProfileAnswer | string)[] = Array.isArray(saved.rawAnswers) ? saved.rawAnswers : []
-    const rawAnswers = storedAnswers.flatMap((entry, index): TavernProfileAnswer[] => {
-      if (typeof entry === 'string') {
-        return [{
-          id: `legacy-${index}`,
-          topic: 'legacy',
-          question: '',
-          answer: entry,
-          createdAt: 0,
-        }]
-      }
-      return [entry]
-    })
-    return { ...saved, rawAnswers }
+    return getUserProfileInDir(this.dirs)
   }
-
 
   /** Update the global user preference profile (draft / confirm / interview answer / default toggle). */
   async updateUserProfile(patch: Partial<TavernUserProfile> & { readonly confirm?: boolean }): Promise<TavernUserProfile> {
     await this.ensureReady()
-    const filePath = join(this.dirs.profile, 'default.json')
-    return withFileLock(this.fileLocks, filePath, async () => {
-      const current = await this.getUserProfile()
-      const draftText = patch.draftText ?? current.draftText
-      const nextVersion = patch.confirm ? current.version + 1 : current.version
-      const confirmedText = patch.confirm ? (patch.confirmedText ?? draftText) : (patch.confirmedText ?? current.confirmedText)
-      const next: TavernUserProfile = {
-        rawAnswers: patch.rawAnswers ?? current.rawAnswers,
-        draftText: patch.confirm ? confirmedText : draftText,
-        confirmedText,
-        defaultEnabledNewGames: patch.defaultEnabledNewGames ?? current.defaultEnabledNewGames,
-        version: nextVersion,
-        updatedAt: Date.now(),
-      }
-      await atomicWriteFile(filePath, JSON.stringify(next, null, 2))
-      return next
-    })
+    return updateUserProfileInDir(this.dirs, this.fileLocks, patch)
   }
 
   /** Freeze the confirmed user profile for a newly started session. */
   async freezeUserProfileForSession(sessionId: string, forceEnable?: boolean): Promise<TavernSessionProfileSnapshot> {
-    const globalProfile = await this.getUserProfile()
-    const enabled = forceEnable !== undefined
-      ? forceEnable
-      : (globalProfile.defaultEnabledNewGames && globalProfile.confirmedText.trim() !== '')
-    const snapshot: TavernSessionProfileSnapshot = {
-      sessionId,
-      frozenVersion: globalProfile.version,
-      frozenText: enabled ? globalProfile.confirmedText.trim() : '',
-      enabled,
-      frozenAt: Date.now(),
-    }
-    await atomicWriteFile(join(this.dirs.sessionProfiles, `${safeId(sessionId)}.json`), JSON.stringify(snapshot, null, 2))
-    return snapshot
+    return freezeUserProfileInDir(this.dirs, sessionId, forceEnable)
   }
 
   /** Read the frozen user profile snapshot for a session, or null if not frozen. */
   async getSessionUserProfile(sessionId: string): Promise<TavernSessionProfileSnapshot | null> {
     await this.ensureReady()
-    return readJsonSafe<TavernSessionProfileSnapshot>(join(this.dirs.sessionProfiles, `${safeId(sessionId)}.json`))
+    return getSessionUserProfileInDir(this.dirs, sessionId)
   }
 
   // ---- Pure Tavern 剧本档案管理 ----
