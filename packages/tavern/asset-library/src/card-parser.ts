@@ -129,7 +129,14 @@ function extractPngCharaText(buf: Uint8Array): string {
       if (zero > 0) {
         const keyword = Buffer.from(chunk.subarray(0, zero)).toString('latin1').toLowerCase()
         if (keyword === 'chara' || keyword === 'ccv3') {
-          candidates.set(keyword, Buffer.from(chunk.subarray(zero + 1)).toString('latin1'))
+          const textBytes = chunk.subarray(zero + 1)
+          if (textBytes.length > MAX_CARD_JSON_BYTES) {
+            throw new Error(`card-parser: PNG tEXt chunk exceeds ${MAX_CARD_JSON_BYTES} bytes limit`)
+          }
+          const latin1 = Buffer.from(textBytes).toString('latin1')
+          // Plain-JSON tEXt payloads are UTF-8; latin1 only preserves base64 text.
+          const text = latin1.trimStart().startsWith('{') ? Buffer.from(textBytes).toString('utf8') : latin1
+          candidates.set(keyword, text)
         }
       }
     } else if (type === 'zTXt') {

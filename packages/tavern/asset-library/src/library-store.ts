@@ -647,33 +647,37 @@ export class TavernAssetStore {
   /** Create or update a World Info book. */
   async upsertWorldBook(input: Partial<TavernWorldInfoBook> & Pick<TavernWorldInfoBook, 'name'>): Promise<TavernWorldInfoBook> {
     await this.ensureReady()
-    const now = Date.now()
-    const id = safeId(input.id ?? input.name.toLowerCase().replace(/\s+/g, '-'), 'wi')
-    await assertStemFree(this.dirs.worldbooks, id, input.id ?? id, 'world book')
-    const existing = await readJsonSafe<TavernWorldInfoBook>(join(this.dirs.worldbooks, `${id}.json`))
-    const next: TavernWorldInfoBook = {
-      id,
-      sourceId: input.id ?? id,
-      name: input.name,
-      ...(input.description ?? existing?.description ? { description: input.description ?? existing?.description } : {}),
-      enabled: input.enabled ?? existing?.enabled ?? true,
-      entries: input.entries ?? existing?.entries ?? [],
-      createdAt: existing?.createdAt ?? now,
-      updatedAt: now,
-    }
-    await atomicWriteFile(join(this.dirs.worldbooks, `${id}.json`), JSON.stringify(next, null, 2))
-    this.invalidateCache(this.dirs.worldbooks)
-    return next
+    return withFileLock(this.fileLocks, this.dirs.worldbooks, async () => {
+      const now = Date.now()
+      const id = safeId(input.id ?? input.name.toLowerCase().replace(/\s+/g, '-'), 'wi')
+      await assertStemFree(this.dirs.worldbooks, id, input.id ?? id, 'world book')
+      const existing = await readJsonSafe<TavernWorldInfoBook>(join(this.dirs.worldbooks, `${id}.json`))
+      const next: TavernWorldInfoBook = {
+        id,
+        sourceId: input.id ?? id,
+        name: input.name,
+        ...(input.description ?? existing?.description ? { description: input.description ?? existing?.description } : {}),
+        enabled: input.enabled ?? existing?.enabled ?? true,
+        entries: input.entries ?? existing?.entries ?? [],
+        createdAt: existing?.createdAt ?? now,
+        updatedAt: now,
+      }
+      await atomicWriteFile(join(this.dirs.worldbooks, `${id}.json`), JSON.stringify(next, null, 2))
+      this.invalidateCache(this.dirs.worldbooks)
+      return next
+    })
   }
 
   /** Delete a World Info book. */
   async deleteWorldBook(bookId: string): Promise<boolean> {
     await this.ensureReady()
-    const id = safeId(bookId)
-    const existed = (await readJsonSafe<TavernWorldInfoBook>(join(this.dirs.worldbooks, `${id}.json`))) !== null
-    await rm(join(this.dirs.worldbooks, `${id}.json`), { force: true })
-    this.invalidateCache(this.dirs.worldbooks)
-    return existed
+    return withFileLock(this.fileLocks, this.dirs.worldbooks, async () => {
+      const id = safeId(bookId)
+      const existed = (await readJsonSafe<TavernWorldInfoBook>(join(this.dirs.worldbooks, `${id}.json`))) !== null
+      await rm(join(this.dirs.worldbooks, `${id}.json`), { force: true })
+      this.invalidateCache(this.dirs.worldbooks)
+      return existed
+    })
   }
 
   // ---- Regex Rules ----
@@ -692,39 +696,43 @@ export class TavernAssetStore {
   /** Create or update a regex rule. */
   async upsertRegexRule(rule: Partial<TavernRegexRule> & Pick<TavernRegexRule, 'scriptName' | 'findRegex'>): Promise<TavernRegexRule> {
     await this.ensureReady()
-    const id = safeId(rule.id ?? rule.scriptName, 'rx')
-    await assertStemFree(this.dirs.regex, id, rule.id ?? id, 'regex rule')
-    const existing = await readJsonSafe<TavernRegexRule>(join(this.dirs.regex, `${id}.json`))
-    const next: TavernRegexRule = {
-      id,
-      sourceId: rule.id ?? id,
-      scriptName: rule.scriptName,
-      findRegex: rule.findRegex,
-      replaceString: rule.replaceString ?? existing?.replaceString ?? '',
-      trimStrings: rule.trimStrings ?? existing?.trimStrings ?? [],
-      placement: rule.placement ?? existing?.placement ?? [2],
-      disabled: rule.disabled ?? existing?.disabled ?? false,
-      markdownOnly: rule.markdownOnly ?? existing?.markdownOnly ?? false,
-      promptOnly: rule.promptOnly ?? existing?.promptOnly ?? false,
-      runOnEdit: rule.runOnEdit ?? existing?.runOnEdit ?? true,
-      ...(rule.substituteRegex !== undefined ? { substituteRegex: rule.substituteRegex } : {}),
-      ...(rule.minDepth !== undefined ? { minDepth: rule.minDepth } : {}),
-      ...(rule.maxDepth !== undefined ? { maxDepth: rule.maxDepth } : {}),
-      ...(rule.cardId !== undefined ? { cardId: rule.cardId } : {}),
-    }
-    await atomicWriteFile(join(this.dirs.regex, `${id}.json`), JSON.stringify(next, null, 2))
-    this.invalidateCache(this.dirs.regex)
-    return next
+    return withFileLock(this.fileLocks, this.dirs.regex, async () => {
+      const id = safeId(rule.id ?? rule.scriptName, 'rx')
+      await assertStemFree(this.dirs.regex, id, rule.id ?? id, 'regex rule')
+      const existing = await readJsonSafe<TavernRegexRule>(join(this.dirs.regex, `${id}.json`))
+      const next: TavernRegexRule = {
+        id,
+        sourceId: rule.id ?? id,
+        scriptName: rule.scriptName,
+        findRegex: rule.findRegex,
+        replaceString: rule.replaceString ?? existing?.replaceString ?? '',
+        trimStrings: rule.trimStrings ?? existing?.trimStrings ?? [],
+        placement: rule.placement ?? existing?.placement ?? [2],
+        disabled: rule.disabled ?? existing?.disabled ?? false,
+        markdownOnly: rule.markdownOnly ?? existing?.markdownOnly ?? false,
+        promptOnly: rule.promptOnly ?? existing?.promptOnly ?? false,
+        runOnEdit: rule.runOnEdit ?? existing?.runOnEdit ?? true,
+        ...(rule.substituteRegex !== undefined ? { substituteRegex: rule.substituteRegex } : {}),
+        ...(rule.minDepth !== undefined ? { minDepth: rule.minDepth } : {}),
+        ...(rule.maxDepth !== undefined ? { maxDepth: rule.maxDepth } : {}),
+        ...(rule.cardId !== undefined ? { cardId: rule.cardId } : {}),
+      }
+      await atomicWriteFile(join(this.dirs.regex, `${id}.json`), JSON.stringify(next, null, 2))
+      this.invalidateCache(this.dirs.regex)
+      return next
+    })
   }
 
   /** Delete a regex rule by id. */
   async deleteRegexRule(ruleId: string): Promise<boolean> {
     await this.ensureReady()
-    const id = safeId(ruleId)
-    const existed = (await readJsonSafe<TavernRegexRule>(join(this.dirs.regex, `${id}.json`))) !== null
-    await rm(join(this.dirs.regex, `${id}.json`), { force: true })
-    this.invalidateCache(this.dirs.regex)
-    return existed
+    return withFileLock(this.fileLocks, this.dirs.regex, async () => {
+      const id = safeId(ruleId)
+      const existed = (await readJsonSafe<TavernRegexRule>(join(this.dirs.regex, `${id}.json`))) !== null
+      await rm(join(this.dirs.regex, `${id}.json`), { force: true })
+      this.invalidateCache(this.dirs.regex)
+      return existed
+    })
   }
 
   // ---- Themes & Quick Replies ----
@@ -788,31 +796,35 @@ export class TavernAssetStore {
   /** Create or update a quick reply shortcut. */
   async upsertQuickReply(qr: Partial<TavernQuickReply> & Pick<TavernQuickReply, 'label' | 'message'>): Promise<TavernQuickReply> {
     await this.ensureReady()
-    const id = safeId(qr.id ?? qr.label, 'qr')
-    await assertStemFree(this.dirs.quickReplies, id, qr.id ?? id, 'quick reply')
-    const existing = await readJsonSafe<TavernQuickReply>(join(this.dirs.quickReplies, `${id}.json`))
-    const next: TavernQuickReply = {
-      id,
-      sourceId: qr.id ?? id,
-      label: qr.label,
-      message: qr.message,
-      executeOnClick: qr.executeOnClick ?? existing?.executeOnClick ?? true,
-      ...(qr.icon ?? existing?.icon ? { icon: qr.icon ?? existing?.icon } : {}),
-      order: qr.order ?? existing?.order ?? 100,
-    }
-    await atomicWriteFile(join(this.dirs.quickReplies, `${id}.json`), JSON.stringify(next, null, 2))
-    this.invalidateCache(this.dirs.quickReplies)
-    return next
+    return withFileLock(this.fileLocks, this.dirs.quickReplies, async () => {
+      const id = safeId(qr.id ?? qr.label, 'qr')
+      await assertStemFree(this.dirs.quickReplies, id, qr.id ?? id, 'quick reply')
+      const existing = await readJsonSafe<TavernQuickReply>(join(this.dirs.quickReplies, `${id}.json`))
+      const next: TavernQuickReply = {
+        id,
+        sourceId: qr.id ?? id,
+        label: qr.label,
+        message: qr.message,
+        executeOnClick: qr.executeOnClick ?? existing?.executeOnClick ?? true,
+        ...(qr.icon ?? existing?.icon ? { icon: qr.icon ?? existing?.icon } : {}),
+        order: qr.order ?? existing?.order ?? 100,
+      }
+      await atomicWriteFile(join(this.dirs.quickReplies, `${id}.json`), JSON.stringify(next, null, 2))
+      this.invalidateCache(this.dirs.quickReplies)
+      return next
+    })
   }
 
   /** Delete a quick reply shortcut. */
   async deleteQuickReply(qrId: string): Promise<boolean> {
     await this.ensureReady()
-    const id = safeId(qrId)
-    const existed = (await readJsonSafe<TavernQuickReply>(join(this.dirs.quickReplies, `${id}.json`))) !== null
-    await rm(join(this.dirs.quickReplies, `${id}.json`), { force: true })
-    this.invalidateCache(this.dirs.quickReplies)
-    return existed
+    return withFileLock(this.fileLocks, this.dirs.quickReplies, async () => {
+      const id = safeId(qrId)
+      const existed = (await readJsonSafe<TavernQuickReply>(join(this.dirs.quickReplies, `${id}.json`))) !== null
+      await rm(join(this.dirs.quickReplies, `${id}.json`), { force: true })
+      this.invalidateCache(this.dirs.quickReplies)
+      return existed
+    })
   }
 
   // ---- Story Scripts / Novels ----

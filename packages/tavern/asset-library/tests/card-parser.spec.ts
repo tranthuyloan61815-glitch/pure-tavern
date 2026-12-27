@@ -987,6 +987,22 @@ describe('normalizeWorldInfoEntry', () => {
     expect(normalizeWorldInfoEntry({ comment: 'C', name: 'Named', content: 'x' }).comment).toBe('C')
   })
 
+  it('reads a plain-UTF-8 tEXt JSON chunk without CJK mojibake', () => {
+    const card = { ...CARD, data: { name: '角色', first_mes: '你好，世界' } }
+    const plain = Buffer.from(JSON.stringify(card), 'utf8')
+    const png = pngOf([pngChunk('tEXt', textChunkData('chara', plain.toString('latin1')))])
+    const parsed = parseCharacterCardBuffer(png, 'cjk.png')
+    expect(parsed.card.name).toBe('角色')
+    expect(parsed.card.data.first_mes).toBe('你好，世界')
+  })
+
+  it('rejects an uncompressed PNG tEXt chunk that exceeds MAX_CARD_JSON_BYTES', () => {
+    const oversized = Buffer.alloc(MAX_CARD_JSON_BYTES + 1024, 0x41)
+    const payload = Buffer.concat([Buffer.from('chara', 'latin1'), Buffer.from([0]), oversized])
+    const png = Buffer.concat([PNG_SIG, pngChunk('IHDR', IHDR), pngChunk('tEXt', payload), pngChunk('IEND', Buffer.alloc(0))])
+    expect(() => parseCharacterCardBuffer(png, 'bomb.png')).toThrow(/exceeds .* bytes limit/)
+  })
+
   it('rejects a compressed PNG zTXt chunk that exceeds MAX_CARD_JSON_BYTES', () => {
     const oversized = deflateSync(Buffer.alloc(MAX_CARD_JSON_BYTES + 1024, 0x41))
     const payload = Buffer.concat([Buffer.from('chara', 'latin1'), Buffer.from([0, 0]), oversized])

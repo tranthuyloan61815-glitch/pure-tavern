@@ -7,6 +7,7 @@
  */
 
 import { deflateSync } from 'node:zlib'
+import { MAX_CARD_JSON_BYTES } from './card-parser.ts'
 import {
   TAVERN_PROMPT_PLACEMENT,
   TAVERN_REGEX_PLACEMENT,
@@ -18,6 +19,8 @@ import {
 
 const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
 const CARD_TEXT_KEYWORDS: ReadonlySet<string> = new Set(['chara', 'ccv3'])
+/** Maximum chunk payload length permitted by the PNG 31-bit length field. */
+const MAX_PNG_CHUNK_BYTES = 0x7fff_ffff
 
 /** IEEE 802.3 CRC32 lookup table (reflected polynomial 0xEDB88320). */
 const CRC32_TABLE = (() => {
@@ -62,6 +65,9 @@ function crc32(bytes: Uint8Array): number {
  * @returns Complete chunk bytes.
  */
 function pngChunk(type: string, data: Uint8Array): Buffer {
+  if (data.length > MAX_PNG_CHUNK_BYTES) {
+    throw new Error(`card-exporter: PNG ${type} chunk exceeds ${MAX_PNG_CHUNK_BYTES} bytes limit`)
+  }
   const typeBytes = Buffer.from(type, 'ascii')
   const out = Buffer.alloc(12 + data.length)
   out.writeUInt32BE(data.length, 0)
@@ -92,6 +98,9 @@ function isPngSignature(buf: Uint8Array): boolean {
  */
 function buildCardTextChunk(keyword: string, json: Record<string, unknown>): Buffer {
   const encoded = Buffer.from(JSON.stringify(json), 'utf8').toString('base64')
+  if (encoded.length > MAX_CARD_JSON_BYTES) {
+    throw new Error(`card-exporter: ${keyword} card payload exceeds ${MAX_CARD_JSON_BYTES} bytes limit`)
+  }
   const payload = Buffer.concat([
     Buffer.from(keyword, 'latin1'),
     Buffer.from([0]),
@@ -303,17 +312,20 @@ export function exportCardToPng(card: TavernCardRecord, avatarPng?: Buffer | nul
     const type = source.toString('ascii', offset + 4, offset + 8)
     const dataStart = offset + 8
     const dataEnd = dataStart + length
-    if (dataEnd + 4 > source.length) break
-    if (type === 'IEND') {
-      out.push(...freshChunks, source.subarray(offset, dataEnd + 4))
+    // A truncated IEND CRC still identifies the terminator: synthesize a valid
+    // IEND after the fresh chunks so the exported PNG is complete.
+    if (type === 'IEND' && dataEnd <= source.length) {
+      out.push(...freshChunks, pngChunk('IEND', Buffer.alloc(0)))
       inserted = true
-    } else if (!isCardTextChunk(type, source.subarray(dataStart, dataEnd))) {
+      break
+    }
+    if (dataEnd + 4 > source.length) break
+    if (!isCardTextChunk(type, source.subarray(dataStart, dataEnd))) {
       out.push(source.subarray(offset, dataEnd + 4))
     }
-    if (type === 'IEND') break
     offset = dataEnd + 4
   }
-  if (!inserted) out.push(...freshChunks)
+  if (!inserted) out.push(...freshChunks, pngChunk('IEND', Buffer.alloc(0)))
   return Buffer.concat(out)
 }
 

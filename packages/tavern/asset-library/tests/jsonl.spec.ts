@@ -170,6 +170,14 @@ describe('parseSillyTavernChat', () => {
     expect(parsed.messages[0]!.swipes).toEqual([''])
     expect(parsed.messages[0]!.activeSwipe).toBe(0)
   })
+
+  it('skips null, primitive, and array JSONL lines instead of throwing', () => {
+    const raw = ['null', '42', '"bare"', '[1, 2]', '{"name":"Lyra","mes":"hi"}'].join('\n')
+    const parsed = parseSillyTavernChat(raw)
+    expect(parsed.messages).toHaveLength(1)
+    expect(parsed.messages[0]!.name).toBe('Lyra')
+    expect(parsed.messages[0]!.swipes).toEqual(['hi'])
+  })
 })
 
 describe('exportSillyTavernJsonl', () => {

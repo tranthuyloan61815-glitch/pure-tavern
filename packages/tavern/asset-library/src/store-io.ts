@@ -92,11 +92,14 @@ export async function withFileLock<T>(
   const previous = locks.get(filePath) ?? Promise.resolve()
   // A rejected predecessor must not reject this cycle; only its completion matters.
   const next = previous.then(cycle, cycle)
-  locks.set(filePath, next)
+  // Retain only the settled tail so a failing cycle never leaves an unhandled
+  // rejection behind when no successor arrives; the caller still receives `next`.
+  const tail = next.catch(() => undefined)
+  locks.set(filePath, tail)
   try {
     return await next
   } finally {
-    if (locks.get(filePath) === next) locks.delete(filePath)
+    if (locks.get(filePath) === tail) locks.delete(filePath)
   }
 }
 

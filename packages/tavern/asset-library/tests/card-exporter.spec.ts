@@ -322,8 +322,27 @@ describe('exportCardToPng round-trip', () => {
     const truncated = customAvatarPng().subarray(0, customAvatarPng().length - 12)
     const exported = exportCardToPng(makeCardRecord(), truncated)
     const chunks = readPngChunks(exported)
-    expect(chunks.map(c => c.type)).toEqual(['IHDR', 'pHYs', 'IDAT', 'tEXt', 'tEXt'])
+    expect(chunks.map(c => c.type)).toEqual(['IHDR', 'pHYs', 'IDAT', 'tEXt', 'tEXt', 'IEND'])
+    expect(chunks.at(-1)?.data.length).toBe(0)
     expect(parseCharacterCardBuffer(exported, 'no-iend.png').card.name).toBe(
+      'Lyra of the Lantern Archive',
+    )
+  })
+
+  it('replaces a truncated IEND CRC with a valid IEND terminator', () => {
+    const avatar = customAvatarPng()
+    const truncated = avatar.subarray(0, avatar.length - 4)
+    const exported = exportCardToPng(makeCardRecord(), truncated)
+    const chunks = readPngChunks(exported)
+    expect(chunks.map(c => c.type)).toEqual(['IHDR', 'pHYs', 'IDAT', 'tEXt', 'tEXt', 'IEND'])
+    const last = chunks.at(-1)!
+    expect(last.data.length).toBe(0)
+    const iendStart = exported.length - 12
+    expect(exported.readUInt32BE(iendStart)).toBe(0)
+    expect(exported.readUInt32BE(iendStart + 8)).toBe(
+      crc32(Buffer.from('IEND', 'ascii')),
+    )
+    expect(parseCharacterCardBuffer(exported, 'truncated-iend.png').card.name).toBe(
       'Lyra of the Lantern Archive',
     )
   })

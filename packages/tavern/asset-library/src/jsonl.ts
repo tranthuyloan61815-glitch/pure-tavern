@@ -90,13 +90,15 @@ export function parseSillyTavernChat(raw: string): TavernClassicChat {
   for (const line of trimmed.split(/\r?\n/u)) {
     const clean = line.trim()
     if (!clean) continue
-    const parsed = JSON.parse(clean) as Record<string, unknown>
-    if (messages.length === 0 && !('mes' in parsed) && !('swipes' in parsed)) {
-      if (typeof parsed['character_name'] === 'string') characterName = parsed['character_name']
-      if (typeof parsed['user_name'] === 'string') userName = parsed['user_name']
+    const parsed: unknown = JSON.parse(clean)
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) continue
+    const record: Record<string, unknown> = { ...parsed }
+    if (messages.length === 0 && !('mes' in record) && !('swipes' in record)) {
+      if (typeof record['character_name'] === 'string') characterName = record['character_name']
+      if (typeof record['user_name'] === 'string') userName = record['user_name']
       continue
     }
-    const msg = normalizeMessage(parsed)
+    const msg = normalizeMessage(record)
     if (msg !== null) messages.push(msg)
   }
 
