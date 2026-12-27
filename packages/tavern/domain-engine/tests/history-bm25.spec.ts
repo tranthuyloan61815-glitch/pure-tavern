@@ -175,6 +175,34 @@ describe('getOrBuildBm25Index', () => {
     expect(getOrBuildBm25Index('key-65', docs)).toBe(newest)
   })
 
+  it('replaces the previous index for the same session slot while keeping distinct slots', () => {
+    const docs = [doc(1, '血月升起')]
+    const older = getOrBuildBm25Index('route:sessA:10:5', docs)
+    const newer = getOrBuildBm25Index('route:sessA:12:6', docs)
+    expect(newer).not.toBe(older)
+
+    const auto = getOrBuildBm25Index('auto:sessA:12:6', docs)
+    const otherSession = getOrBuildBm25Index('route:sessB:10:5', docs)
+    expect(auto).not.toBe(newer)
+    expect(otherSession).not.toBe(newer)
+
+    // A stale key for the same slot cannot resurrect the superseded index.
+    const refreshed = getOrBuildBm25Index('route:sessA:10:5', docs)
+    expect(refreshed).not.toBe(older)
+    expect(refreshed).not.toBe(newer)
+    expect(getOrBuildBm25Index('auto:sessA:12:6', docs)).toBe(auto)
+    expect(getOrBuildBm25Index('route:sessB:10:5', docs)).toBe(otherSession)
+  })
+
+  it('keeps only one live index per session slot across 100 rebuilds', () => {
+    const docs = [doc(1, '血月升起')]
+    for (let i = 0; i < 100; i++) getOrBuildBm25Index(`route:sessA:${String(i)}:5`, docs)
+    const last = getOrBuildBm25Index('route:sessA:99:5', docs)
+    // 63 further distinct keys fill the 64-entry cache without evicting the slot index.
+    for (let i = 0; i < 63; i++) getOrBuildBm25Index(`probe-${String(i)}`, docs)
+    expect(getOrBuildBm25Index('route:sessA:99:5', docs)).toBe(last)
+  })
+
   it('indexes and searches 500 floors within 100ms', () => {
     const docs = Array.from({ length: 500 }, (_, i) => doc(
       i + 1,

@@ -118,10 +118,7 @@ function findMatchingPrimaryKey(entry: TavernWorldInfoEntry, corpus: ScannedCorp
   return entry.keys.find(k => matchesKeyword(corpus, k, entry))
 }
 
-function entryMatchesCorpus(entry: TavernWorldInfoEntry, corpus: ScannedCorpus): boolean {
-  if (entry.keys.length === 0) return false
-  const primaryMatch = entry.keys.some(k => matchesKeyword(corpus, k, entry))
-  if (!primaryMatch) return false
+function secondaryKeysMatches(entry: TavernWorldInfoEntry, corpus: ScannedCorpus): boolean {
   if (!entry.selective || entry.secondaryKeys.length === 0) return true
 
   switch (entry.selectiveLogic) {
@@ -208,12 +205,12 @@ export function evaluateWorldInfo(opts: EvaluateWorldInfoOptions): WorldInfoEval
         const corpus = recursionCorpus
         if (corpus !== undefined) {
           matchedKey = findMatchingPrimaryKey(entry, corpus)
-          if (matchedKey !== undefined && entryMatchesCorpus(entry, corpus)) reason = 'recursion'
+          if (matchedKey !== undefined && secondaryKeysMatches(entry, corpus)) reason = 'recursion'
         }
       } else {
         const corpus = getPass0Corpus(entry.scanDepth ?? globalScanDepth)
         matchedKey = findMatchingPrimaryKey(entry, corpus)
-        if (matchedKey !== undefined && entryMatchesCorpus(entry, corpus)) reason = 'keyword'
+        if (matchedKey !== undefined && secondaryKeysMatches(entry, corpus)) reason = 'keyword'
       }
       if (reason === undefined) continue
 

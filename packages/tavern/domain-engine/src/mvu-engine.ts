@@ -12,13 +12,6 @@
 
 import type { MvuCommand, MvuDiffEntry, TavernJsonValue, TavernVarMap, TavernWorldInfoEntry } from './types.ts'
 
-function deepClone<T>(val: T): T {
-  // The only caller passes a value `toTavernVarMap` already returned, which is
-  // never undefined.
-  /* v8 ignore next -- the only caller never passes undefined */
-  return val === undefined ? val : (JSON.parse(JSON.stringify(val)) as T)
-}
-
 /** Coerce an arbitrary runtime object cleanly into a strict JSON map without undefined keys. */
 export function toTavernVarMap(input: unknown): TavernVarMap {
   if (input === null || input === undefined || typeof input !== 'object' || Array.isArray(input)) {
@@ -433,7 +426,8 @@ export function applyMvuCommands(
   readonly changes: readonly MvuDiffEntry[]
   readonly rejected: readonly MvuRejectedCommand[]
 } {
-  const nextState: TavernVarMap = deepClone(toTavernVarMap(baseState))
+  // `toTavernVarMap` returns a deep-cloned JSON tree, so `baseState` is never mutated.
+  const nextState: TavernVarMap = toTavernVarMap(baseState)
   const changes: MvuDiffEntry[] = []
   const rejected: MvuRejectedCommand[] = []
 

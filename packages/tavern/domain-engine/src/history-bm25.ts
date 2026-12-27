@@ -159,7 +159,9 @@ export class TavernHistoryBm25Index {
         const freq = tf.get(term)
         if (freq === undefined || freq === 0) continue
         const idf = this.idf.get(term) ?? 0
-        score += idf * (freq * (K1 + 1)) / (freq + K1 * (1 - B + B * length / this.avgDocLength))
+        if (this.avgDocLength > 0) {
+          score += idf * (freq * (K1 + 1)) / (freq + K1 * (1 - B + B * length / this.avgDocLength))
+        }
         matchedTerms.push(term)
       }
       if (score <= 0 || matchedTerms.length === 0) continue
@@ -181,9 +183,29 @@ export class TavernHistoryBm25Index {
 }
 
 const indexCache = new Map<string, TavernHistoryBm25Index>()
+const slotToKey = new Map<string, string>()
+
+/**
+ * Extract the per-session cache slot from a versioned cache key.
+ * @param cacheKey - Key such as `${prefix}:${sessionId}:${latestSeq}:${docsLen}`.
+ * @returns The slot prefix (e.g. `route:sess1`, `sess1`), or null when unslotted.
+ */
+function sessionCacheSlot(cacheKey: string): string | null {
+  const parts = cacheKey.split(':')
+  if (parts.length < 3) return null
+  return parts.slice(0, -2).join(':')
+}
+
+function evictCacheKey(key: string): void {
+  indexCache.delete(key)
+  const slot = sessionCacheSlot(key)
+  if (slot !== null && slotToKey.get(slot) === key) slotToKey.delete(slot)
+}
 
 /**
  * Return a cached BM25 index for the key, rebuilding it only on a cache miss.
+ * A miss replaces any older index for the same session slot so long sessions
+ * keep at most one live index per slot.
  * @param cacheKey - Turn-stable key, e.g. `${sessionId}:${latestSeq}:${docs.length}`.
  * @param docs - Story floors backing the index.
  * @returns The cached or newly constructed index.
@@ -198,12 +220,18 @@ export function getOrBuildBm25Index(
     indexCache.set(cacheKey, cached)
     return cached
   }
+  const slot = sessionCacheSlot(cacheKey)
+  if (slot !== null) {
+    const previous = slotToKey.get(slot)
+    if (previous !== undefined && previous !== cacheKey) evictCacheKey(previous)
+  }
   const index = new TavernHistoryBm25Index(docs)
   indexCache.set(cacheKey, index)
+  if (slot !== null) slotToKey.set(slot, cacheKey)
   while (indexCache.size > MAX_CACHE_ENTRIES) {
     const oldest = indexCache.keys().next()
     if (oldest.done === true) break
-    indexCache.delete(oldest.value)
+    evictCacheKey(oldest.value)
   }
   return index
 }
@@ -211,4 +239,5 @@ export function getOrBuildBm25Index(
 /** Drop all cached BM25 indexes. */
 export function clearBm25IndexCache(): void {
   indexCache.clear()
+  slotToKey.clear()
 }
