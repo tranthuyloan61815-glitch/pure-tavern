@@ -43,6 +43,7 @@ const ATMOSPHERE_PRESETS: readonly VisualAtmospherePreset[] = [
 
 const FONT_SERIF_STACK = '"Noto Serif SC", "Songti SC", "STSong", Georgia, serif'
 const FONT_SANS_STACK = 'inherit'
+const MAX_BACKDROP_BYTES = 4 * 1024 * 1024
 
 /** Read a File into a data URL for local theater backdrop storage. */
 function readFileAsDataUrl(file: File): Promise<string> {
@@ -180,6 +181,10 @@ export function ProfileThemeTab({
     const file = event.target.files?.[0]
     event.target.value = ''
     if (file === undefined) return
+    if (file.size > MAX_BACKDROP_BYTES) {
+      onError(`Backdrop image exceeds ${String(Math.round(MAX_BACKDROP_BYTES / (1024 * 1024)))} MiB limit`)
+      return
+    }
     try {
       const dataUrl = await readFileAsDataUrl(file)
       setBackdropUrl(dataUrl)

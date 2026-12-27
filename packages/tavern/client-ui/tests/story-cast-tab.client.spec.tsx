@@ -986,4 +986,26 @@ describe('script rename and delete', () => {
     expect(revokeUrl).toHaveBeenCalledTimes(2)
     expect(clickSpy).toHaveBeenCalledTimes(2)
   })
+
+  it('preserves milestone draft when patchCast fails and closes script modal on Escape', async () => {
+    stubFetch(() => Promise.resolve(new Response('{"error":"保存失败"}', { status: 500 })))
+    const { container, onError } = renderTab({
+      cast: [member({ id: 'c1', name: '守钟人' })],
+      scripts: [script({ id: 's1', title: '夜航剧本' })],
+    })
+
+    const milestoneInput = container.querySelector('input[placeholder*="关键经历"]') as HTMLInputElement
+    fireEvent.change(milestoneInput, { target: { value: '发现铜钥匙' } })
+    await act(async () => {
+      fireEvent.click(buttonWith(container, '+ 追加剧情里程碑'))
+      await Promise.resolve()
+    })
+    await waitFor(() => { expect(onError).toHaveBeenCalledWith('保存失败') })
+    expect(milestoneInput.value).toBe('发现铜钥匙')
+
+    fireEvent.click(buttonWith(container, '查看/编辑分幕'))
+    expect(container.querySelector('[role="dialog"]')).not.toBeNull()
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(container.querySelector('[role="dialog"]')).toBeNull()
+  })
 })

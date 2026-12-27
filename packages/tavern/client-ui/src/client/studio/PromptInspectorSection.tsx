@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-locale/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { TavernPromptPreview, WorldInfoActivationDetail } from '@deepseek-ai/dsh-tavern-domain-engine/types'
@@ -52,19 +52,30 @@ export function PromptInspectorSection({
   const [preview, setPreview] = useState<TavernPromptPreview | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const requestSeqRef = useRef(0)
+
+  useEffect(() => {
+    requestSeqRef.current += 1
+    setPreview(null)
+    setError(null)
+    setBusy(false)
+  }, [sessionId])
 
   const loadPreview = async () => {
+    const seq = ++requestSeqRef.current
     setBusy(true)
     setError(null)
     try {
       const next = await tavernApi.getPromptPreview(sessionId, draftText, 4000)
+      if (seq !== requestSeqRef.current) return
       setPreview(next)
     } catch (cause: unknown) {
+      if (seq !== requestSeqRef.current) return
       const message = cause instanceof Error ? cause.message : String(cause)
       setError(message)
       onError?.(message)
     } finally {
-      setBusy(false)
+      if (seq === requestSeqRef.current) setBusy(false)
     }
   }
 

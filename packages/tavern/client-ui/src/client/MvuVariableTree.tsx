@@ -85,7 +85,14 @@ export const MvuVariableTree = memo(function MvuVariableTree({
                   <span className={css.mvuMeterLabel}>{m.label}</span>
                   <span className={css.mvuMeterVal}>{m.value} / 100</span>
                 </div>
-                <div className={css.mvuMeterTrack}>
+                <div
+                  className={css.mvuMeterTrack}
+                  role="progressbar"
+                  aria-label={m.path}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={m.percent}
+                >
                   <div className={css.mvuMeterFill} style={{ width: `${String(m.percent)}%` }} />
                 </div>
               </div>

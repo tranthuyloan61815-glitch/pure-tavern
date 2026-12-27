@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-locale/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type {
@@ -60,6 +60,15 @@ export function StoryCastTab({
   const [secretDrafts, setSecretDrafts] = useState<Record<string, string | undefined>>({})
   const [expandedMemoryIds, setExpandedMemoryIds] = useState<Set<string>>(() => new Set())
   const [busy, setBusy] = useState(false)
+
+  useEffect(() => {
+    if (inspectScript === null) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setInspectScript(null)
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => { document.removeEventListener('keydown', onKeyDown) }
+  }, [inspectScript])
 
   const openScriptChunks = (sc: TavernScriptRecord) => {
     setInspectScript(sc)
@@ -158,6 +167,20 @@ export function StoryCastTab({
   const handleSettle = (work: Promise<unknown>) => {
     void work.then(() => onReload())
       .catch((e: unknown) => { onError(e instanceof Error ? e.message : String(e)) })
+  }
+
+  /** Run a draft-backed cast patch, clearing the draft only after the server accepts it. */
+  const handleCastDraftPatch = async (work: Promise<unknown>, onSuccess: () => void) => {
+    setBusy(true)
+    try {
+      await work
+      onSuccess()
+      await onReload()
+    } catch (error: unknown) {
+      onError(error instanceof Error ? error.message : String(error))
+    } finally {
+      setBusy(false)
+    }
   }
 
   const handleSaveMemory = async () => {
@@ -776,8 +799,10 @@ export function StoryCastTab({
                 disabled={busy || !(milestoneDrafts[member.id] ?? '').trim()}
                 onClick={() => {
                   const summary = (milestoneDrafts[member.id] ?? '').trim()
-                  setMilestoneDrafts(prev => ({ ...prev, [member.id]: '' }))
-                  handleSettle(tavernApi.patchCast(sessionId, member.id, { addMilestones: [{ summary }] }))
+                  void handleCastDraftPatch(
+                    tavernApi.patchCast(sessionId, member.id, { addMilestones: [{ summary }] }),
+                    () => { setMilestoneDrafts(prev => ({ ...prev, [member.id]: '' })) },
+                  )
                 }}
               >
                 {t('story.castAddMilestone')}
@@ -797,8 +822,10 @@ export function StoryCastTab({
                 disabled={busy || !(secretDrafts[member.id] ?? '').trim()}
                 onClick={() => {
                   const text = (secretDrafts[member.id] ?? '').trim()
-                  setSecretDrafts(prev => ({ ...prev, [member.id]: '' }))
-                  handleSettle(tavernApi.patchCast(sessionId, member.id, { upsertSecrets: [{ text, revealed: false }] }))
+                  void handleCastDraftPatch(
+                    tavernApi.patchCast(sessionId, member.id, { upsertSecrets: [{ text, revealed: false }] }),
+                    () => { setSecretDrafts(prev => ({ ...prev, [member.id]: '' })) },
+                  )
                 }}
               >
                 {t('story.castAddSecret')}

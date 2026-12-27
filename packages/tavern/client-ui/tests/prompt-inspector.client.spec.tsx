@@ -267,4 +267,23 @@ describe('PromptInspectorSection', () => {
     expect(container.textContent).toContain('4')
     expect(container.textContent).toContain('2')
   })
+
+  it('clears stale preview and ignores in-flight responses when sessionId changes', async () => {
+    let resolveFirst!: (res: Response) => void
+    stubFetch(() => new Promise<Response>((resolve) => { resolveFirst = resolve }))
+    const { container, rerender } = render(
+      <PromptInspectorSection sessionId={'sess-old' as SessionId} t={t} />,
+    )
+
+    fireEvent.click(buttonByText(container, zh['inspector.simulateBtn']))
+    rerender(<PromptInspectorSection sessionId={'sess-new' as SessionId} t={t} />)
+
+    await act(async () => {
+      resolveFirst(await jsonResponse(preview({ totalChars: 999 })))
+      await Promise.resolve()
+    })
+
+    expect(container.textContent).not.toContain('999')
+    expect(container.textContent).not.toContain(zh['inspector.breakdownTitle'])
+  })
 })
