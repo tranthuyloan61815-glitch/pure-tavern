@@ -276,7 +276,7 @@ describe('preset input readers', () => {
     })
     // The store fills its own defaults, so the request carried none.
     expect((created.json['preset'] as { sampling: Record<string, unknown> }).sampling)
-      .toMatchObject({ maxTokens: 4096 })
+      .toMatchObject({ maxTokens: 16384 })
   })
 
   it('omits every optional prompt field a body leaves absent', async () => {

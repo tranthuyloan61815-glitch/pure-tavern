@@ -164,7 +164,7 @@ function buildSampling(input: {
   return {
     temperature: Number(input.temperature) || 0.8,
     topP: Number(input.topP) || 0.95,
-    maxTokens: Math.max(64, Math.floor(Number(input.maxTokens) || 4096)),
+    maxTokens: Math.max(64, Math.floor(Number(input.maxTokens) || 16384)),
     ...(input.presencePenalty.trim() !== '' ? { presencePenalty: Number(input.presencePenalty) || 0 } : {}),
     ...(input.frequencyPenalty.trim() !== '' ? { frequencyPenalty: Number(input.frequencyPenalty) || 0 } : {}),
     ...(stop.length > 0 ? { stop } : {}),
@@ -182,7 +182,7 @@ export function PresetsTab({ presets, t, onReload, onStatus, onError }: PresetsT
   const [name, setName] = useState('')
   const [temperature, setTemperature] = useState('0.8')
   const [topP, setTopP] = useState('0.95')
-  const [maxTokens, setMaxTokens] = useState('4096')
+  const [maxTokens, setMaxTokens] = useState('16384')
   const [mainPrompt, setMainPrompt] = useState('')
   const [jailbreak, setJailbreak] = useState('')
   const [wiDepth, setWiDepth] = useState('')
@@ -223,7 +223,7 @@ export function PresetsTab({ presets, t, onReload, onStatus, onError }: PresetsT
     setName(preset.name)
     setTemperature(String(preset.sampling.temperature ?? '0.8'))
     setTopP(String(preset.sampling.topP ?? '0.95'))
-    setMaxTokens(String(preset.sampling.maxTokens ?? '4096'))
+    setMaxTokens(String(preset.sampling.maxTokens ?? '16384'))
     setPresencePenalty(preset.sampling.presencePenalty === undefined ? '' : String(preset.sampling.presencePenalty))
     setFrequencyPenalty(preset.sampling.frequencyPenalty === undefined ? '' : String(preset.sampling.frequencyPenalty))
     setStop(preset.sampling.stop?.join(', ') ?? '')
@@ -358,7 +358,7 @@ export function PresetsTab({ presets, t, onReload, onStatus, onError }: PresetsT
         sampling: {
           temperature: Number.isFinite(tempNum) && tempNum > 0 ? tempNum : 0.8,
           topP: Number.isFinite(topPNum) && topPNum > 0 ? topPNum : 0.95,
-          maxTokens: Number.isFinite(maxNum) && maxNum >= 64 ? Math.floor(maxNum) : 4096,
+          maxTokens: Number.isFinite(maxNum) && maxNum >= 64 ? Math.floor(maxNum) : 16384,
         },
         ...(prompts.length > 0 ? { prompts, promptOrder: orderRaw } : {}),
         ...(typeof raw['mergeSystemMessages'] === 'boolean' ? { mergeSystemMessages: raw['mergeSystemMessages'] } : {}),

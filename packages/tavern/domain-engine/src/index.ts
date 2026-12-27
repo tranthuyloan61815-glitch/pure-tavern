@@ -216,10 +216,18 @@ export class TavernDomainService extends Service {
           reasoningEffort: overrides.reasoningEffort as ReasoningEffortId,
         })
       }
+      // Respect the underlying model adapter's declared maxTokens cap so a high
+      // preset budget (e.g. 16384 for reasoning models) never triggers a 400 on
+      // smaller legacy models.
+      const effectiveMaxTokens = overrides.maxTokens !== undefined
+        ? (typeof config.maxTokens === 'number' && config.maxTokens > 0
+          ? Math.min(overrides.maxTokens, config.maxTokens)
+          : overrides.maxTokens)
+        : undefined
       return {
         ...config,
         ...(overrides.temperature !== undefined ? { temperature: overrides.temperature } : {}),
-        ...(overrides.maxTokens !== undefined ? { maxTokens: overrides.maxTokens } : {}),
+        ...(effectiveMaxTokens !== undefined ? { maxTokens: effectiveMaxTokens } : {}),
         ...(overrides.stop !== undefined ? { stop: [...overrides.stop] } : {}),
       }
     })

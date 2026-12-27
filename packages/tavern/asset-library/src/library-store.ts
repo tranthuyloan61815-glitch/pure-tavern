@@ -100,7 +100,7 @@ export function createBuiltinDefaultPreset(now: number = Date.now()): TavernPres
     sampling: {
       temperature: 0.9,
       topP: 0.95,
-      maxTokens: 4096,
+      maxTokens: 16384,
       presencePenalty: 0.0,
       frequencyPenalty: 0.0,
     },

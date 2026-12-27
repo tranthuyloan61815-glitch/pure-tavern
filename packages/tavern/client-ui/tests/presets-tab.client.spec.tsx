@@ -262,7 +262,7 @@ describe('save form', () => {
     const body = JSON.parse((fetchMock.mock.calls[0]![1] as RequestInit).body as string) as {
       sampling: { maxTokens: number }
     }
-    expect(body.sampling.maxTokens).toBe(4096)
+    expect(body.sampling.maxTokens).toBe(16384)
   })
 
   it('reports a failed save through onError', async () => {
@@ -351,7 +351,7 @@ describe('editing a preset', () => {
     const inputs = container.querySelectorAll<HTMLInputElement>('input[type="text"]')
     expect(inputs[1]!.value).toBe('0.8')
     expect(inputs[2]!.value).toBe('0.95')
-    expect(inputs[3]!.value).toBe('4096')
+    expect(inputs[3]!.value).toBe('16384')
     // The preset has no main slot, so the form starts empty.
     expect((container.querySelector('textarea') as HTMLTextAreaElement).value).toBe('')
   })
