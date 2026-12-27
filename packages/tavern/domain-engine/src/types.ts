@@ -108,6 +108,14 @@ export type TavernJsonPrimitive = string | number | boolean | null
 export type TavernJsonValue = TavernJsonPrimitive | TavernJsonValue[] | { [key: string]: TavernJsonValue }
 export type TavernVarMap = Record<string, TavernJsonValue>
 
+/** Short preview of a visible story floor for status-panel selection. */
+export interface TavernRecentFloorSummary {
+  readonly floor: number
+  readonly seq: number
+  readonly role: 'user' | 'assistant'
+  readonly preview: string
+}
+
 /** Session-scoped Tavern state projection derived from durable events. */
 export interface TavernSessionMvuProjection {
   readonly variables: TavernVarMap
@@ -122,6 +130,11 @@ export interface TavernSessionMvuProjection {
    * script in play rather than whichever the library lists first.
    */
   readonly scriptId?: string | undefined
+  readonly cardId?: string | undefined
+  readonly cardName?: string | undefined
+  readonly cardTags?: readonly string[] | undefined
+  readonly worldBookIds?: readonly string[] | undefined
+  readonly recentFloors?: readonly TavernRecentFloorSummary[] | undefined
 }
 
 /** 单个会话级持续导演指引（Guide）条目。 */

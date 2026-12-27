@@ -65,6 +65,8 @@ function card(overrides: Partial<TavernCardSummary> & Pick<TavernCardSummary, 'c
 function renderTab(options: {
   readonly cards?: readonly TavernCardSummary[]
   readonly tavern?: unknown
+  readonly focusCardId?: string
+  readonly onQuoteResource?: (refText: string) => void
 } = {}) {
   const onReload = vi.fn(() => Promise.resolve())
   const onStatus = vi.fn()
@@ -78,6 +80,8 @@ function renderTab(options: {
       onReload={onReload}
       onStatus={onStatus}
       onError={onError}
+      focusCardId={options.focusCardId}
+      onQuoteResource={options.onQuoteResource}
     />,
   )
   return { ...view, onReload, onStatus, onError }
@@ -701,7 +705,9 @@ describe('card editing', () => {
   it('keeps the last greeting row undeletable', async () => {
     stubCardFetch((url, init) => {
       if (init?.method === 'PATCH') return Promise.resolve(new Response('{}', { status: 200 }))
-      if (url.endsWith('/cards/c1')) return Promise.resolve(new Response(JSON.stringify({ card: record({ greetings: ['唯一'] }) }), { status: 200 }))
+      if (url.endsWith('/cards/c1')) {
+        return Promise.resolve(new Response(JSON.stringify({ card: record({ greetings: ['唯一'] }) }), { status: 200 }))
+      }
       return Promise.resolve(new Response('{}', { status: 200 }))
     })
     const { container } = renderTab({ cards: [card({ cardId: 'c1', name: 'Aria' })] })
@@ -721,6 +727,47 @@ describe('card editing', () => {
     expect(container.querySelector('[role="dialog"]')).not.toBeNull()
     fireEvent.keyDown(document, { key: 'Escape' })
     expect(container.querySelector('[role="dialog"]')).toBeNull()
+  })
+
+  it('quotes a card reference into chat when onQuoteResource is provided', async () => {
+    stubCardFetch((url) => {
+      if (url.endsWith('/cards/c1')) return Promise.resolve(new Response(JSON.stringify({ card: record() }), { status: 200 }))
+      return Promise.resolve(new Response('{}', { status: 200 }))
+    })
+    const onQuoteResource = vi.fn()
+    const { container, onStatus } = renderTab({
+      cards: [card({ cardId: 'c1', name: 'Aria' })],
+      onQuoteResource,
+    })
+
+    const quoteButtons = Array.from(container.querySelectorAll('button'))
+      .filter(b => b.textContent?.trim() === '在对话中引用')
+    expect(quoteButtons).toHaveLength(1)
+    fireEvent.click(quoteButtons[0]!)
+    expect(onQuoteResource).toHaveBeenCalledWith('@card("Aria", id=c1)')
+    expect(onStatus).toHaveBeenCalledWith('已插入到工作台输入框')
+
+    await openEditor(container)
+    const editorQuotes = Array.from(container.querySelectorAll('button'))
+      .filter(b => b.textContent?.trim() === '在对话中引用')
+    expect(editorQuotes).toHaveLength(2)
+    fireEvent.click(editorQuotes[1]!)
+    expect(onQuoteResource).toHaveBeenCalledWith('@card("Aria", id=c1)')
+  })
+
+  it('opens the focused card in the inline editor when focusCardId is provided', async () => {
+    stubCardFetch((url) => {
+      if (url.endsWith('/cards/c2')) {
+        return Promise.resolve(new Response(JSON.stringify({ card: record({ cardId: 'c2', name: 'Luna' }) }), { status: 200 }))
+      }
+      return Promise.resolve(new Response('{}', { status: 200 }))
+    })
+    const { container } = renderTab({
+      cards: [card({ cardId: 'c1', name: 'Aria' }), card({ cardId: 'c2', name: 'Luna' })],
+      focusCardId: 'c2',
+    })
+
+    await waitFor(() => { expect(field(container, '角色名称').value).toBe('Luna') })
   })
 })
 

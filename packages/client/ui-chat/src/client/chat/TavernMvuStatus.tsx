@@ -79,6 +79,8 @@ export interface TavernMvuStatusProps {
   readonly variables?: Readonly<Record<string, unknown>> | undefined
   /** Localized lookup for the panel title, column headers, and fallback summary. */
   readonly t: ChatViewSlotProps['t']
+  /** Start with the detail drawer collapsed, showing only the header summary pill. */
+  readonly defaultCollapsed?: boolean | undefined
 }
 
 /**
@@ -86,11 +88,14 @@ export interface TavernMvuStatusProps {
  * behind a toolbar pill. It renders whatever the durable log actually committed:
  * the summary line and, when variables exist, the flattened tree. Both absent
  * renders nothing, so a floor without a committed state adds no chrome.
- * @param props - the committed summary, variables, and locale lookup.
+ * @param props - the committed summary, variables, locale lookup, and initial drawer state.
  * @returns the panel element, or `null` when nothing was committed on this branch.
  */
-export function TavernMvuStatus({ summary, variables, t }: TavernMvuStatusProps): ReactNode {
+export function TavernMvuStatus({
+  summary, variables, t, defaultCollapsed = false,
+}: TavernMvuStatusProps): ReactNode {
   const [expanded, setExpanded] = useState(false)
+  const [drawerOpen, setDrawerOpen] = useState(!defaultCollapsed)
   const flattened = useMemo(() => {
     const hasVariables = variables !== undefined && Object.keys(variables).length > 0
     const rows = variables !== undefined && hasVariables ? flattenMvuVariables(variables) : []
@@ -105,70 +110,84 @@ export function TavernMvuStatus({ summary, variables, t }: TavernMvuStatusProps)
     }
   }, [rows, collapsible, expanded])
   if (summary === undefined && !flattened.hasVariables) return null
+  const summaryText = summary ?? t('tavern.mvuUpdated')
+  const hasDrawer = rows.length > 0
   let lastNamespace: string | null = null
   return (
     <div className={css.mvuStatus} data-tavern-mvu-status="">
-      <div className={css.mvuStatusHead}>{t('tavern.mvuPanelTitle')}</div>
-      <div className={css.mvuStatusSummary}>
-        {summary ?? t('tavern.mvuUpdated')}
-      </div>
-      {rows.length > 0 && (
-        <table className={`${css.mvuStatusTable} ${grouped ? css.mvuStatusTableGrouped : ''}`}>
-          <thead>
-            <tr>
-              <th>{t('tavern.mvuColPath')}</th>
-              <th>{t('tavern.mvuColValue')}</th>
-            </tr>
-          </thead>
-          <tbody>
-            {visibleRows.map((row) => {
-              const namespace = mvuNamespace(row.path)
-              const groupStart = grouped && namespace !== lastNamespace
-              lastNamespace = namespace
-              const pct = meterPercentForMvuRow(row.path, row.value)
-              const meterPercent = String(pct)
-              return (
-                <tr
-                  key={row.path}
-                  className={groupStart ? css.mvuStatusGroupStart : undefined}
-                  data-mvu-group={grouped ? namespace : undefined}
-                >
-                  <td className={css.mvuStatusKey}>{row.path}</td>
-                  <td className={css.mvuStatusVal}>
-                    <span className={css.mvuStatusValWrap}>
-                      <span>{row.value}</span>
-                      {pct !== null && (
-                        <span
-                          className={css.mvuMeterTrack}
-                          data-tavern-mvu-meter={String(pct)}
-                          role="progressbar"
-                          aria-label={`${row.path}: ${meterPercent}%`}
-                          aria-valuenow={pct}
-                          aria-valuemin={0}
-                          aria-valuemax={100}
-                        >
-                          <span className={css.mvuMeterFill} style={{ width: `${String(pct)}%` }} />
-                        </span>
-                      )}
-                    </span>
-                  </td>
-                </tr>
-              )
-            })}
-          </tbody>
-        </table>
-      )}
-      {collapsible && (
+      <div className={css.mvuStatusHead}>
         <button
           type="button"
-          className={css.mvuStatusToggle}
-          data-tavern-mvu-toggle=""
-          aria-expanded={expanded}
-          aria-label={expanded ? '-' : `+${String(rows.length - COLLAPSED_PREVIEW_ROWS)}`}
-          onClick={() => { setExpanded(prev => !prev) }}
+          className={css.mvuStatusSummary}
+          data-tavern-mvu-summary=""
+          aria-expanded={hasDrawer ? drawerOpen : undefined}
+          onClick={() => { if (hasDrawer) setDrawerOpen(prev => !prev) }}
         >
-          {expanded ? '-' : `+${rows.length - COLLAPSED_PREVIEW_ROWS}`}
+          <span className={css.mvuStatusDot} aria-hidden="true" />
+          <span className={css.mvuStatusSummaryText}>{summaryText}</span>
+          {hasDrawer && <span className={css.mvuStatusCount}>{`· ${String(rows.length)}`}</span>}
         </button>
+        <span className={css.mvuStatusTitle}>{t('tavern.mvuPanelTitle')}</span>
+      </div>
+      {drawerOpen && hasDrawer && (
+        <div className={css.mvuStatusDrawer} data-tavern-mvu-drawer="">
+          <table className={`${css.mvuStatusTable} ${grouped ? css.mvuStatusTableGrouped : ''}`}>
+            <thead>
+              <tr>
+                <th>{t('tavern.mvuColPath')}</th>
+                <th>{t('tavern.mvuColValue')}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {visibleRows.map((row) => {
+                const namespace = mvuNamespace(row.path)
+                const groupStart = grouped && namespace !== lastNamespace
+                lastNamespace = namespace
+                const pct = meterPercentForMvuRow(row.path, row.value)
+                const meterPercent = String(pct)
+                return (
+                  <tr
+                    key={row.path}
+                    className={groupStart ? css.mvuStatusGroupStart : undefined}
+                    data-mvu-group={grouped ? namespace : undefined}
+                  >
+                    <td className={css.mvuStatusKey}>{row.path}</td>
+                    <td className={css.mvuStatusVal}>
+                      <span className={css.mvuStatusValWrap}>
+                        <span>{row.value}</span>
+                        {pct !== null && (
+                          <span
+                            className={css.mvuMeterTrack}
+                            data-tavern-mvu-meter={String(pct)}
+                            role="progressbar"
+                            aria-label={`${row.path}: ${meterPercent}%`}
+                            aria-valuenow={pct}
+                            aria-valuemin={0}
+                            aria-valuemax={100}
+                          >
+                            <span className={css.mvuMeterFill} style={{ width: `${String(pct)}%` }} />
+                          </span>
+                        )}
+                      </span>
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+          {collapsible && (
+            <button
+              type="button"
+              className={css.mvuStatusToggle}
+              data-tavern-mvu-toggle=""
+              aria-expanded={expanded}
+              aria-label={expanded ? '-' : `+${String(rows.length - COLLAPSED_PREVIEW_ROWS)}`}
+              onClick={() => { setExpanded(prev => !prev) }}
+            >
+              {expanded ? '-' : `+${rows.length - COLLAPSED_PREVIEW_ROWS}`}
+            </button>
+          )}
+        </div>
       )}
     </div>
   )

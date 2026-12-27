@@ -42,6 +42,7 @@ export interface TavernStudioInjected {
   readonly onQuickRepliesChanged?: (items: readonly TavernQuickReply[]) => void
   readonly onAssetsChanged?: (() => Promise<void> | void) | undefined
   readonly onThemeModeChange?: ((mode: 'dark' | 'light') => void) | undefined
+  readonly onQuoteResource?: ((sessionId: SessionId, refText: string) => void) | undefined
 }
 
 type TavernStudioProps = PropsRuntime<'sidebar.right.pane.tab'>
@@ -51,14 +52,16 @@ type TavernStudioProps = PropsRuntime<'sidebar.right.pane.tab'>
 function readStudioNavParams(params: unknown): {
   readonly sessionId?: SessionId | undefined
   readonly tab?: TavernStudioSubTab | undefined
+  readonly focusId?: string | undefined
 } {
   if (params === null || typeof params !== 'object') return {}
-  const rec = params as { readonly sessionId?: unknown; readonly tab?: unknown }
+  const rec = params as { readonly sessionId?: unknown; readonly tab?: unknown; readonly focusId?: unknown }
   const sid = typeof rec.sessionId === 'string' ? (rec.sessionId as SessionId) : undefined
   const sub = rec.tab === 'cards' || rec.tab === 'presets' || rec.tab === 'world' || rec.tab === 'story' || rec.tab === 'profile'
     ? rec.tab
     : undefined
-  return { sessionId: sid, tab: sub }
+  const focusId = typeof rec.focusId === 'string' && rec.focusId.trim() !== '' ? rec.focusId.trim() : undefined
+  return { sessionId: sid, tab: sub, focusId }
 }
 
 /**
@@ -67,7 +70,7 @@ function readStudioNavParams(params: unknown): {
  */
 export function TavernStudioPanel({
   useTabInfo, sessionId, sessions, activeScenario, onEditScenario, onCreateScenario,
-  onQuickRepliesChanged, onAssetsChanged, onThemeModeChange, t,
+  onQuickRepliesChanged, onAssetsChanged, onThemeModeChange, onQuoteResource, t,
 }: TavernStudioProps): ReactNode {
   const { tab } = useTabInfo()
   const navParams = readStudioNavParams(tab.navigation.params)
@@ -194,6 +197,10 @@ export function TavernStudioPanel({
     { key: 'profile', label: t('nav.profile') },
   ]
 
+  const quoteInSession = onQuoteResource !== undefined
+    ? (refText: string) => { onQuoteResource(activeSessionId, refText) }
+    : undefined
+
   return (
     <div className={css.panel}>
       {(activeScenario !== undefined || onCreateScenario !== undefined) && (
@@ -274,6 +281,8 @@ export function TavernStudioPanel({
             sessions={sessions}
             cards={cards}
             t={t}
+            focusCardId={navParams.tab === 'cards' ? navParams.focusId : undefined}
+            {...(quoteInSession !== undefined ? { onQuoteResource: quoteInSession } : {})}
             onReload={() => reloadScope('cards')}
             onStatus={setStatusMsg}
             onError={setErrorMsg}
@@ -284,6 +293,8 @@ export function TavernStudioPanel({
             <PresetsTab
               presets={presets}
               t={t}
+              focusPresetId={navParams.tab === 'presets' ? navParams.focusId : undefined}
+              {...(quoteInSession !== undefined ? { onQuoteResource: quoteInSession } : {})}
               onReload={() => reloadScope('presets')}
               onStatus={setStatusMsg}
               onError={setErrorMsg}
@@ -300,6 +311,8 @@ export function TavernStudioPanel({
             worldBooks={worldBooks}
             regexRules={regexRules}
             t={t}
+            focusWorldBookId={navParams.tab === 'world' ? navParams.focusId : undefined}
+            {...(quoteInSession !== undefined ? { onQuoteResource: quoteInSession } : {})}
             onReload={() => reloadScope('world')}
             onStatus={setStatusMsg}
             onError={setErrorMsg}
@@ -313,6 +326,8 @@ export function TavernStudioPanel({
               memories={memories}
               cast={cast}
               t={t}
+              focusScriptId={navParams.tab === 'story' ? navParams.focusId : undefined}
+              {...(quoteInSession !== undefined ? { onQuoteResource: quoteInSession } : {})}
               onReload={() => reloadScope('story')}
               onStatus={setStatusMsg}
               onError={setErrorMsg}

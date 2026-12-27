@@ -123,10 +123,18 @@ async function boot(): Promise<Rig> {
 }
 
 /** Append one visible user/assistant turn to the session. */
-function appendTurn(session: Session, userText: string, storyText: string): void {
+function appendTurn(
+  session: Session,
+  userText: string,
+  storyText: string,
+  binding: { readonly cardId: string; readonly cardName: string } = { cardId: 'c1', cardName: 'Aria' },
+): void {
   if (session.snapshotEvents().every(e => e.type !== 'tavern/card-bound')) {
     session.append('tavern/card-bound', {
-      cardId: 'c1', cardName: 'Aria', greetings: ['开场'], initialGreetingIndex: 0,
+      cardId: binding.cardId,
+      cardName: binding.cardName,
+      greetings: ['开场'],
+      initialGreetingIndex: 0,
     })
   }
   session.append('user/message', createUserMessage({
@@ -301,5 +309,86 @@ describe('GET /api/tavern/sessions/:sid/radar', () => {
     const res = await call('GET', '/api/tavern/sessions/missing-session/radar')
     expect(res.status).toBe(404)
     expect(res.json['error']).toBe('SESSION_NOT_FOUND')
+  })
+})
+
+describe('GET /api/tavern/sessions/:sid/mvu', () => {
+  const base = '/api/tavern/sessions/sess-chapter-radar/mvu'
+
+  it('returns active card metadata, scenario worldbook ids, and stripped recent floor previews', async () => {
+    const { call, session, assetStore, context } = await boot()
+    const card = await assetStore.importCardBuffer(
+      Buffer.from(JSON.stringify({
+        name: 'Aria',
+        first_mes: '开场',
+        tags: ['酒馆', '奇幻'],
+      })),
+      'aria.json',
+    )
+    const dir = join(tempDirs.at(-1)!, 'ws-aria')
+    await assetStore.upsertScenario({
+      workspaceId: 'ws-aria', title: 'Aria 剧本', directory: dir,
+      worldInfoIds: ['book-1', 'book-2'], regexIds: [],
+    })
+    context.provide('workspaceRegistry', {
+      list: () => [{
+        id: 'ws-aria',
+        title: 'Aria 剧本',
+        directory: dir,
+        path: dir,
+        sessionIds: [session.id],
+      }],
+    } as never)
+
+    appendTurn(session, '我推开门。', '第一段  描述\n\n<UpdateVariable>\n{"hp": 10}\n</UpdateVariable>\n\nAria 抬起头来。', {
+      cardId: card.cardId, cardName: card.name,
+    })
+    appendTurn(session, '你好。', '第二段：' + '很长很长的叙述'.repeat(12), {
+      cardId: card.cardId, cardName: card.name,
+    })
+
+    const res = await call('GET', base)
+    expect(res.status).toBe(200)
+    expect(res.json['cardId']).toBe(card.cardId)
+    expect(res.json['cardName']).toBe('Aria')
+    expect(res.json['cardTags']).toEqual(['酒馆', '奇幻'])
+    expect(res.json['worldBookIds']).toEqual(['book-1', 'book-2'])
+
+    const floors = res.json['recentFloors'] as {
+      readonly floor: number
+      readonly seq: number
+      readonly role: string
+      readonly preview: string
+    }[]
+    expect(floors.map(f => f.floor)).toEqual([1, 2, 3, 4])
+    expect(floors.map(f => f.role)).toEqual(['user', 'assistant', 'user', 'assistant'])
+    expect(floors[0]?.seq).toBeLessThan(floors[1]!.seq)
+    expect(floors[1]?.seq).toBeLessThan(floors[2]!.seq)
+    expect(floors[2]?.seq).toBeLessThan(floors[3]!.seq)
+    expect(floors[1]?.preview).toBe('第一段 描述 Aria 抬起头来。')
+    expect(floors[1]?.preview).not.toContain('UpdateVariable')
+    expect(floors[3]?.preview).toHaveLength(60)
+  })
+
+  it('keeps only the last 20 floors and falls back to the binding event for card metadata', async () => {
+    const { call, session } = await boot()
+    for (let i = 1; i <= 22; i++) appendTurn(session, `用户${String(i)}`, `故事${String(i)}`)
+
+    const res = await call('GET', base)
+    expect(res.status).toBe(200)
+    expect(res.json['cardId']).toBe('c1')
+    expect(res.json['cardName']).toBe('Aria')
+    expect(res.json['cardTags']).toBeUndefined()
+    expect(res.json['worldBookIds']).toBeUndefined()
+    const floors = res.json['recentFloors'] as { readonly floor: number; readonly preview: string }[]
+    expect(floors).toHaveLength(20)
+    expect(floors[0]?.floor).toBe(25)
+    expect(floors[19]?.floor).toBe(44)
+    expect(floors.map(f => f.preview)).toEqual([
+      '用户13', '故事13', '用户14', '故事14', '用户15', '故事15',
+      '用户16', '故事16', '用户17', '故事17', '用户18', '故事18',
+      '用户19', '故事19', '用户20', '故事20', '用户21', '故事21',
+      '用户22', '故事22',
+    ])
   })
 })

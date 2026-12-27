@@ -613,6 +613,42 @@ describe('MVU status marker in display', () => {
     expect(meter?.getAttribute('aria-label')).toBe('$.hp: 65%')
   })
 
+  it('starts collapsed with defaultCollapsed and expands the detail drawer from the header summary pill', () => {
+    const t = makeTranslate(zh)
+    const variables = { hp: 82, npc: { alice: { affection: 72 } } }
+    const view = render(
+      <TavernMvuStatus summary="好感度 +1" variables={variables} t={t} defaultCollapsed={true} />,
+    )
+    const pill = view.container.querySelector('[data-tavern-mvu-summary]') as HTMLButtonElement
+    expect(pill).not.toBeNull()
+    expect(pill.getAttribute('aria-expanded')).toBe('false')
+    expect(pill.textContent).toContain('好感度 +1')
+    expect(pill.textContent?.endsWith('· 2')).toBe(true)
+    expect(view.container.querySelector('[data-tavern-mvu-drawer]')).toBeNull()
+    expect(view.container.querySelector('[data-tavern-mvu-toggle]')).toBeNull()
+
+    fireEvent.click(pill)
+    expect(pill.getAttribute('aria-expanded')).toBe('true')
+    expect(view.container.querySelector('[data-tavern-mvu-drawer]')).not.toBeNull()
+    expect(view.getByText('$.hp')).toBeDefined()
+    expect(view.getByText('$.npc.alice.affection')).toBeDefined()
+    expect(view.container.querySelector('[data-tavern-mvu-meter]')?.getAttribute('data-tavern-mvu-meter')).toBe('82')
+
+    fireEvent.click(pill)
+    expect(pill.getAttribute('aria-expanded')).toBe('false')
+    expect(view.container.querySelector('[data-tavern-mvu-drawer]')).toBeNull()
+  })
+
+  it('renders the quiet header bar with a status dot and row count pill by default', () => {
+    const t = makeTranslate(zh)
+    const view = render(<TavernMvuStatus summary="体力 90" variables={{ hp: 90, mp: 40 }} t={t} />)
+    expect(view.getByText('状态 · 本轮结算')).toBeDefined()
+    const pill = view.container.querySelector('[data-tavern-mvu-summary]')
+    expect(pill?.getAttribute('aria-expanded')).toBe('true')
+    expect(pill?.textContent).toContain('体力 90')
+    expect(view.container.querySelectorAll('[data-mvu-group]').length).toBe(2)
+  })
+
   it('shows the fallback action failure text when editMessage returns ok:false without an error', async () => {
     const t = makeTranslate(zh)
     const { host } = makeHost({

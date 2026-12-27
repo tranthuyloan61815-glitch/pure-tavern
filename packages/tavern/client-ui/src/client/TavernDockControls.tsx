@@ -9,6 +9,9 @@ import { parseClassicChatClientText, tavernApi } from './api.ts'
 import type { TAVERN_UI_NS } from './locales.ts'
 import css from './tavern-ui.module.css'
 
+/** Per-session memory of the last rewrite guidance entered in the composer dock. */
+const lastDockRewriteGuidance = new Map<SessionId, string>()
+
 /** Hero 开局条和输入框 Dock 的共用宿主能力。 */
 export interface TavernDockInjected {
   readonly sessionId: SessionId
@@ -496,6 +499,7 @@ export function TavernComposerDock({
   useSessions,
   useQuickReplies,
   useScenarios,
+  openMvu,
   playScenario,
   editScenario,
   t,
@@ -508,6 +512,14 @@ export function TavernComposerDock({
   const isCreatorMode = agentPreset === 'scenario-creator'
   const publishedHere = allScenarios.filter(s => s.creatorSessionId === sessionId)
   const [slashFeedback, setSlashFeedback] = useState<string | null>(null)
+  const [candBusy, setCandBusy] = useState(false)
+  const [rewriteOpen, setRewriteOpen] = useState(false)
+  const [rewriteGuidance, setRewriteGuidance] = useState('')
+  const [rewriteBusy, setRewriteBusy] = useState(false)
+  const [rewriteFeedback, setRewriteFeedback] = useState<string | null>(null)
+  const [moreOpen, setMoreOpen] = useState(false)
+  const [exportBusy, setExportBusy] = useState(false)
+  const showActionBar = !isCreatorMode && sessions.tavern !== undefined
 
   const runQuickReply = async (qr: TavernQuickReply) => {
     setSlashFeedback(null)
@@ -530,13 +542,149 @@ export function TavernComposerDock({
     }
   }
 
+  const generateCandidates = async () => {
+    if (candBusy) return
+    setCandBusy(true)
+    setSlashFeedback(null)
+    try {
+      await tavernApi.generateCandidates(sessionId)
+    } catch (error: unknown) {
+      setSlashFeedback(error instanceof Error ? error.message : String(error))
+    } finally {
+      setCandBusy(false)
+    }
+  }
+
+  const toggleRewrite = (): void => {
+    setMoreOpen(false)
+    setRewriteFeedback(null)
+    setRewriteOpen((prev) => {
+      if (!prev) setRewriteGuidance(lastDockRewriteGuidance.get(sessionId) ?? '')
+      return !prev
+    })
+  }
+
+  const confirmRewrite = async () => {
+    if (rewriteBusy) return
+    const tavern = sessions.tavern
+    if (tavern === undefined) return
+    const guidance = rewriteGuidance.trim()
+    if (guidance !== '') lastDockRewriteGuidance.set(sessionId, guidance)
+    else lastDockRewriteGuidance.delete(sessionId)
+    setRewriteBusy(true)
+    setRewriteFeedback(null)
+    try {
+      const mvu = await tavernApi.getMvu(sessionId)
+      const floors = mvu.recentFloors ?? []
+      let assistantFloor: (typeof floors)[number] | undefined
+      for (let i = floors.length - 1; i >= 0; i -= 1) {
+        const floorItem = floors[i]
+        if (floorItem !== undefined && floorItem.role === 'assistant') {
+          assistantFloor = floorItem
+          break
+        }
+      }
+      if (assistantFloor === undefined) {
+        setRewriteFeedback(t('composerBar.noAssistantFloor'))
+        return
+      }
+      const result = await tavern.regenerateSwipe({
+        sessionId,
+        targetSeq: assistantFloor.seq,
+        ...(guidance !== '' ? { guidance } : {}),
+      })
+      if (!result.ok) {
+        setRewriteFeedback(result.error.message)
+        return
+      }
+      setRewriteOpen(false)
+      setSlashFeedback(null)
+    } catch (error: unknown) {
+      setRewriteFeedback(error instanceof Error ? error.message : String(error))
+    } finally {
+      setRewriteBusy(false)
+    }
+  }
+
+  const exportStory = async () => {
+    if (exportBusy) return
+    setMoreOpen(false)
+    setExportBusy(true)
+    setSlashFeedback(null)
+    try {
+      const { filename, markdown } = await tavernApi.exportStory(sessionId)
+      const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' })
+      const url = URL.createObjectURL(blob)
+      const anchor = document.createElement('a')
+      anchor.href = url
+      anchor.download = filename
+      anchor.click()
+      URL.revokeObjectURL(url)
+    } catch (error: unknown) {
+      setSlashFeedback(t('headerActions.exportFailed', { error: error instanceof Error ? error.message : String(error) }))
+    } finally {
+      setExportBusy(false)
+    }
+  }
+
   const hasDockContent = publishedHere.length > 0
     || (!isCreatorMode && items.length > 0)
     || slashFeedback !== null
-  if (!hasDockContent) return null
+  if (!hasDockContent && !showActionBar) return null
 
   return (
     <div className={css.dockStrip}>
+      {showActionBar && (
+        <div className={css.dockStrip} data-testid="tavern-composer-action-bar">
+          <button
+            type="button"
+            className={`${css.dockPill} ${css.dockPillAccent}`}
+            disabled={candBusy}
+            onClick={() => { void generateCandidates() }}
+          >
+            {t('composerBar.genCandidates')}
+          </button>
+          <button
+            type="button"
+            className={css.dockPill}
+            disabled={rewriteBusy}
+            aria-expanded={rewriteOpen}
+            onClick={toggleRewrite}
+          >
+            {t('composerBar.regenBody')}
+          </button>
+          <button
+            type="button"
+            className={css.dockPill}
+            aria-expanded={moreOpen}
+            aria-haspopup="menu"
+            onClick={() => { setMoreOpen(prev => !prev) }}
+          >
+            {t('composerBar.more')}
+          </button>
+          {moreOpen && (
+            <div className={css.statusCallout} role="menu" style={{ display: 'flex', gap: '6px' }}>
+              <button
+                type="button"
+                role="menuitem"
+                className={css.dockPill}
+                onClick={() => { setMoreOpen(false); openMvu(sessionId) }}
+              >
+                {t('headerActions.tavernStatus')}
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className={css.dockPill}
+                disabled={exportBusy}
+                onClick={() => { void exportStory() }}
+              >
+                {t('headerActions.exportStory')}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
       {publishedHere.map(sc => (
         <span key={sc.workspaceId} className={css.dockPublishGroup}>
           {playScenario !== undefined && (
@@ -571,6 +719,41 @@ export function TavernComposerDock({
         </button>
       ))}
       {slashFeedback !== null && <span className={css.statusLine}>{slashFeedback}</span>}
+      {showActionBar && rewriteOpen && (
+        <div data-testid="composer-rewrite-card" className={css.candidatesPanel}>
+          <div className={css.candidatesPanelHeader}>
+            <span className={css.candidatesPanelTitle}>{t('composerBar.rewriteTitle')}</span>
+            <span className={css.statusLine}>{t('composerBar.rewriteHint')}</span>
+          </div>
+          <textarea
+            className={css.textarea}
+            value={rewriteGuidance}
+            onChange={(e) => { setRewriteGuidance(e.target.value) }}
+            aria-label={t('composerBar.rewritePlaceholder')}
+            placeholder={t('composerBar.rewritePlaceholder')}
+            disabled={rewriteBusy}
+          />
+          {rewriteFeedback !== null && <span className={css.errorLine} role="status">{rewriteFeedback}</span>}
+          <div className={css.row}>
+            <button
+              type="button"
+              className={`${css.btn} ${css.btnPrimary}`}
+              disabled={rewriteBusy}
+              onClick={() => { void confirmRewrite() }}
+            >
+              {t('composerBar.rewriteConfirm')}
+            </button>
+            <button
+              type="button"
+              className={css.btn}
+              disabled={rewriteBusy}
+              onClick={() => { setRewriteOpen(false); setRewriteFeedback(null) }}
+            >
+              {t('scenario.cancel')}
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

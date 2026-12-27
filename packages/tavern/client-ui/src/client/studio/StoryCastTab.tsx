@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-locale/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type {
@@ -19,6 +19,8 @@ export interface StoryCastTabProps {
   readonly onReload: () => Promise<void>
   readonly onStatus: (msg: string) => void
   readonly onError: (msg: string) => void
+  readonly focusScriptId?: string | undefined
+  readonly onQuoteResource?: ((refText: string) => void) | undefined
 }
 
 /** The memory kinds the server accepts. */
@@ -41,7 +43,7 @@ function emptyCastForm(): Record<CastField, string> {
 
 /** 长篇剧本分块游标、剧情记忆摘要（含 Host AI 辅助）与 NPC 档案页签。 */
 export function StoryCastTab({
-  sessionId, scripts, memories, cast, t, onReload, onStatus, onError,
+  sessionId, scripts, memories, cast, t, onReload, onStatus, onError, focusScriptId, onQuoteResource,
 }: StoryCastTabProps): ReactNode {
   const [scriptTitle, setScriptTitle] = useState('')
   const [scriptText, setScriptText] = useState('')
@@ -60,6 +62,15 @@ export function StoryCastTab({
   const [secretDrafts, setSecretDrafts] = useState<Record<string, string | undefined>>({})
   const [expandedMemoryIds, setExpandedMemoryIds] = useState<Set<string>>(() => new Set())
   const [busy, setBusy] = useState(false)
+  const lastFocusedScriptRef = useRef<string | undefined>(undefined)
+
+  useEffect(() => {
+    if (focusScriptId === undefined || focusScriptId === '' || focusScriptId === lastFocusedScriptRef.current) return
+    const target = scripts.find(s => s.id === focusScriptId)
+    if (target === undefined) return
+    lastFocusedScriptRef.current = focusScriptId
+    openScriptChunks(target)
+  }, [focusScriptId, scripts])
 
   useEffect(() => {
     if (inspectScript === null) return
@@ -414,6 +425,19 @@ export function StoryCastTab({
                 >
                   {t('story.viewChunks')}
                 </button>
+                {onQuoteResource !== undefined && (
+                  <button
+                    type="button"
+                    className={css.btn}
+                    disabled={busy}
+                    onClick={() => {
+                      onQuoteResource(`@script("${sc.title}", id=${sc.id})`)
+                      onStatus(t('studio.quotedSuccess'))
+                    }}
+                  >
+                    {t('studio.quoteInChat')}
+                  </button>
+                )}
               </div>
               <div className={css.row}>
                 <input

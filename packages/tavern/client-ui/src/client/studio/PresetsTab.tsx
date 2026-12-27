@@ -16,6 +16,8 @@ export interface PresetsTabProps {
   readonly onReload: () => Promise<void>
   readonly onStatus: (msg: string) => void
   readonly onError: (msg: string) => void
+  readonly focusPresetId?: string | undefined
+  readonly onQuoteResource?: ((refText: string) => void) | undefined
 }
 
 /** The main prompt identifier a preset must keep for its editable content. */
@@ -177,7 +179,9 @@ function buildSampling(input: {
 }
 
 /** 采样参数与 System/Main 提示词预设、可视化 Prompt 编排及 JSON 导入导出页签。 */
-export function PresetsTab({ presets, t, onReload, onStatus, onError }: PresetsTabProps): ReactNode {
+export function PresetsTab({
+  presets, t, onReload, onStatus, onError, focusPresetId, onQuoteResource,
+}: PresetsTabProps): ReactNode {
   const importInputRef = useRef<HTMLInputElement | null>(null)
   const [name, setName] = useState('')
   const [temperature, setTemperature] = useState('0.8')
@@ -197,6 +201,7 @@ export function PresetsTab({ presets, t, onReload, onStatus, onError }: PresetsT
   const [customBlocks, setCustomBlocks] = useState<TavernPresetPromptItem[] | null>(null)
   const [wideManagerOpen, setWideManagerOpen] = useState(false)
   const [busy, setBusy] = useState(false)
+  const lastFocusedPresetRef = useRef<string | undefined>(undefined)
 
   useEffect(() => {
     if (!wideManagerOpen) return
@@ -235,6 +240,14 @@ export function PresetsTab({ presets, t, onReload, onStatus, onError }: PresetsT
     setWiScanDepth(preset.wiScanDepth === undefined ? '' : String(preset.wiScanDepth))
     setWiRecursive(preset.wiRecursive === true)
   }
+
+  useEffect(() => {
+    if (focusPresetId === undefined || focusPresetId === '' || focusPresetId === lastFocusedPresetRef.current) return
+    const target = presets.find(p => p.id === focusPresetId)
+    if (target === undefined) return
+    lastFocusedPresetRef.current = focusPresetId
+    startEdit(target)
+  }, [focusPresetId, presets])
 
   const cancelEdit = () => {
     setEditing(null)
@@ -661,6 +674,19 @@ export function PresetsTab({ presets, t, onReload, onStatus, onError }: PresetsT
           >
             {t('presets.edit')}
           </button>
+          {onQuoteResource !== undefined && (
+            <button
+              type="button"
+              className={css.btn}
+              disabled={busy}
+              onClick={() => {
+                onQuoteResource(`@preset("${preset.name}", id=${preset.id})`)
+                onStatus(t('studio.quotedSuccess'))
+              }}
+            >
+              {t('studio.quoteInChat')}
+            </button>
+          )}
           <button
             type="button"
             className={css.btn}

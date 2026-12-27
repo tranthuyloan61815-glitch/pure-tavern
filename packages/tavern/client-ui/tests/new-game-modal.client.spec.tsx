@@ -25,7 +25,9 @@ const standardProps = {
   useSession: unusedHook, useProjection: unusedHook, useConversation: unusedHook, useInput: unusedHook,
   useChat: unusedHook, useTrajectory: unusedHook, usePanelInfo: unusedHook, useSessionStatus: unusedHook,
   useSessionRetainInfo: unusedHook, useResource: unusedHook, useWorkspaces: unusedHook,
-  useSessions: ((selector: (s: unknown) => unknown) => selector({ ids: [], byId: {}, phase: 'ready' })) as never,
+  useSessions: ((selector: (s: unknown) => unknown) => selector({
+    ids: [], byId: {}, phase: 'ready',
+  })) as never,
 }
 
 function summary(overrides: Partial<TavernCardSummary> & Pick<TavernCardSummary, 'cardId' | 'name'>): TavernCardSummary {
@@ -48,8 +50,13 @@ function fullCard(overrides: Partial<TavernCardRecord> & Pick<TavernCardRecord, 
   }
 }
 
-function scenario(overrides: Partial<TavernScenarioProfile> & Pick<TavernScenarioProfile, 'workspaceId' | 'title'>): TavernScenarioProfile {
-  return { synopsis: '', directory: '/tmp/' + overrides.workspaceId, worldInfoIds: [], regexIds: [], createdAt: 0, updatedAt: 1, ...overrides }
+function scenario(
+  overrides: Partial<TavernScenarioProfile> & Pick<TavernScenarioProfile, 'workspaceId' | 'title'>,
+): TavernScenarioProfile {
+  return {
+    synopsis: '', directory: '/tmp/' + overrides.workspaceId, worldInfoIds: [], regexIds: [],
+    createdAt: 0, updatedAt: 1, ...overrides,
+  }
 }
 
 describe('TavernNewGameButton and TavernNewGameOverlay', () => {
@@ -236,5 +243,97 @@ describe('TavernNewGameButton and TavernNewGameOverlay', () => {
 
     fireEvent.keyDown(cardTab, { key: 'ArrowLeft' })
     expect(scenarioTab.getAttribute('aria-selected')).toBe('true')
+  })
+
+  it('renders the dual-mode sidebar dock and switches between play and card CTAs', () => {
+    const onOpenNewGame = vi.fn()
+    const onModeChange = vi.fn()
+    const onOpenCardWorkbench = vi.fn()
+    const view = render(
+      <TavernNewGameButton
+        {...standardProps}
+        wide
+        onOpenNewGame={onOpenNewGame}
+        onModeChange={onModeChange}
+        onOpenCardWorkbench={onOpenCardWorkbench}
+        t={t}
+      />,
+    )
+    expect(view.getByRole('tablist', { name: '酒馆模式切换' })).toBeDefined()
+    expect(view.getByRole('tab', { name: '游玩' }).getAttribute('aria-selected')).toBe('true')
+    expect(view.getByRole('tab', { name: '卡片' }).getAttribute('aria-selected')).toBe('false')
+    fireEvent.click(view.getByText('+ 选择人物卡·新开游玩'))
+    expect(onOpenNewGame).toHaveBeenCalledTimes(1)
+    expect(onOpenCardWorkbench).not.toHaveBeenCalled()
+
+    fireEvent.click(view.getByRole('tab', { name: '卡片' }))
+    expect(onModeChange).toHaveBeenCalledWith('card')
+    expect(view.getByRole('tab', { name: '卡片' }).getAttribute('aria-selected')).toBe('true')
+    fireEvent.click(view.getByText('+ 新建卡片工作台对话'))
+    expect(onOpenCardWorkbench).toHaveBeenCalledTimes(1)
+    expect(onOpenNewGame).toHaveBeenCalledTimes(1)
+  })
+
+  it('renders the single legacy button in compact mode without the mode switcher', () => {
+    const onOpenNewGame = vi.fn()
+    const onModeChange = vi.fn()
+    const onOpenCardWorkbench = vi.fn()
+    const view = render(
+      <TavernNewGameButton
+        {...standardProps}
+        wide={false}
+        onOpenNewGame={onOpenNewGame}
+        onModeChange={onModeChange}
+        onOpenCardWorkbench={onOpenCardWorkbench}
+        t={t}
+      />,
+    )
+    expect(view.queryByRole('tablist')).toBeNull()
+    expect(view.queryByText('新开局')).toBeNull()
+    fireEvent.click(view.getByLabelText('新开局'))
+    expect(onOpenNewGame).toHaveBeenCalledTimes(1)
+    expect(onModeChange).not.toHaveBeenCalled()
+    expect(onOpenCardWorkbench).not.toHaveBeenCalled()
+  })
+
+  it('filters the card picker by name, creator, and tags', async () => {
+    const cards = [
+      summary({ cardId: 'c1', name: '伊丽丝', creator: '月见', tags: ['吸血鬼'] }),
+      summary({ cardId: 'c2', name: '林见深', creator: '星河', tags: ['赛博'] }),
+      summary({ cardId: 'c3', name: '艾拉', creator: '风铃', tags: ['奇幻'] }),
+    ]
+    const card = fullCard({ cardId: 'c1', name: '伊丽丝' })
+    vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response(JSON.stringify({ card }), { status: 200 }))))
+    render(
+      <TavernNewGameOverlay
+        useOpen={bindSnapshotSelector(createSnapshotStore(true))}
+        useScenarios={bindSnapshotSelector(createSnapshotStore([]))}
+        useCards={bindSnapshotSelector(createSnapshotStore(cards))}
+        sessions={{}}
+        onClose={vi.fn()}
+        onStartScenario={vi.fn(async () => {})}
+        onStartCard={vi.fn(async () => {})}
+        onOpenLibrary={vi.fn()}
+        onCardsChanged={vi.fn(async () => {})}
+        t={t}
+      />,
+    )
+    const search = document.querySelector('input[aria-label="搜索角色名、作者或标签…"]')!
+    expect(document.body.textContent).toContain('伊丽丝')
+    expect(document.body.textContent).toContain('林见深')
+    expect(document.body.textContent).toContain('艾拉')
+
+    fireEvent.change(search, { target: { value: '赛博' } })
+    expect(document.body.textContent).not.toContain('伊丽丝')
+    expect(document.body.textContent).not.toContain('艾拉')
+    expect(document.body.textContent).toContain('林见深')
+
+    fireEvent.change(search, { target: { value: '月见' } })
+    expect(document.body.textContent).toContain('伊丽丝')
+    expect(document.body.textContent).not.toContain('林见深')
+
+    fireEvent.change(search, { target: { value: '不存在' } })
+    expect(document.body.textContent).toContain('暂无匹配的角色卡')
+    await waitFor(() => { expect(document.body.textContent).toContain('开场白预览') })
   })
 })

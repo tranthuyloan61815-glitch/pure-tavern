@@ -15,6 +15,9 @@ export interface CardsTabProps {
   readonly onReload: () => Promise<void>
   readonly onStatus: (msg: string) => void
   readonly onError: (msg: string) => void
+  readonly focusCardId?: string | undefined
+  readonly onQuoteResource?: ((refText: string) => void) | undefined
+  readonly autoRefreshToken?: number | undefined
 }
 
 /** The card fields the inline and wide editors hold. */
@@ -114,10 +117,14 @@ async function toPngBytes(file: File): Promise<Uint8Array> {
 /** 角色卡图库、新建、头像更换、PNG/JSON/CHARX 导入导出、搜索筛选与会话绑定页签。 */
 export function CardsTab({
   sessionId, sessions, cards, t, onReload, onStatus, onError,
+  focusCardId, onQuoteResource, autoRefreshToken,
 }: CardsTabProps): ReactNode {
   const cardInputRef = useRef<HTMLInputElement | null>(null)
   const chatInputRef = useRef<HTMLInputElement | null>(null)
   const avatarInputRef = useRef<HTMLInputElement | null>(null)
+  const lastFocusedCardRef = useRef<string | undefined>(undefined)
+  const lastRefreshTokenRef = useRef<number | undefined>(autoRefreshToken)
+  const formDirtyRef = useRef(false)
   const [busy, setBusy] = useState(false)
   const [editingCard, setEditingCard] = useState<TavernCardRecord | null>(null)
   const [creatingNew, setCreatingNew] = useState(false)
@@ -125,6 +132,7 @@ export function CardsTab({
   const [cardForm, setCardForm] = useState<CardForm | null>(null)
   const [searchQuery, setSearchQuery] = useState('')
   const [selectedTag, setSelectedTag] = useState<string | null>(null)
+  const [showAllTags, setShowAllTags] = useState(false)
   const [avatarRevs, setAvatarRevs] = useState<Record<string, number>>({})
 
   const allTags = useMemo(() => {
@@ -164,8 +172,14 @@ export function CardsTab({
   }, [cards, deferredSearch, selectedTag])
 
   const setCardField = <K extends keyof CardForm>(field: K, value: CardForm[K]) => {
+    formDirtyRef.current = true
     /* v8 ignore next -- the inputs unmount when the form closes, so prev is never null */
     setCardForm(prev => (prev === null ? prev : { ...prev, [field]: value }))
+  }
+
+  const setGreetings = (form: CardForm, greetings: readonly string[]) => {
+    formDirtyRef.current = true
+    setCardForm({ ...form, greetings })
   }
 
   const startEditCard = async (cardId: string) => {
@@ -175,6 +189,7 @@ export function CardsTab({
       setCreatingNew(false)
       setEditingCard(full)
       setCardForm(cardToForm(full))
+      formDirtyRef.current = false
     } catch (error: unknown) {
       onError(error instanceof Error ? error.message : String(error))
     } finally {
@@ -182,10 +197,25 @@ export function CardsTab({
     }
   }
 
+  useEffect(() => {
+    if (focusCardId === undefined || focusCardId === '' || focusCardId === lastFocusedCardRef.current) return
+    if (!cards.some(c => c.cardId === focusCardId)) return
+    lastFocusedCardRef.current = focusCardId
+    void startEditCard(focusCardId)
+  }, [focusCardId, cards])
+
+  useEffect(() => {
+    if (autoRefreshToken === undefined || autoRefreshToken === lastRefreshTokenRef.current) return
+    lastRefreshTokenRef.current = autoRefreshToken
+    const cardId = formDirtyRef.current || creatingNew ? null : editingCard?.cardId ?? null
+    if (cardId !== null) void startEditCard(cardId)
+  }, [autoRefreshToken])
+
   const startCreateCard = () => {
     setEditingCard(null)
     setCreatingNew(true)
     setCardForm(emptyCardForm())
+    formDirtyRef.current = true
   }
 
   const cancelEditCard = () => {
@@ -193,6 +223,7 @@ export function CardsTab({
     setCreatingNew(false)
     setWideEditor(false)
     setCardForm(null)
+    formDirtyRef.current = false
   }
 
   const saveCard = async (targetCard: TavernCardRecord | null, form: CardForm) => {
@@ -368,9 +399,27 @@ export function CardsTab({
     }
   }
 
+  const renderQuoteButton = (name: string, cardId: string): ReactNode => {
+    if (onQuoteResource === undefined) return null
+    return (
+      <button
+        type="button"
+        className={css.btn}
+        disabled={busy}
+        onClick={() => {
+          onQuoteResource(`@card("${name}", id=${cardId})`)
+          onStatus(t('studio.quotedSuccess'))
+        }}
+      >
+        {t('studio.quoteInChat')}
+      </button>
+    )
+  }
+
   const renderCardEditorFields = (form: CardForm, twoColumn: boolean): ReactNode => {
-    const leftFields = (
+    const basicFields = (
       <div className={css.section}>
+        <div className={css.sectionTitle}>{t('studio.basicInfo')}</div>
         {editingCard !== null && (
           <div className={css.row}>
             {editingCard.hasAvatar
@@ -398,9 +447,21 @@ export function CardsTab({
             </button>
           </div>
         )}
-        <input type="text" className={css.input} value={form.name} onChange={(e) => { setCardField('name', e.target.value) }} aria-label={t('cards.name')} placeholder={t('cards.name')} />
-        <input type="text" className={css.input} value={form.creator} onChange={(e) => { setCardField('creator', e.target.value) }} aria-label={t('cards.creator')} placeholder={t('cards.creator')} />
-        <input type="text" className={css.input} value={form.tags} onChange={(e) => { setCardField('tags', e.target.value) }} aria-label={t('cards.tags')} placeholder={t('cards.tags')} />
+        <input
+          type="text" className={css.input} value={form.name}
+          onChange={(e) => { setCardField('name', e.target.value) }}
+          aria-label={t('cards.name')} placeholder={t('cards.name')}
+        />
+        <input
+          type="text" className={css.input} value={form.creator}
+          onChange={(e) => { setCardField('creator', e.target.value) }}
+          aria-label={t('cards.creator')} placeholder={t('cards.creator')}
+        />
+        <input
+          type="text" className={css.input} value={form.tags}
+          onChange={(e) => { setCardField('tags', e.target.value) }}
+          aria-label={t('cards.tags')} placeholder={t('cards.tags')}
+        />
         {form.greetings.map((greeting, index) => (
           <div key={index} className={css.row}>
             <textarea
@@ -408,7 +469,7 @@ export function CardsTab({
               value={greeting}
               onChange={(e) => {
                 const value = e.target.value
-                setCardForm({ ...form, greetings: form.greetings.map((g, i) => (i === index ? value : g)) })
+                setGreetings(form, form.greetings.map((g, i) => (i === index ? value : g)))
               }}
               aria-label={`${t('cards.greetings')} ${index + 1}`}
               placeholder={t('cards.greetings')}
@@ -418,32 +479,71 @@ export function CardsTab({
                 type="button"
                 className={css.btn}
                 disabled={busy}
-                onClick={() => { setCardForm({ ...form, greetings: form.greetings.filter((_, i) => i !== index) }) }}
+                onClick={() => { setGreetings(form, form.greetings.filter((_, i) => i !== index)) }}
               >
                 {t('cards.removeGreeting')}
               </button>
             )}
           </div>
         ))}
-        <button type="button" className={css.btn} disabled={busy} onClick={() => { setCardForm({ ...form, greetings: [...form.greetings, ''] }) }}>
+        <button type="button" className={css.btn} disabled={busy} onClick={() => { setGreetings(form, [...form.greetings, '']) }}>
           {t('cards.addGreeting')}
         </button>
       </div>
     )
-    const rightFields = (
+    const designFields = (
       <div className={css.section}>
-        <textarea className={css.textarea} value={form.description} onChange={(e) => { setCardField('description', e.target.value) }} aria-label={t('cards.description')} placeholder={t('cards.description')} />
-        <input type="text" className={css.input} value={form.personality} onChange={(e) => { setCardField('personality', e.target.value) }} aria-label={t('cards.personality')} placeholder={t('cards.personality')} />
-        <input type="text" className={css.input} value={form.scenario} onChange={(e) => { setCardField('scenario', e.target.value) }} aria-label={t('cards.scenario')} placeholder={t('cards.scenario')} />
-        <textarea className={css.textarea} value={form.systemPrompt} onChange={(e) => { setCardField('systemPrompt', e.target.value) }} aria-label={t('cards.systemPrompt')} placeholder={t('cards.systemPrompt')} />
-        <textarea className={css.textarea} value={form.postHistory} onChange={(e) => { setCardField('postHistory', e.target.value) }} aria-label={t('cards.postHistory')} placeholder={t('cards.postHistory')} />
-        <textarea className={css.textarea} value={form.mesExample} onChange={(e) => { setCardField('mesExample', e.target.value) }} aria-label={t('cards.mesExample')} placeholder={t('cards.mesExample')} />
-        <textarea className={css.textarea} value={form.creatorNotes} onChange={(e) => { setCardField('creatorNotes', e.target.value) }} aria-label={t('cards.creatorNotes')} placeholder={t('cards.creatorNotes')} />
+        <div className={css.sectionTitle}>{t('studio.characterDesign')}</div>
+        <textarea
+          className={css.textarea} value={form.description}
+          onChange={(e) => { setCardField('description', e.target.value) }}
+          aria-label={t('cards.description')} placeholder={t('cards.description')}
+        />
+        <input
+          type="text" className={css.input} value={form.personality}
+          onChange={(e) => { setCardField('personality', e.target.value) }}
+          aria-label={t('cards.personality')} placeholder={t('cards.personality')}
+        />
+        <input
+          type="text" className={css.input} value={form.scenario}
+          onChange={(e) => { setCardField('scenario', e.target.value) }}
+          aria-label={t('cards.scenario')} placeholder={t('cards.scenario')}
+        />
+        <textarea
+          className={css.textarea} value={form.creatorNotes}
+          onChange={(e) => { setCardField('creatorNotes', e.target.value) }}
+          aria-label={t('cards.creatorNotes')} placeholder={t('cards.creatorNotes')}
+        />
       </div>
     )
+    const advancedFields = (
+      <details open className={css.detailsDisclosure}>
+        <summary className={css.detailsSummary}>{t('studio.advancedPrompts')}</summary>
+        <textarea
+          className={css.textarea} value={form.systemPrompt}
+          onChange={(e) => { setCardField('systemPrompt', e.target.value) }}
+          aria-label={t('cards.systemPrompt')} placeholder={t('cards.systemPrompt')}
+        />
+        <textarea
+          className={css.textarea} value={form.postHistory}
+          onChange={(e) => { setCardField('postHistory', e.target.value) }}
+          aria-label={t('cards.postHistory')} placeholder={t('cards.postHistory')}
+        />
+        <textarea
+          className={css.textarea} value={form.mesExample}
+          onChange={(e) => { setCardField('mesExample', e.target.value) }}
+          aria-label={t('cards.mesExample')} placeholder={t('cards.mesExample')}
+        />
+      </details>
+    )
     return twoColumn
-      ? <div className={css.wideTwoCol}>{leftFields}{rightFields}</div>
-      : <>{leftFields}{rightFields}</>
+      ? (
+        <div className={css.wideTwoCol}>
+          <div className={css.section}>{basicFields}{advancedFields}</div>
+          {designFields}
+        </div>
+      )
+      : <>{basicFields}{designFields}{advancedFields}</>
   }
 
   const editorTitle = creatingNew ? t('cards.createTitle') : t('cards.edit')
@@ -454,13 +554,17 @@ export function CardsTab({
         <div className={css.section}>
           <div className={css.row}>
             <div className={css.sectionTitle}>{editorTitle}</div>
+            {editingCard !== null && renderQuoteButton(editingCard.name, editingCard.cardId)}
             <button type="button" className={css.btn} disabled={busy} onClick={() => { setWideEditor(true) }}>
               {t('cards.wideEdit')}
             </button>
           </div>
           {renderCardEditorFields(cardForm, false)}
           <div className={css.row}>
-            <button type="button" className={`${css.btn} ${css.btnPrimary}`} disabled={busy} onClick={() => { void saveCard(editingCard, cardForm) }}>
+            <button
+              type="button" className={`${css.btn} ${css.btnPrimary}`} disabled={busy}
+              onClick={() => { void saveCard(editingCard, cardForm) }}
+            >
               {t('cards.saveEdit')}
             </button>
             <button type="button" className={css.btn} disabled={busy} onClick={cancelEditCard}>
@@ -475,6 +579,7 @@ export function CardsTab({
             <div className={css.wideModalHeader}>
               <div className={css.wideModalTitle}>{editorTitle}</div>
               <div className={css.row}>
+                {editingCard !== null && renderQuoteButton(editingCard.name, editingCard.cardId)}
                 <button type="button" className={css.btn} onClick={() => { setWideEditor(false) }}>
                   {t('cards.closeWide')}
                 </button>
@@ -490,7 +595,10 @@ export function CardsTab({
               <button type="button" className={css.btn} disabled={busy} onClick={cancelEditCard}>
                 {t('cards.cancelEdit')}
               </button>
-              <button type="button" className={`${css.btn} ${css.btnPrimary}`} disabled={busy} onClick={() => { void saveCard(editingCard, cardForm) }}>
+              <button
+                type="button" className={`${css.btn} ${css.btnPrimary}`} disabled={busy}
+                onClick={() => { void saveCard(editingCard, cardForm) }}
+              >
                 {t('cards.saveEdit')}
               </button>
             </div>
@@ -564,7 +672,7 @@ export function CardsTab({
                 >
                   {t('cards.allTags')}
                 </button>
-                {allTags.map(tag => (
+                {(showAllTags ? allTags : allTags.slice(0, 10)).map(tag => (
                   <button
                     key={tag}
                     type="button"
@@ -574,6 +682,17 @@ export function CardsTab({
                     {tag}
                   </button>
                 ))}
+                {allTags.length > 10 && (
+                  <button
+                    type="button"
+                    className={css.tagFilterBtn}
+                    title={t('cards.tags')}
+                    aria-label={t('cards.tags')}
+                    onClick={() => { setShowAllTags(prev => !prev) }}
+                  >
+                    {showAllTags ? '−' : `+${allTags.length - 10}`}
+                  </button>
+                )}
               </div>
             )}
           </>
@@ -667,6 +786,7 @@ export function CardsTab({
               >
                 {t('cards.edit')}
               </button>
+              {renderQuoteButton(card.name, card.cardId)}
             </div>
           ))}
       </div>

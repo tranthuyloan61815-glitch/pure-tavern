@@ -15,32 +15,82 @@ import type { TAVERN_UI_NS } from './locales.ts'
 import { isDefaultWorkshopPath } from './TavernScenariosPage.tsx'
 import css from './tavern-ui.module.css'
 
+const NEW_GAME_STAR_PATH = 'M8 2.2L9.4 6.4L13.8 6.8L10.4 9.6L11.5 13.9L8 11.5L4.5 13.9L5.6 9.6L2.2 6.8L6.6 6.4L8 2.2Z'
+
+/** 侧栏双模式：游玩与卡片工作台。 */
+export type TavernSidebarMode = 'play' | 'card'
+
 /** 侧栏「新开局」HOC 包装组件的注入参数。 */
 export interface TavernNewGameButtonInjected {
   readonly onOpenNewGame: () => void
+  readonly mode?: TavernSidebarMode | undefined
+  readonly onModeChange?: ((mode: TavernSidebarMode) => void) | undefined
+  readonly onOpenCardWorkbench?: (() => void) | undefined
 }
 
 /**
  * 侧栏新开局按钮：替换原生「新会话」（sidebar.session.action HOC 槽位）。
  * 原生按钮会直接创建不带剧本/角色卡的空白会话，不符合酒馆开局逻辑。
+ * 宿主传入 mode/onModeChange/onOpenCardWorkbench 时启用宽屏双模式顶栏。
  */
 export function TavernNewGameButton({
   wide,
   onOpenNewGame,
+  mode = 'play',
+  onModeChange,
+  onOpenCardWorkbench,
   t,
 }: PropsRuntime<'sidebar.session.action'> & InjectFace<TavernNewGameButtonInjected> & PropsLocale<typeof TAVERN_UI_NS>): ReactNode {
+  const [currentMode, setCurrentMode] = useState<TavernSidebarMode>(mode)
+  useEffect(() => { setCurrentMode(mode) }, [mode])
+
+  if (!wide || onModeChange === undefined || onOpenCardWorkbench === undefined) {
+    return (
+      <button
+        type="button"
+        className={css.newGameSidebarBtn}
+        aria-label={t('newGame.button')}
+        onClick={onOpenNewGame}
+      >
+        <svg width={wide ? 14 : 18} height={wide ? 14 : 18} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <path d={NEW_GAME_STAR_PATH} stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
+        </svg>
+        {wide && <span>{t('newGame.button')}</span>}
+      </button>
+    )
+  }
+
   return (
-    <button
-      type="button"
-      className={css.newGameSidebarBtn}
-      aria-label={t('newGame.button')}
-      onClick={onOpenNewGame}
-    >
-      <svg width={wide ? 14 : 18} height={wide ? 14 : 18} viewBox="0 0 16 16" fill="none" aria-hidden="true">
-        <path d="M8 2.2L9.4 6.4L13.8 6.8L10.4 9.6L11.5 13.9L8 11.5L4.5 13.9L5.6 9.6L2.2 6.8L6.6 6.4L8 2.2Z" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
-      </svg>
-      {wide && <span>{t('newGame.button')}</span>}
-    </button>
+    <div className={css.dualModeDock} data-tavern-mode={currentMode}>
+      <div className={css.dualModeSwitch} role="tablist" aria-label={t('dualMode.switcherAria')}>
+        {(['play', 'card'] as const).map(item => (
+          <button
+            key={item}
+            type="button"
+            role="tab"
+            className={css.tabBtn}
+            aria-selected={currentMode === item}
+            data-active={currentMode === item}
+            onClick={() => {
+              setCurrentMode(item)
+              onModeChange(item)
+            }}
+          >
+            {t(item === 'play' ? 'dualMode.play' : 'dualMode.card')}
+          </button>
+        ))}
+      </div>
+      <button
+        type="button"
+        className={css.newGameSidebarBtn}
+        onClick={currentMode === 'play' ? onOpenNewGame : onOpenCardWorkbench}
+      >
+        <svg width={14} height={14} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <path d={NEW_GAME_STAR_PATH} stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
+        </svg>
+        <span>{t(currentMode === 'play' ? 'dualMode.newPlayCta' : 'dualMode.newCardCta')}</span>
+      </button>
+    </div>
   )
 }
 
@@ -86,6 +136,7 @@ export function TavernNewGameOverlay({
   }, [scenarios])
 
   const [tab, setTab] = useState<'scenario' | 'card'>('scenario')
+  const [cardSearch, setCardSearch] = useState('')
   const [selectedWsId, setSelectedWsId] = useState<string>('')
   const [selectedCardId, setSelectedCardId] = useState<string>('')
   const [fullCard, setFullCard] = useState<TavernCardRecord | null>(null)
@@ -178,6 +229,11 @@ export function TavernNewGameOverlay({
   }
 
   const selectedScenario = scenarioEntries.find(s => s.workspaceId === selectedWsId)
+  const cardQuery = cardSearch.trim().toLowerCase()
+  const filteredCards = cardQuery === ''
+    ? cards
+    : cards.filter(card => [card.name, card.creator, ...card.tags]
+      .some(value => value.toLowerCase().includes(cardQuery)))
   const greetings = fullCard?.greetings ?? []
   const clampedGreetingIdx = greetings.length === 0 ? 0 : Math.min(greetingIndex, greetings.length - 1)
   const rawPreviewGreeting = greetings[clampedGreetingIdx] ?? ''
@@ -209,7 +265,11 @@ export function TavernNewGameOverlay({
             type="button"
             variant="primary"
             disabled={busy || fullCard === null || sessions.tavern === undefined}
-            onClick={() => { if (fullCard !== null) void runStart(() => onStartCard(fullCard, clampedGreetingIdx, userName.trim() || t('status.defaultPlayerName'))) }}
+            onClick={() => {
+              if (fullCard !== null) {
+                void runStart(() => onStartCard(fullCard, clampedGreetingIdx, userName.trim() || t('status.defaultPlayerName')))
+              }
+            }}
           >
             {t('newGame.startCard')}
           </Button>
@@ -294,7 +354,12 @@ export function TavernNewGameOverlay({
                       onClick={() => { setSelectedWsId(sc.workspaceId) }}
                     >
                       {sc.defaultCardId !== undefined ? (
-                        <img src={tavernCardAvatarUrl(sc.defaultCardId)} alt="" className={css.avatar} onError={(e) => { e.currentTarget.style.visibility = 'hidden' }} />
+                        <img
+                          src={tavernCardAvatarUrl(sc.defaultCardId)}
+                          alt=""
+                          className={css.avatar}
+                          onError={(e) => { e.currentTarget.style.visibility = 'hidden' }}
+                        />
                       ) : (
                         <span className={css.avatarFallback} aria-hidden="true">
                           {sc.title.trim().slice(0, 1).toUpperCase() || t('scenariosPage.fallbackInitial')}
@@ -344,29 +409,42 @@ export function TavernNewGameOverlay({
               <div className={css.statusLine}>{t('quickstart.emptyCards')}</div>
             ) : (
               <div className={css.quickStartBody}>
-                <div className={css.quickStartList}>
-                  {cards.map(card => (
-                    <button
-                      key={card.cardId}
-                      type="button"
-                      className={css.quickStartCardItem}
-                      data-active={selectedCardId === card.cardId}
-                      aria-pressed={selectedCardId === card.cardId}
-                      onClick={() => { setSelectedCardId(card.cardId) }}
-                    >
-                      {card.hasAvatar ? (
-                        <img src={tavernCardAvatarUrl(card.cardId)} alt={card.name} className={css.avatar} />
-                      ) : (
-                        <span className={css.avatarFallback} aria-hidden="true">
-                          {card.name.trim().slice(0, 1).toUpperCase() || '?'}
-                        </span>
-                      )}
-                      <div className={css.cardInfo}>
-                        <div className={css.cardName}>{card.name}</div>
-                        <div className={css.cardPreview}>{card.creator || t('cards.greetingsCount', { count: card.greetingCount })}</div>
-                      </div>
-                    </button>
-                  ))}
+                <div className={css.cardPickerColumn}>
+                  <input
+                    type="search"
+                    className={css.input}
+                    value={cardSearch}
+                    onChange={(e) => { setCardSearch(e.target.value) }}
+                    placeholder={t('workbench.searchCards')}
+                    aria-label={t('workbench.searchCards')}
+                  />
+                  {filteredCards.length === 0 ? (
+                    <div className={css.statusLine}>{t('workbench.noCards')}</div>
+                  ) : (
+                    <div className={css.cardTileGrid}>
+                      {filteredCards.map(card => (
+                        <button
+                          key={card.cardId}
+                          type="button"
+                          className={css.cardTileItem}
+                          data-active={selectedCardId === card.cardId}
+                          aria-pressed={selectedCardId === card.cardId}
+                          onClick={() => { setSelectedCardId(card.cardId) }}
+                        >
+                          <span className={css.cardTileCover}>
+                            {card.hasAvatar ? (
+                              <img src={tavernCardAvatarUrl(card.cardId)} alt={card.name} className={css.cardTilePortrait} />
+                            ) : (
+                              <span className={css.cardTileMonogram} aria-hidden="true">
+                                {Array.from(card.name.trim())[0]?.toUpperCase() || '?'}
+                              </span>
+                            )}
+                          </span>
+                          <span className={css.cardTileTitle}>{card.name}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
                 <div className={css.quickStartPreview}>
                   {fullCard !== null && (
@@ -375,9 +453,27 @@ export function TavernNewGameOverlay({
                         <strong className={css.quickStartCardTitle}>{fullCard.name}</strong>
                         {greetings.length > 0 && (
                           <div className={css.row}>
-                            <button type="button" className={css.btn} disabled={clampedGreetingIdx <= 0} aria-label={t('quickstart.prevGreeting')} onClick={() => { setGreetingIndex(i => Math.max(0, i - 1)) }}>‹</button>
-                            <span className={css.fieldLabel}>{t('quickstart.greetingLabel', { index: clampedGreetingIdx + 1, total: greetings.length })}</span>
-                            <button type="button" className={css.btn} disabled={clampedGreetingIdx + 1 >= greetings.length} aria-label={t('quickstart.nextGreeting')} onClick={() => { setGreetingIndex(i => Math.min(greetings.length - 1, i + 1)) }}>›</button>
+                            <button
+                              type="button"
+                              className={css.btn}
+                              disabled={clampedGreetingIdx <= 0}
+                              aria-label={t('quickstart.prevGreeting')}
+                              onClick={() => { setGreetingIndex(i => Math.max(0, i - 1)) }}
+                            >
+                              ‹
+                            </button>
+                            <span className={css.fieldLabel}>
+                              {t('quickstart.greetingLabel', { index: clampedGreetingIdx + 1, total: greetings.length })}
+                            </span>
+                            <button
+                              type="button"
+                              className={css.btn}
+                              disabled={clampedGreetingIdx + 1 >= greetings.length}
+                              aria-label={t('quickstart.nextGreeting')}
+                              onClick={() => { setGreetingIndex(i => Math.min(greetings.length - 1, i + 1)) }}
+                            >
+                              ›
+                            </button>
                           </div>
                         )}
                       </div>

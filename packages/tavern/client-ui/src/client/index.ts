@@ -22,9 +22,11 @@ import type {
   TavernQuickReply,
   TavernScenarioProfile,
 } from '@deepseek-ai/dsh-tavern-asset-library/types'
+import './tavern-tokens.css'
 import { applyTavernThemeToDocument, tavernApi } from './api.ts'
 import { de, en, es, fr, ja, pt, ru, TAVERN_UI_NS, zh } from './locales.ts'
 import { TavernBrandMark, TavernMvuTitle, TavernSidebarBrandName, TavernStudioTitle } from './TavernBrandMark.tsx'
+import { TavernCardWorkbenchOverlay, type CardWorkbenchLaunchFocus } from './TavernCardWorkbenchModal.tsx'
 import { TavernComposerDock, TavernHeroOptions, TavernNextStepSuggestions, type TavernDockInjected } from './TavernDockControls.tsx'
 import { TavernMvuPanel, type TavernBackgroundModelOption, type TavernMvuInjected } from './TavernMvuPanel.tsx'
 import {
@@ -34,7 +36,8 @@ import {
   type TavernScenarioEditTarget,
 } from './TavernScenarioModal.tsx'
 import { TavernQuickStartOverlay, type TavernQuickStartTarget } from './TavernQuickStartModal.tsx'
-import { TavernNewGameButton, TavernNewGameOverlay } from './TavernNewGameModal.tsx'
+import { TavernNewGameButton, TavernNewGameOverlay, type TavernSidebarMode } from './TavernNewGameModal.tsx'
+import { TavernSessionHeaderActions } from './TavernSessionHeaderActions.tsx'
 import {
   SCENARIOS_PANEL_ID,
   TavernScenariosNavIcon,
@@ -63,7 +66,11 @@ const TAVERN_MVU_ID = '@deepseek-ai/dsh-tavern-client-ui/mvu'
 
 declare module '@deepseek-ai/dsh-client-ui-sidebar-right/client' {
   interface SidebarRightTabParamsMap {
-    'tavern-studio': { readonly tab?: TavernStudioSubTab | undefined; readonly sessionId?: SessionId | undefined }
+    'tavern-studio': {
+      readonly tab?: TavernStudioSubTab | undefined
+      readonly sessionId?: SessionId | undefined
+      readonly focusId?: string | undefined
+    }
     'tavern-mvu': { readonly sessionId?: SessionId | undefined }
   }
 }
@@ -166,6 +173,8 @@ export function apply(ctx: ClientContext): void {
   const scenarioEditTarget = createSnapshotStore<TavernScenarioEditTarget | null>(null)
   const quickStartTarget = createSnapshotStore<TavernQuickStartTarget | null>(null)
   const newGameOpen = createSnapshotStore<boolean>(false)
+  const cardWorkbenchOpen = createSnapshotStore<boolean>(false)
+  let currentSidebarMode: TavernSidebarMode = 'play'
 
   let refreshSeq = 0
   const refreshScenarioMetadata = async (): Promise<void> => {
@@ -299,6 +308,7 @@ export function apply(ctx: ClientContext): void {
         onQuickRepliesChanged: (items) => { quickRepliesStore.set(items) },
         onAssetsChanged: refreshScenarioMetadata,
         onThemeModeChange: (mode) => { ctx.get('theme')?.setTheme(mode) },
+        onQuoteResource: (targetSid, refText) => { fillDraft(targetSid, refText) },
       }
     },
   }, TavernStudioPanel)), 'tavern-client-ui: studio body')
@@ -308,8 +318,13 @@ export function apply(ctx: ClientContext): void {
     key: TAVERN_STUDIO_ID,
   }, TavernStudioTitle)), 'tavern-client-ui: studio title')
 
-  const startDebugSession = (targetSessionId: SessionId): Promise<void> =>
-    startCreatorSession(t('status.debugWithAgentPrompt', { sessionId: targetSessionId }))
+  const startDebugSession = (targetSessionId: SessionId, floor?: number): Promise<void> => {
+    const basePrompt = t('status.debugWithAgentPrompt', { sessionId: targetSessionId })
+    const prompt = floor !== undefined
+      ? `${basePrompt}\n重点排查第 ${String(floor)} 楼的模型原文、展示正则与 MVU 状态，只读分析后先给出修复方案，待我确认再写入。`
+      : basePrompt
+    return startCreatorSession(prompt)
+  }
 
   ctx.effect(() => ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
     name: 'sidebar.right.pane.tab',
@@ -317,7 +332,8 @@ export function apply(ctx: ClientContext): void {
     locale: TAVERN_UI_NS,
     inject: (sessionId): TavernMvuInjected => ({
       sessionId,
-      onDebugSession: (targetSid) => { void startDebugSession(targetSid) },
+      onDebugSession: (targetSid, floor) => { void startDebugSession(targetSid, floor) },
+      onOpenStudio: (targetSid, tab, resourceId) => { openStudio(targetSid, tab, resourceId) },
       listBackgroundModels: () => listBackgroundModelRoutes(ctx, sessionId),
     }),
   }, TavernMvuPanel)), 'tavern-client-ui: mvu body')
@@ -346,9 +362,13 @@ export function apply(ctx: ClientContext): void {
     locale: TAVERN_UI_NS,
   }, TavernSidebarBrandName)), 'tavern-client-ui: sidebar brand name')
 
-  const openStudio = (sessionId: SessionId, tab?: TavernStudioSubTab) => {
+  const openStudio = (sessionId: SessionId, tab?: TavernStudioSubTab, focusId?: string) => {
     ctx.sidebarRight.openTabIn(sessionId, TAVERN_STUDIO_KIND, {
-      params: { sessionId, ...(tab !== undefined ? { tab } : {}) },
+      params: {
+        sessionId,
+        ...(tab !== undefined ? { tab } : {}),
+        ...(focusId !== undefined ? { focusId } : {}),
+      },
     })
   }
   const openMvu = (sessionId: SessionId) => {
@@ -357,6 +377,24 @@ export function apply(ctx: ClientContext): void {
   const openQuickStart = (sessionId: SessionId) => {
     void refreshScenarioMetadata()
     quickStartTarget.set({ sessionId })
+  }
+  /**
+   * Append a candidate or resource quote to the composer draft.
+   * @param sessionId - Session whose composer receives the text.
+   * @param text - Candidate or resource reference text to append.
+   * @returns Whether the composer accepted it.
+   */
+  const fillDraft = (sessionId: SessionId, text: string): boolean => {
+    const binding = ctx.sessions.binding(sessionId)
+    if (binding === undefined) return false
+    try {
+      return ctx.conversation.input.requestDraftInitialization(binding, {
+        prompt: text,
+        whenDraftExists: 'append',
+      }) !== 'blocked'
+    } catch {
+      return false
+    }
   }
 
   /** 在指定剧本工作区强制新建一条全新会话（不复用空白会话），由后端自动绑默认卡/世界书/预设。 */
@@ -400,18 +438,68 @@ export function apply(ctx: ClientContext): void {
     ctx.uiWorkspace.openSession(sessionId)
   }
 
-  // 左侧栏顶部「新会话」替换为「新开局」（走酒馆开局弹窗，不再创建无剧本无卡的裸会话）
+  // 左侧栏顶部「游玩 | 卡片」双模式切换与动态开局/工作台入口
   ctx.effect(() => ctx.slots.inject('sidebar.session.action', () => ctx.slots.register({
     name: 'sidebar.session.action',
     id: 'tavern.new-game',
     locale: TAVERN_UI_NS,
     inject: () => ({
+      mode: currentSidebarMode,
+      onModeChange: (nextMode: TavernSidebarMode) => { currentSidebarMode = nextMode },
       onOpenNewGame: () => {
         void refreshScenarioMetadata()
         newGameOpen.set(true)
       },
+      onOpenCardWorkbench: () => {
+        void refreshScenarioMetadata()
+        cardWorkbenchOpen.set(true)
+      },
     }),
   }, TavernNewGameButton)), 'tavern-client-ui: sidebar new-game button')
+
+  const launchCardWorkbench = async (prompt: string, focus?: CardWorkbenchLaunchFocus): Promise<void> => {
+    const items = ctx.workspaces.list.getSnapshot().items
+    const target = items.find(w => isDefaultWorkshopPath(w.path))
+      ?? await ctx.workspaces.initializeDefault().catch(() => undefined)
+    if (target === undefined) return
+    const sessionId = await ctx.sessions.create({
+      workspaceId: target.workspaceId,
+      agentPreset: 'scenario-creator',
+    })
+    ctx.uiWorkspace.openSession(sessionId)
+    if (focus?.tab !== undefined) {
+      openStudio(sessionId, focus.tab, focus.resourceId)
+    }
+    const bound = ctx.sessions.binding(sessionId)?.session
+    if (bound !== undefined) {
+      await bound.prompt([{ type: 'text', text: prompt }], 'queue')
+    } else {
+      fillDraft(sessionId, prompt)
+    }
+  }
+
+  ctx.effect(() => ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+    name: 'shell.overlay',
+    id: 'tavern.card-workbench',
+    locale: TAVERN_UI_NS,
+    inject: () => ({
+      hooks: { open: cardWorkbenchOpen, cards: cardsStore },
+      onClose: () => { cardWorkbenchOpen.set(false) },
+      onLaunch: launchCardWorkbench,
+    }),
+  }, TavernCardWorkbenchOverlay)), 'tavern-client-ui: card workbench modal')
+
+  // 会话顶栏右侧「酒馆状态」开关与纯净 Markdown「导出」快捷按钮
+  ctx.effect(() => ctx.slots.inject('conversation.session.header.actions', () => ctx.slots.register({
+    name: 'conversation.session.header.actions',
+    id: 'tavern-header-actions',
+    order: 20,
+    locale: TAVERN_UI_NS,
+    inject: sessionId => ({
+      sessionId,
+      onOpenStatus: openMvu,
+    }),
+  }, TavernSessionHeaderActions)), 'tavern-client-ui: session header actions')
 
   ctx.effect(() => ctx.slots.inject('shell.overlay', () => ctx.slots.register({
     name: 'shell.overlay',
@@ -448,30 +536,6 @@ export function apply(ctx: ClientContext): void {
       editScenario,
     }),
   }, TavernHeroOptions)), 'tavern-client-ui: hero options')
-
-  /**
-   * Append a candidate to the composer draft.
-   * @param sessionId - Session whose composer receives the text.
-   * @param text - Candidate text to append.
-   * @returns Whether the composer took it; `false` while a submission is pending
-   *   or the session is gone, so the caller can keep the panel open and say so
-   *   instead of closing it as if the click had worked.
-   */
-  const fillDraft = (sessionId: SessionId, text: string): boolean => {
-    const binding = ctx.sessions.binding(sessionId)
-    if (binding === undefined) return false
-    try {
-      return ctx.conversation.input.requestDraftInitialization(binding, {
-        prompt: text,
-        whenDraftExists: 'append',
-      }) !== 'blocked'
-    } catch {
-      // The hub throws when the binding is no longer retained — the session
-      // closed between the lookup and the call. That is the same outcome the
-      // caller already handles, so it answers false rather than rejecting.
-      return false
-    }
-  }
 
   ctx.effect(() => ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
     name: 'conversation.composer.dock',

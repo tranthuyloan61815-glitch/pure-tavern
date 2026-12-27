@@ -27,7 +27,7 @@ import {
   resolveSessionTavernAssets,
   resolveSessionUserName,
 } from '../prompt-assembler.ts'
-import type { TavernSessionRadar, TavernVarMap } from '../types.ts'
+import type { TavernRecentFloorSummary, TavernSessionRadar, TavernVarMap } from '../types.ts'
 import { formatTavernStoryExport } from '../story-exporter.ts'
 import { computeLineDiff, summarizeDiffStats } from '../swipe-diff.ts'
 import { evaluateWritingSkills, mergeWithBuiltinWritingSkills } from '../writing-skills.ts'
@@ -136,9 +136,26 @@ export async function handleSessionRoutes(route: TavernRouteContext): Promise<bo
           : assets.boundEvent?.data.cardId !== undefined
             ? await assetStore.getScriptForCard(assets.boundEvent.data.cardId)
             : null
+        const recentFloors: TavernRecentFloorSummary[] = []
+        let floorNo = 0
+        for (const floor of iterVisibleRoleplayFloors(events)) {
+          floorNo += 1
+          const preview = stripMvuProtocolBlocks(floor.raw).replace(/\s+/gu, ' ').slice(0, 60)
+          recentFloors.push({ floor: floorNo, seq: floor.seq, role: floor.role, preview })
+          if (recentFloors.length > 20) recentFloors.shift()
+        }
+        const cardId = assets.card?.cardId ?? assets.boundEvent?.data.cardId
+        const cardName = assets.card?.name ?? assets.boundEvent?.data.cardName
+        const cardTags = assets.card?.tags
+        const worldBookIds = scenario?.worldInfoIds
         sendJson(res, 200, {
           ...deriveSessionMvuProjection(events, merged),
           ...(script !== null ? { scriptId: script.id } : {}),
+          ...(cardId !== undefined ? { cardId } : {}),
+          ...(cardName !== undefined ? { cardName } : {}),
+          ...(cardTags !== undefined ? { cardTags } : {}),
+          ...(worldBookIds !== undefined && worldBookIds.length > 0 ? { worldBookIds } : {}),
+          recentFloors,
         })
         return true
       }

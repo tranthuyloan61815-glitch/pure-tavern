@@ -183,6 +183,8 @@ it('registers every slot the plugin owns', async ({ start }) => {
   expect(entryOf(client, 'sidebar.panellist', { id: SCENARIOS_PANEL_ID })).toBeDefined()
   expect(entryOf(client, 'shell.overlay', { id: 'tavern.scenario-edit' })).toBeDefined()
   expect(entryOf(client, 'shell.overlay', { id: 'tavern.quick-start' })).toBeDefined()
+  expect(entryOf(client, 'shell.overlay', { id: 'tavern.card-workbench' })).toBeDefined()
+  expect(entryOf(client, 'conversation.session.header.actions', { id: 'tavern-header-actions' })).toBeDefined()
   // All three directory-flow holes hold one registration each.
   for (const hole of ['sidebar.workspaces.directoryFlow', 'conversation.hero.workspace.directoryFlow', 'workspace.picker.directoryFlow']) {
     expect(entriesOf(client, hole), hole).toHaveLength(1)

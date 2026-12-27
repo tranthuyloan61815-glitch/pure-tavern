@@ -32,11 +32,13 @@ export interface WorldRegexTabProps {
   readonly onReload: () => Promise<void>
   readonly onStatus: (msg: string) => void
   readonly onError: (msg: string) => void
+  readonly focusWorldBookId?: string | undefined
+  readonly onQuoteResource?: ((refText: string) => void) | undefined
 }
 
 /** 全局世界书词条编辑器（含 JSON 导入导出与宽屏模式）与浏览器端内置 Regex 实时沙盒测试页签。 */
 export function WorldRegexTab({
-  worldBooks, regexRules, t, onReload, onStatus, onError,
+  worldBooks, regexRules, t, onReload, onStatus, onError, focusWorldBookId, onQuoteResource,
 }: WorldRegexTabProps): ReactNode {
   const worldImportRef = useRef<HTMLInputElement | null>(null)
   const [bookName, setBookName] = useState(t('studio.worldBookDefaultName'))
@@ -80,6 +82,12 @@ export function WorldRegexTab({
     const pat = last > 0 ? trimmed.slice(1, last) : trimmed
     return hasCatastrophicBacktracking(pat)
   }, [findRegex])
+
+  useEffect(() => {
+    if (focusWorldBookId !== undefined && focusWorldBookId !== '') {
+      setExpandedBook(focusWorldBookId)
+    }
+  }, [focusWorldBookId])
 
   useEffect(() => {
     if (!wideEditor) return
@@ -512,6 +520,19 @@ export function WorldRegexTab({
               >
                 {expandedBook === book.id ? t('world.collapse') : t('world.expandEntries')}
               </button>
+              {onQuoteResource !== undefined && (
+                <button
+                  type="button"
+                  className={css.btn}
+                  disabled={busy}
+                  onClick={() => {
+                    onQuoteResource(`@worldbook("${book.name}", id=${book.id})`)
+                    onStatus(t('studio.quotedSuccess'))
+                  }}
+                >
+                  {t('studio.quoteInChat')}
+                </button>
+              )}
               <button
                 type="button"
                 className={css.btn}

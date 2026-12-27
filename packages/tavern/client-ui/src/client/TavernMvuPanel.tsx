@@ -12,6 +12,7 @@ import type {
 import { tavernApi } from './api.ts'
 import type { TAVERN_UI_NS, TavernUiKey } from './locales.ts'
 import { MvuVariableTree } from './MvuVariableTree.tsx'
+import { TavernScriptProgressCard } from './TavernScriptProgressCard.tsx'
 import { TavernAuthorsNoteCard, TavernSceneRadar } from './TavernSceneRadar.tsx'
 import css from './tavern-ui.module.css'
 
@@ -32,7 +33,8 @@ export interface TavernBackgroundModelOption {
 /** 右栏「酒馆状态 / MVU」面板宿主注入属性。 */
 export interface TavernMvuInjected {
   readonly sessionId: SessionId
-  readonly onDebugSession?: ((sessionId: SessionId) => void) | undefined
+  readonly onDebugSession?: ((sessionId: SessionId, floor?: number) => void) | undefined
+  readonly onOpenStudio?: ((sessionId: SessionId, tab: 'cards' | 'world', resourceId?: string) => void) | undefined
   /**
    * Lists the model routes the user may pick for background settlement.
    * Absent when the model directory is not available; the picker then offers
@@ -76,8 +78,15 @@ function buildPromptPreviewLines(preview: TavernPromptPreview, detailed: boolean
   return lines
 }
 
-/** 面向玩家的「酒馆状态」主面板：称呼、持续 Guide、人物姿势、MVU 状态/回执与重试、剧本进度及折叠调试区。 */
-export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, listBackgroundModels, t }: TavernMvuProps): ReactNode {
+/** 面向玩家的「酒馆状态」主面板：活跃人物卡、称呼与行为开关、Guide、姿势、MVU 状态/回执、剧本进度及折叠调试区。 */
+export function TavernMvuPanel({
+  useTabInfo,
+  sessionId,
+  onDebugSession,
+  onOpenStudio,
+  listBackgroundModels,
+  t,
+}: TavernMvuProps): ReactNode {
   const { tab } = useTabInfo()
   const activeSessionId = readSessionNavParam(tab.navigation.params) ?? sessionId
 
@@ -103,6 +112,7 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, listBack
   const [historyMatches, setHistoryMatches] = useState<
     readonly { readonly floor: number; readonly seq: number; readonly role: string; readonly snippet: string }[]
   >([])
+  const [selectedDebugFloor, setSelectedDebugFloor] = useState('')
   const [loading, setLoading] = useState(false)
   const [errorText, setErrorText] = useState<string | null>(null)
   const [anOpen, setAnOpen] = useState(false)
@@ -171,6 +181,7 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, listBack
     setPromptPreview(null)
     setPromptModalOpen(false)
     setSlashOutput(null)
+    setSelectedDebugFloor('')
     void reload()
     return () => { reloadSeq.current += 1 }
   }, [reload])
@@ -402,6 +413,9 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, listBack
   const activeScript = Array.isArray(scripts)
     ? scripts.find(s => s.id === projection?.scriptId)
     : undefined
+  const recentFloors = projection?.recentFloors
+  const cardTags = projection?.cardTags?.slice(0, 5) ?? []
+  const worldBookId = projection?.worldBookIds?.[0]
 
   return (
     <div className={css.panel}>
@@ -414,7 +428,63 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, listBack
       <div className={css.scrollBody}>
         {errorText !== null && <div className={css.errorLine}>{errorText}</div>}
 
-        {/* 1. 本局称呼与行为开关 */}
+        {/* 1. 当前活跃人物卡 */}
+        {projection?.cardName !== undefined && projection.cardName !== '' && (
+          <section className={css.section} data-testid="mvu-card-header">
+            <div className={css.fieldHeaderRow}>
+              <h2 className={css.cardName}>{projection.cardName}</h2>
+              {onOpenStudio !== undefined && (
+                <div className={css.row}>
+                  <button
+                    type="button"
+                    className={css.btn}
+                    onClick={() => {
+                      onOpenStudio(activeSessionId, 'cards', projection.cardId)
+                    }}
+                  >
+                    {t('status.openCardJump')}
+                  </button>
+                  <button
+                    type="button"
+                    className={css.btn}
+                    onClick={() => {
+                      onOpenStudio(activeSessionId, 'world', worldBookId)
+                    }}
+                  >
+                    {t('status.openWorldJump')}
+                  </button>
+                </div>
+              )}
+            </div>
+            {cardTags.length > 0 && (
+              <div className={css.row}>
+                {cardTags.map(tag => <span key={tag} className={css.scenarioDefaultTag}>{tag}</span>)}
+              </div>
+            )}
+            {settlementStatus !== undefined && (
+              <div className={css.statusLine}>
+                <span
+                  aria-hidden="true"
+                  style={{
+                    display: 'inline-block',
+                    width: '6px',
+                    height: '6px',
+                    marginRight: '6px',
+                    borderRadius: '50%',
+                    background: settlementStatus.status === 'failed'
+                      ? 'var(--dsw-alias-state-error-primary)'
+                      : settlementStatus.status === 'done'
+                        ? 'var(--dsw-alias-state-success-primary)'
+                        : 'var(--dsw-alias-state-warning-primary)',
+                  }}
+                />
+                <span>{t(SETTLEMENT_STATUS_KEYS[settlementStatus.status])}</span>
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* 2. 本局称呼与行为开关 */}
         <div className={css.section}>
           <div className={css.sectionTitle}>{t('status.playerTitle')}</div>
           <div className={css.row}>
@@ -550,7 +620,7 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, listBack
 
         <TavernSceneRadar radar={radar} t={t} />
 
-        {/* 2. 持续 Guide */}
+        {/* 3. 持续 Guide */}
         <div className={css.section}>
           <div className={css.sectionTitle}>{t('status.guideTitle')}</div>
           <div className={css.row}>
@@ -584,7 +654,7 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, listBack
           ))}
         </div>
 
-        {/* 3. 人物姿势 */}
+        {/* 4. 人物姿势 */}
         <div className={css.section}>
           <div className={css.sectionTitle}>{t('status.postureTitle')}</div>
           {background?.posture === null || background?.posture === undefined
@@ -604,7 +674,7 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, listBack
             )}
         </div>
 
-        {/* 4. 变量状态与本轮回执（含单独重试结算） */}
+        {/* 5. 变量状态与本轮回执（含单独重试结算） */}
         <div className={css.section}>
           <div className={css.fieldHeaderRow}>
             <span className={css.sectionTitle}>{t('mvu.varsTitle')}</span>
@@ -630,41 +700,17 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, listBack
           <MvuVariableTree variables={projection?.variables} t={t} />
         </div>
 
-        {/* 5. 剧本进度 */}
+        {/* 6. 剧本进度 */}
         {activeScript !== undefined && (
-          <div className={css.section}>
-            <div className={css.fieldHeaderRow}>
-              <span className={css.sectionTitle}>{t('status.scriptTitle')}: {activeScript.title}</span>
-              <span className={css.fieldLabel}>{activeScript.cursorIndex + 1} / {activeScript.chunkCount}</span>
-            </div>
-            <div className={css.scriptProgressTrack}>
-              <div
-                className={css.scriptProgressFill}
-                style={{ width: `${String(Math.round(((activeScript.cursorIndex + 1) / Math.max(1, activeScript.chunkCount)) * 100))}%` }}
-              />
-            </div>
-            <div className={css.row}>
-              <button
-                type="button"
-                className={css.btn}
-                disabled={loading || activeScript.cursorIndex <= 0}
-                onClick={() => { void runAction(() => tavernApi.updateScriptCursor(activeScript.id, activeScript.cursorIndex - 1)) }}
-              >
-                {t('story.prevChunk')}
-              </button>
-              <button
-                type="button"
-                className={css.btn}
-                disabled={loading || activeScript.cursorIndex + 1 >= activeScript.chunkCount}
-                onClick={() => { void runAction(() => tavernApi.updateScriptCursor(activeScript.id, activeScript.cursorIndex + 1)) }}
-              >
-                {t('story.nextChunk')}
-              </button>
-            </div>
-          </div>
+          <TavernScriptProgressCard
+            script={activeScript}
+            disabled={loading}
+            onSetCursor={(idx) => { void runAction(() => tavernApi.updateScriptCursor(activeScript.id, idx)) }}
+            t={t}
+          />
         )}
 
-        {/* 6. 故事导出与问题交给工作台 Agent 调试 */}
+        {/* 7. 故事导出与问题排查 */}
         <div className={css.section}>
           <div className={css.row}>
             <button
@@ -687,20 +733,49 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, listBack
             >
               {t('status.exportStory')}
             </button>
-            {onDebugSession !== undefined && (
-              <button
-                type="button"
-                className={css.btn}
-                disabled={loading}
-                onClick={() => { onDebugSession(activeSessionId) }}
-              >
-                {t('status.debugWithAgent')}
-              </button>
-            )}
           </div>
+          {onDebugSession !== undefined && (
+            <details className={css.detailsDisclosure} data-testid="mvu-debug-section">
+              <summary className={css.detailsSummary}>{t('status.debugSectionTitle')}</summary>
+              <div className={css.subSection}>
+                {recentFloors !== undefined && recentFloors.length > 0 && (
+                  <label className={css.controlRow}>
+                    <span className={css.controlLabel}>{t('status.debugFloorLabel')}</span>
+                    <select
+                      className={`${css.select} ${css.controlSelect}`}
+                      aria-label={t('status.debugFloorLabel')}
+                      value={selectedDebugFloor}
+                      onChange={(e) => { setSelectedDebugFloor(e.target.value) }}
+                    >
+                      <option value="">{t('status.debugLatestFloor')}</option>
+                      {recentFloors.map(f => (
+                        <option key={f.floor} value={String(f.floor)}>
+                          {t('status.debugFloorOption', { floor: String(f.floor), preview: f.preview })}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                <button
+                  type="button"
+                  className={css.btn}
+                  disabled={loading}
+                  onClick={() => {
+                    if (selectedDebugFloor === '') {
+                      onDebugSession(activeSessionId)
+                      return
+                    }
+                    onDebugSession(activeSessionId, Number(selectedDebugFloor))
+                  }}
+                >
+                  {t('status.debugWithAgent')}
+                </button>
+              </div>
+            </details>
+          )}
         </div>
 
-        {/* 6.5 剧情楼层全文检索 */}
+        {/* 7.5 剧情楼层全文检索 */}
         <div className={css.section}>
           <div className={css.sectionTitle}>{t('status.historySearchTitle')}</div>
           <div className={css.row}>
@@ -762,7 +837,7 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, listBack
           ))}
         </div>
 
-        {/* 7. 开发者手动脚本与 STscript 调试区 */}
+        {/* 8. 开发者手动脚本与 STscript 调试区 */}
         <details className={css.detailsDisclosure}>
           <summary className={css.detailsSummary}>{t('status.devTools')}</summary>
           <div className={css.subSection}>

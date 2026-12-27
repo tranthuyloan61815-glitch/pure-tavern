@@ -1,0 +1,160 @@
+/* Pure Tavern — dual-layer semantic Design Tokens
+ *
+ * Layer 1: semantic color roles (--dsh-ui-*), themed between Light / Paper and
+ *          Dark Tavern. Components consume roles, never literal palette values.
+ * Layer 2: structural scales (--dsh-ui-radius-*, --dsh-ui-space-*,
+ *          --dsh-ui-fs-*, --dsh-ui-font-*) and the --dsh-z-* stacking ladder.
+ *
+ * User custom bubble/theme layer variables are deliberately not declared here.
+ */
+
+/* ==========================================================================
+ * Layer 1a — Light / Paper (default)
+ * ========================================================================== */
+:root {
+  /* Surfaces: lowest -> highest elevation */
+  --dsh-ui-bg: #FAF9F5;
+  --dsh-ui-surface-lowest: #FFFDF8;
+  --dsh-ui-surface-low: #FAF9F5;
+  --dsh-ui-surface: #F5F0E8;
+  --dsh-ui-surface-high: #EFEAE0;
+  --dsh-ui-surface-highest: #E8E1D5;
+
+  /* Typography roles */
+  --dsh-ui-text: #2E2921;
+  --dsh-ui-text-secondary: #6F6759;
+  --dsh-ui-text-muted: #A79D8C;
+
+  /* Strokes */
+  --dsh-ui-border: #E3DDD2;
+  --dsh-ui-border-strong: #C9C0B0;
+
+  /* Accent (terracotta ink) */
+  --dsh-ui-accent: #CC785C;
+  --dsh-ui-accent-hover: #A9583E;
+  --dsh-ui-on-accent: #FFF9F2;
+  --dsh-ui-accent-soft: #F5E5DE;
+  --dsh-ui-accent-text: #8C422A;
+
+  /* Status */
+  --dsh-ui-success: #7BA05B;
+  --dsh-ui-success-soft: #EBF2E4;
+  --dsh-ui-error: #B84038;
+  --dsh-ui-error-soft: #FCEAE8;
+
+  /* Interaction overlays */
+  --dsh-ui-hover: rgba(46, 41, 33, 0.05);
+  --dsh-ui-scrim: rgba(46, 41, 33, 0.4);
+}
+
+/* ==========================================================================
+ * Layer 1b — Dark Tavern (explicit theme attributes / class, then OS default)
+ * ========================================================================== */
+:root[data-theme='dark'],
+:root[data-dsh-color-scheme='dark'],
+:root.dark {
+  --dsh-ui-bg: #171512;
+  --dsh-ui-surface-lowest: #12100E;
+  --dsh-ui-surface-low: #1C1915;
+  --dsh-ui-surface: #221F1A;
+  --dsh-ui-surface-high: #2A2620;
+  --dsh-ui-surface-highest: #332E27;
+
+  --dsh-ui-text: #ECE8E1;
+  --dsh-ui-text-secondary: #B8B0A2;
+  --dsh-ui-text-muted: #7D7568;
+
+  --dsh-ui-border: #38332B;
+  --dsh-ui-border-strong: #524B40;
+
+  --dsh-ui-accent: #DF8E73;
+  --dsh-ui-accent-hover: #E9A28A;
+  --dsh-ui-on-accent: #2B140C;
+  --dsh-ui-accent-soft: #4A291E;
+  --dsh-ui-accent-text: #FCE5DC;
+
+  --dsh-ui-success: #93B874;
+  --dsh-ui-success-soft: #28381C;
+  --dsh-ui-error: #F28B82;
+  --dsh-ui-error-soft: #5C1E19;
+
+  --dsh-ui-hover: rgba(236, 232, 225, 0.06);
+  --dsh-ui-scrim: rgba(0, 0, 0, 0.56);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']):not([data-dsh-color-scheme='light']) {
+    --dsh-ui-bg: #171512;
+    --dsh-ui-surface-lowest: #12100E;
+    --dsh-ui-surface-low: #1C1915;
+    --dsh-ui-surface: #221F1A;
+    --dsh-ui-surface-high: #2A2620;
+    --dsh-ui-surface-highest: #332E27;
+
+    --dsh-ui-text: #ECE8E1;
+    --dsh-ui-text-secondary: #B8B0A2;
+    --dsh-ui-text-muted: #7D7568;
+
+    --dsh-ui-border: #38332B;
+    --dsh-ui-border-strong: #524B40;
+
+    --dsh-ui-accent: #DF8E73;
+    --dsh-ui-accent-hover: #E9A28A;
+    --dsh-ui-on-accent: #2B140C;
+    --dsh-ui-accent-soft: #4A291E;
+    --dsh-ui-accent-text: #FCE5DC;
+
+    --dsh-ui-success: #93B874;
+    --dsh-ui-success-soft: #28381C;
+    --dsh-ui-error: #F28B82;
+    --dsh-ui-error-soft: #5C1E19;
+
+    --dsh-ui-hover: rgba(236, 232, 225, 0.06);
+    --dsh-ui-scrim: rgba(0, 0, 0, 0.56);
+  }
+}
+
+/* ==========================================================================
+ * Layer 2 — Structural scales (theme-independent)
+ * ========================================================================== */
+:root {
+  /* Corner radii */
+  --dsh-ui-radius-sm: 6px;
+  --dsh-ui-radius-md: 10px;
+  --dsh-ui-radius-lg: 14px;
+  --dsh-ui-radius-xl: 18px;
+  --dsh-ui-radius-pill: 9999px;
+
+  /* Spacing */
+  --dsh-ui-space-1: 4px;
+  --dsh-ui-space-2: 8px;
+  --dsh-ui-space-3: 12px;
+  --dsh-ui-space-4: 16px;
+  --dsh-ui-space-6: 24px;
+  --dsh-ui-space-8: 32px;
+
+  /* Font sizes */
+  --dsh-ui-fs-xs: 12px;
+  --dsh-ui-fs-sm: 13px;
+  --dsh-ui-fs-md: 14px;
+  --dsh-ui-fs-body: 15px;
+  --dsh-ui-fs-title: 18px;
+  --dsh-ui-fs-headline: 22px;
+
+  /* Font stacks */
+  --dsh-ui-font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+    "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Helvetica, Arial, sans-serif;
+  --dsh-ui-font-serif: "LXGW WenKai", "Noto Serif SC", "Songti SC", serif;
+  --dsh-ui-font-mono: "SF Mono", "JetBrains Mono", "Fira Code", Consolas,
+    "Liberation Mono", Menlo, Courier, "PingFang SC", "Microsoft YaHei";
+
+  /* Controlled stacking ladder */
+  --dsh-z-base: 0;
+  --dsh-z-sticky: 10;
+  --dsh-z-stage: 20;
+  --dsh-z-drawer: 30;
+  --dsh-z-dropdown: 40;
+  --dsh-z-backdrop: 50;
+  --dsh-z-modal: 60;
+  --dsh-z-toast: 70;
+}

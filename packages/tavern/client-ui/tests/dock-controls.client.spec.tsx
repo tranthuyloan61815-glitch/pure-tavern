@@ -401,17 +401,28 @@ describe('composer dock content', () => {
     readonly fillDraft?: (id: SessionId, text: string) => boolean
     readonly playScenario?: (id: string) => void
     readonly editScenario?: (id: string, title: string) => void
+    readonly openMvu?: (id: SessionId) => void
+    readonly tavern?: {
+      readonly regenerateSwipe: (request: {
+        readonly sessionId: SessionId
+        readonly targetSeq: number
+        readonly guidance?: string
+      }) => Promise<{ ok: true; value: { accepted: true; targetSeq: number; swipeIndex: number } }>
+    }
   } = {}) {
     return render(
       <TavernComposerDock
         {...standardSession}
         useSessions={sessionsSeat(options.preset, options.running)}
         sessionId={'sess-dock' as SessionId}
-        sessions={{ binding: () => (options.prompt === undefined ? undefined : { session: { prompt: options.prompt } }) }}
+        sessions={{
+          binding: () => (options.prompt === undefined ? undefined : { session: { prompt: options.prompt } }),
+          ...(options.tavern === undefined ? {} : { tavern: options.tavern as never }),
+        }}
+        openMvu={options.openMvu ?? vi.fn()}
         useQuickReplies={bindSnapshotSelector(createSnapshotStore(options.quickReplies ?? []))}
         useScenarios={bindSnapshotSelector(createSnapshotStore(options.scenarios ?? []))}
         openStudio={vi.fn()}
-        openMvu={vi.fn()}
         {...(options.fillDraft === undefined ? {} : { fillDraft: options.fillDraft })}
         {...(options.playScenario === undefined ? {} : { playScenario: options.playScenario })}
         {...(options.editScenario === undefined ? {} : { editScenario: options.editScenario })}
@@ -449,6 +460,80 @@ describe('composer dock content', () => {
     })
     await waitFor(() => { expect(view.container.textContent).toContain('本局的') })
     expect(view.container.textContent).not.toContain('别局的')
+  })
+
+  it('generates candidates from the compact action bar', async () => {
+    const fetchMock = stubFetch(url => url.includes('/candidates')
+      ? Promise.resolve(new Response(JSON.stringify({ candidates: [{ id: 'c1', kind: 'action', text: '推开门' }] }), { status: 200 }))
+      : Promise.resolve(backgroundResponse()))
+    const regenerateSwipe = vi.fn((_request: {
+      readonly sessionId: SessionId
+      readonly targetSeq: number
+    }) => Promise.resolve({ ok: true as const, value: { accepted: true as const, targetSeq: 1, swipeIndex: 1 } }))
+    const view = renderDock({ tavern: { regenerateSwipe } })
+    const bar = view.getByTestId('tavern-composer-action-bar')
+
+    await act(async () => {
+      fireEvent.click(bar.querySelector('button')!)
+      await Promise.resolve()
+    })
+
+    const post = fetchMock.mock.calls.find(c => String(c[0]).includes('/candidates'))
+    expect(post).toBeDefined()
+    expect(String(post![0])).toContain('/api/tavern/sessions/sess-dock/candidates')
+    expect((post![1] as RequestInit | undefined)?.method).toBe('POST')
+  })
+
+  it('submits rewrite guidance against the latest assistant floor', async () => {
+    const regenerateSwipe = vi.fn((_request: {
+      readonly sessionId: SessionId
+      readonly targetSeq: number
+      readonly guidance?: string
+    }) => Promise.resolve({ ok: true as const, value: { accepted: true as const, targetSeq: 12, swipeIndex: 1 } }))
+    const fetchMock = stubFetch(url => url.includes('/mvu')
+      ? Promise.resolve(new Response(JSON.stringify({
+        variables: {}, lastDiff: [], summary: '',
+        recentFloors: [
+          { floor: 1, seq: 10, role: 'assistant', preview: '旧正文' },
+          { floor: 2, seq: 11, role: 'user', preview: '继续' },
+          { floor: 3, seq: 12, role: 'assistant', preview: '新正文' },
+        ],
+      }), { status: 200 }))
+      : Promise.resolve(backgroundResponse()))
+    const view = renderDock({ tavern: { regenerateSwipe } })
+
+    fireEvent.click(view.getByText('重新生成正文'))
+    const card = view.getByTestId('composer-rewrite-card')
+    expect(card.textContent).toContain('生成后直接替换当前正文（留空则完全重写）')
+    const textarea = card.querySelector('textarea[aria-label="例如：保留事件，但减少旁白解释；多写动作细节，对白更短一些。"]') as HTMLTextAreaElement
+    expect(textarea).not.toBeNull()
+    fireEvent.change(textarea, { target: { value: '  多写动作细节  ' } })
+
+    await act(async () => {
+      fireEvent.click(view.getByText('生成并替换正文'))
+      await Promise.resolve()
+    })
+
+    expect(fetchMock.mock.calls.some(c => String(c[0]).includes('/mvu'))).toBe(true)
+    expect(regenerateSwipe).toHaveBeenCalledWith({
+      sessionId: 'sess-dock',
+      targetSeq: 12,
+      guidance: '多写动作细节',
+    })
+    expect(view.queryByTestId('composer-rewrite-card')).toBeNull()
+  })
+
+  it('opens the MVU status panel from the compact more menu', async () => {
+    stubFetch(() => Promise.resolve(backgroundResponse()))
+    const openMvu = vi.fn()
+    const view = renderDock({ openMvu, tavern: {} as never })
+    const more = Array.from(view.getByTestId('tavern-composer-action-bar').querySelectorAll('button'))
+      .find(b => b.textContent === '更多')!
+
+    fireEvent.click(more)
+    expect(more.getAttribute('aria-expanded')).toBe('true')
+    fireEvent.click(view.getByText('酒馆状态'))
+    expect(openMvu).toHaveBeenCalledWith('sess-dock')
   })
 })
 

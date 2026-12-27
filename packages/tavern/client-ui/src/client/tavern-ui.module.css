@@ -2506,3 +2506,117 @@
     padding-top: 16px;
   }
 }
+
+/* ---- Dual-Mode Sidebar Switch & 3:4 Portrait Card Grid (DSH Tavern) ---- */
+.dualModeDock {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+}
+
+.dualModeSwitch {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 3px;
+  padding: 3px;
+  border-radius: var(--dsh-ui-radius-md, 10px);
+  border: 1px solid var(--dsh-ui-border, var(--dsw-alias-border-l2));
+  background: var(--dsh-ui-surface, var(--dsw-alias-bg-layer-2));
+}
+
+.dualModeSwitch .tabBtn {
+  min-height: 28px;
+  border-radius: var(--dsh-ui-radius-sm, 6px);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.dualModeSwitch .tabBtn[data-active='true'] {
+  background: var(--dsh-ui-surface-lowest, var(--dsw-alias-bg-base));
+  color: var(--dsh-ui-accent-text, var(--dsw-alias-label-primary));
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+
+.workbenchSkillCard[data-active='true'] {
+  border-color: var(--dsh-ui-accent, var(--dsw-alias-state-business-primary));
+  background: color-mix(in srgb, var(--dsh-ui-accent, var(--dsw-alias-state-business-primary)) 10%, var(--dsh-ui-surface-lowest, var(--dsw-alias-bg-layer-2)));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--dsh-ui-accent, var(--dsw-alias-state-business-primary)) 32%, transparent);
+}
+
+.cardPickerColumn {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  max-height: 440px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.cardTileGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+  gap: 10px;
+}
+
+.cardTileItem {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0;
+  border-radius: var(--dsh-ui-radius-md, 10px);
+  border: 1px solid var(--dsh-ui-border, var(--dsw-alias-border-l2));
+  background: var(--dsh-ui-surface-lowest, var(--dsw-alias-bg-layer-2));
+  color: var(--dsh-ui-text, var(--dsw-alias-label-primary));
+  text-align: start;
+  cursor: pointer;
+  transition: transform 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.cardTileItem:hover {
+  transform: translateY(-2px);
+  border-color: var(--dsh-ui-border-strong, var(--dsw-alias-border-l3));
+}
+
+.cardTileItem[data-active='true'] {
+  border-color: var(--dsh-ui-accent, var(--dsw-alias-state-business-primary));
+  box-shadow: 0 0 0 1.5px var(--dsh-ui-accent, var(--dsw-alias-state-business-primary));
+}
+
+.cardTileCover {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  aspect-ratio: 3 / 4;
+  overflow: hidden;
+  background: var(--dsh-ui-surface, var(--dsw-alias-bg-base));
+}
+
+.cardTilePortrait {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.cardTileMonogram {
+  font-size: 28px;
+  font-weight: 700;
+  font-family: var(--dsh-ui-font-serif, serif);
+  color: var(--dsh-ui-accent, var(--dsw-alias-label-secondary));
+}
+
+.cardTileTitle {
+  padding: 7px 8px;
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 600;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  border-top: 1px solid var(--dsh-ui-border, var(--dsw-alias-border-l2));
+}
