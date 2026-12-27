@@ -1013,6 +1013,18 @@ export async function handleSessionRoutes(route: TavernRouteContext): Promise<bo
       // oxlint-disable-next-line typescript/no-deprecated -- 收集同楼层多版 Swipe 原文以计算差异
       const events = session.snapshotEvents()
       const variants = new Map<number, string>()
+      const targetFloor = events.find(ev => ev.seq === targetSeq)
+      if (targetFloor?.type === 'tavern/greeting') {
+        for (let i = events.length - 1; i >= 0; i--) {
+          const ev = events[i]
+          if (ev?.type === 'tavern/card-bound') {
+            ev.data.greetings.forEach((rawGreeting, idx) => {
+              variants.set(idx, stripMvuProtocolBlocks(rawGreeting).trim())
+            })
+            break
+          }
+        }
+      }
       for (const ev of events) {
         if (ev.seq === targetSeq && ev.type === 'assistant/message') {
           const text = ev.data.message.content.map(c => c.type === 'text' ? c.text : '').join('')
@@ -1020,7 +1032,10 @@ export async function handleSessionRoutes(route: TavernRouteContext): Promise<bo
         } else if (ev.seq === targetSeq && ev.type === 'tavern/greeting') {
           const text = ev.data.message.content.map(c => c.type === 'text' ? c.text : '').join('')
           variants.set(ev.data.greetingIndex, stripMvuProtocolBlocks(text).trim())
-        } else if (ev.type === 'tavern/swipe-added' && ev.data.targetSeq === targetSeq) {
+        } else if (
+          (ev.type === 'tavern/swipe-added' || ev.type === 'tavern/swipe-selected')
+          && ev.data.targetSeq === targetSeq
+        ) {
           const text = ev.data.message.content.map(c => c.type === 'text' ? c.text : '').join('')
           variants.set(ev.data.swipeIndex, stripMvuProtocolBlocks(text).trim())
         } else if (ev.type === 'tavern/message-edited' && ev.data.targetSeq === targetSeq) {

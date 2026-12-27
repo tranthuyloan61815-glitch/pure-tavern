@@ -113,4 +113,42 @@ describe('Group Cast Room integration & slash commands (N3)', () => {
     expect(preview.groupSpeakerCardId).toBe(clara.cardId)
     expect(preview.groupSpeakerName).toBe('Clara')
   })
+
+  it('expands {{char}} in Authors Note to active group speaker and notifies onGroupSpeakerSelected', async () => {
+    const alice = await store.importCardBuffer(cardJson('Alice', 'Warm innkeeper'), 'alice.json')
+    const clara = await store.importCardBuffer(cardJson('Clara', 'Silver-tongued bard'), 'clara.json')
+    const session = Session.create(SessionId('sess-n3-an-callback'))
+    session.append('tavern/card-bound', {
+      cardId: alice.cardId,
+      cardRevisionId: alice.cardRevisionId,
+      cardName: alice.name,
+      greetings: [...alice.greetings],
+      initialGreetingIndex: 0,
+    })
+    const u1 = createUserMessage({ content: [{ type: 'text', text: 'Continue the evening.' }], source: { kind: 'user' } })
+    session.append('user/message', u1, { surfaceOp: 'append' })
+
+    await store.updateSessionConfig(session.id, {
+      authorsNote: { content: 'Focus on {{char}} reaction.', enabled: true, depth: 0, interval: 1, position: 'in_chat' },
+      groupConfig: {
+        enabled: true,
+        memberCardIds: [alice.cardId, clara.cardId],
+        strategy: 'round_robin',
+        nextSpeakerCardId: clara.cardId,
+      },
+    })
+
+    const selections: Array<{ speakerCardId: string; usedManualOverride: boolean }> = []
+    const assembled = await assembleTavernMessages({
+      session,
+      baseMessages: [u1],
+      assetStore: store,
+      config: ConfigSchema({}),
+      onGroupSpeakerSelected: (sel) => { selections.push(sel) },
+    })
+    expect(assembled.slice(1).filter(m => m.role === 'system')).toHaveLength(0)
+    const combined = assembled.map(m => m.content.map(x => x.type === 'text' ? x.text : '').join('')).join('\n')
+    expect(combined).toContain('Focus on Clara reaction.')
+    expect(selections).toEqual([{ speakerCardId: clara.cardId, usedManualOverride: true }])
+  })
 })

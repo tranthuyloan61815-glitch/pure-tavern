@@ -144,4 +144,36 @@ describe('Session bookmarks & swipe diff routes (N6)', () => {
     })
     expect(badVariant.status).toBe(400)
   })
+
+  it('computes swipe diffs across multi-greeting tavern/card-bound greetings before swiping', async () => {
+    const session = Session.create(SessionId('sess-n6-greeting-diff'))
+    session.append('tavern/card-bound', {
+      cardId: 'card-g',
+      cardName: 'Lin',
+      greetings: ['雨夜推门进来吧。', '雨夜钟声响起，请进。'],
+      initialGreetingIndex: 0,
+    })
+    const g0 = createAssistantMessage({
+      content: [{ type: 'text', text: '雨夜推门进来吧。' }],
+      source: { provider: 'tavern', model: 'greeting' },
+    })
+    const greetingEv = session.append('tavern/greeting', {
+      cardId: 'card-g',
+      cardName: 'Lin',
+      greetingIndex: 0,
+      greetingTotal: 2,
+      message: g0,
+    }, { surfaceOp: 'append' })
+
+    const diffRes = await callRoute({
+      session,
+      store,
+      method: 'GET',
+      path: `/api/tavern/sessions/${session.id}/swipes/${String(greetingEv.seq)}/diff?a=0&b=1`,
+    })
+    expect(diffRes.status).toBe(200)
+    expect(diffRes.json['swipeCount']).toBe(2)
+    const diff = diffRes.json['diff'] as { segments: Array<{ kind: string; text: string }> }
+    expect(diff.segments.some(s => s.kind === 'added' && s.text.includes('钟声响起'))).toBe(true)
+  })
 })

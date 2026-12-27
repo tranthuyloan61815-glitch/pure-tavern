@@ -707,6 +707,10 @@ export async function assembleTavernMessages(opts: {
    */
   readonly onVarOps?: ((commit: MacroVarOpsCommit) => void) | undefined
   readonly onTimedState?: ((state: TavernWorldTimedState, prevState?: TavernWorldTimedState) => void) | undefined
+  readonly onGroupSpeakerSelected?: ((selection: {
+    readonly speakerCardId: string
+    readonly usedManualOverride: boolean
+  }) => void) | undefined
   readonly onDiagnostic?: ((diag: TavernAssemblyDiagnostic) => void) | undefined
   readonly prescreenWorldInfo?: (
     entries: readonly TavernWorldInfoEntry[],
@@ -944,16 +948,6 @@ export async function assembleTavernMessages(opts: {
     }
   }
 
-  const applyPromptRegex = (text: string): string =>
-    applyTavernRegex({
-      text,
-      placement: TAVERN_PROMPT_PLACEMENT,
-      rules,
-      charName,
-      userName,
-      promptOnly: true,
-    })
-
   let lastUserMsg: Message | undefined
   for (let i = rawTranscript.length - 1; i >= 0; i--) {
     const candidate = rawTranscript[i]
@@ -983,6 +977,10 @@ export async function assembleTavernMessages(opts: {
         activeCharName = picked.name
         groupSpeakerCardId = picked.cardId
         groupSpeakerName = picked.name
+        opts.onGroupSpeakerSelected?.({
+          speakerCardId: picked.cardId,
+          usedManualOverride: selection.reason === 'manual_override',
+        })
         const others = loadedCards.filter(c => c.cardId !== picked.cardId)
         const groupBlock = buildGroupCastPromptBlock({
           speakerCard: picked,
@@ -993,6 +991,17 @@ export async function assembleTavernMessages(opts: {
       }
     }
   }
+
+  const applyPromptRegex = (text: string): string =>
+    applyTavernRegex({
+      text,
+      placement: TAVERN_PROMPT_PLACEMENT,
+      rules,
+      charName: activeCharName,
+      userName,
+      promptOnly: true,
+    })
+
   const damper = !isMinimal && lastUserMsg !== undefined
     ? evaluateNarrativeDamper(extractMessageText(lastUserMsg), userName, opts.config)
     : undefined
@@ -1001,7 +1010,7 @@ export async function assembleTavernMessages(opts: {
   const authorsNoteInjected = shouldInjectAuthorsNote(authorsNote, completedAssistantTurns)
   const expandedAuthorsNote = authorsNoteInjected && authorsNote !== undefined
     ? applyPromptRegex(expandDynamicMacros(authorsNote.content, {
-      charName,
+      charName: activeCharName,
       userName,
       vars: mvuProj.variables,
     })).trim()
@@ -1011,7 +1020,7 @@ export async function assembleTavernMessages(opts: {
   const scenarioText = [
     authorsNote?.position === 'before_scenario' && authorsNoteBlock ? authorsNoteBlock : '',
     scenario?.synopsis.trim() ? `[Scenario Synopsis: ${scenario.title}]\n${scenario.synopsis.trim()}` : '',
-    card?.data.scenario ?? '',
+    activeCard?.data.scenario ?? '',
     authorsNote?.position === 'after_scenario' && authorsNoteBlock ? authorsNoteBlock : '',
   ].filter(Boolean).join('\n\n')
 
@@ -1023,7 +1032,7 @@ export async function assembleTavernMessages(opts: {
 
   const expandWorldText = (raw: string): string =>
     applyPromptRegex(expandDynamicMacros(raw, {
-      charName,
+      charName: activeCharName,
       userName,
       vars: mvuProj.variables,
     }))
@@ -1092,11 +1101,11 @@ export async function assembleTavernMessages(opts: {
   // Inherited log context comes first so the roleplay prompt reads as the more
   // specific instruction on top of it.
   out.push(...inheritedSystemMessages)
-  if (!isMinimal && card?.data.system_prompt) {
+  if (!isMinimal && activeCard?.data.system_prompt) {
     // A card's static prompt is re-expanded on every assembly, so it must not
     // collect mutations; only the newest turn does.
-    const expandedCardSystem = expandDynamicMacros(card.data.system_prompt, {
-      charName,
+    const expandedCardSystem = expandDynamicMacros(activeCard.data.system_prompt, {
+      charName: activeCharName,
       userName,
       vars: mvuProj.variables,
     })

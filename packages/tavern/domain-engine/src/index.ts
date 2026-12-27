@@ -83,6 +83,7 @@ export class TavernDomainService extends Service {
   static inject = ['tavernAssets']
   static Config = ConfigSchema
   readonly backgroundRunner: TavernBackgroundRunner
+  private readonly pendingGroupSpeakers = new Map<string, { readonly speakerCardId: string; readonly usedManualOverride: boolean }>()
 
   constructor(ctx: Context, config: Config = {}) {
     super(ctx, 'tavern')
@@ -90,7 +91,13 @@ export class TavernDomainService extends Service {
     this.backgroundRunner = new TavernBackgroundRunner(ctx, ctx.tavernAssets.store, resolved)
     // Stop background chains and abort their model calls when the plugin unloads,
     // so an HMR reload does not leave work running against a disposed context.
-    ctx.effect(() => () => { this.backgroundRunner.stop() }, 'tavern: background runner')
+    ctx.effect(() => () => {
+      this.pendingGroupSpeakers.clear()
+      this.backgroundRunner.stop()
+    }, 'tavern: background runner')
+    ctx.on('session/disposed', (session) => {
+      this.pendingGroupSpeakers.delete(session.id)
+    })
 
     // Roleplay agents keep the tavern tools only; coding presets keep the harness ones.
     ctx.on('agent/created', ({ agent }) => {
@@ -115,6 +122,7 @@ export class TavernDomainService extends Service {
       }
       await this.backgroundRunner.waitForSettlement(payload.session.id)
       const scenario = await lookupScenario(payload.session)
+      this.pendingGroupSpeakers.delete(payload.session.id)
       return assembleTavernMessages({
         session: payload.session,
         baseMessages: base,
@@ -124,6 +132,9 @@ export class TavernDomainService extends Service {
         assetStore: ctx.tavernAssets.store,
         config: resolved,
         scenario,
+        onGroupSpeakerSelected: (selection) => {
+          this.pendingGroupSpeakers.set(payload.session.id, selection)
+        },
         onVarOps: ({ ops, events, mergedWorldEntries }) => {
           // A macro assignment (`{{.counter++}}`) is a model-visible state change, so
           // it becomes a durable event rather than an in-memory edit of the snapshot.
@@ -283,6 +294,18 @@ export class TavernDomainService extends Service {
         if (activeScript !== null && activeScript.cursorIndex + 1 < activeScript.chunkCount) {
           await ctx.tavernAssets.store.updateScript(activeScript.id, { cursorIndex: activeScript.cursorIndex + 1 })
         }
+      }
+
+      // 若本局处于多角色群聊模式，在回合正常结束后推进 lastSpeakerCardId 并清除一次性手动指定覆盖。
+      const pendingSpeaker = this.pendingGroupSpeakers.get(agent.session.id)
+      this.pendingGroupSpeakers.delete(agent.session.id)
+      if (pendingSpeaker !== undefined) {
+        await ctx.tavernAssets.store.updateSessionConfig(agent.session.id, {
+          groupConfig: {
+            lastSpeakerCardId: pendingSpeaker.speakerCardId,
+            ...(pendingSpeaker.usedManualOverride ? { nextSpeakerCardId: null } : {}),
+          },
+        })
       }
 
       const settings = resolveSessionSettings(events)
