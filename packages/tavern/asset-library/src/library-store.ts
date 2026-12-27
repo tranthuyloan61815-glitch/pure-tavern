@@ -9,10 +9,20 @@
  * @module @deepseek-ai/dsh-tavern-asset-library/library-store
  */
 
-import { createHash } from 'node:crypto'
-import { mkdir, readFile, readdir, rm, stat } from 'node:fs/promises'
+import { mkdir, readdir, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
-import { normalizeWorldInfoEntry, parseCharacterCardBuffer } from './card-parser.ts'
+import {
+  deleteCardInDir,
+  getCardAvatarInDir,
+  getCardInDir,
+  importCardBufferInDir,
+  restoreCardOriginalInDir,
+  setCardAvatarInDir,
+  summarizeCards,
+  updateCardEmbeddedBookInDir,
+  updateCardInDir,
+  type CardStoreDirs,
+} from './cards-store.ts'
 import {
   allocateScenarioDirectoryInDir,
   buildScriptPromptBlockByIdInDir,
@@ -60,7 +70,6 @@ import {
   type TavernWritingSkillInput,
 } from './writing-skills-store.ts'
 import {
-  stripTavernPreviewMarkup,
   type TavernBookmark,
   type TavernCardBaselineKind,
   type TavernCardPatch,
@@ -433,6 +442,14 @@ export class TavernAssetStore {
 
   // ---- Character Cards ----
 
+  private get cardDirs(): CardStoreDirs {
+    return {
+      rootDir: this.rootDir,
+      cards: this.dirs.cards,
+      avatars: this.dirs.avatars,
+    }
+  }
+
   /** Import and persist a character card from PNG/JSON/CHARX bytes. */
   async importCardBuffer(
     buf: Uint8Array,
@@ -440,69 +457,20 @@ export class TavernAssetStore {
     explicitCardId?: string,
   ): Promise<TavernCardRecord> {
     await this.ensureReady()
-    // Parsing is pure, so it stays outside the lock; everything that touches the
-    // card, its avatar, and its baseline runs inside one cycle keyed by id. An
-    // unlocked check-then-write let a delete's rm race an import's baseline write
-    // and leave a surviving backup that restored a card the user had removed.
-    const { card, avatarBuffer } = parseCharacterCardBuffer(buf, filename)
-    const slug = safeId(card.name.toLowerCase().replace(/\s+/g, '-'), 'card')
-    const digest = createHash('sha256').update(card.cardRevisionId).digest('hex').slice(0, 6)
-    const cardId = explicitCardId ? safeId(explicitCardId, 'card') : `${slug}-${digest}`
-    return withFileLock(this.fileLocks, join(this.dirs.cards, `${cardId}.json`), async () => {
-      const existing = await this.getCard(cardId)
-      const now = Date.now()
-      const record: TavernCardRecord = {
-        cardId,
-        cardRevisionId: card.cardRevisionId,
-        name: card.name,
-        creator: card.data.creator,
-        tags: card.data.tags,
-        greetings: card.greetings,
-        data: card.data,
-        worldInfoEntries: card.worldInfoEntries,
-        embeddedRegex: card.embeddedRegex,
-        hasAvatar: avatarBuffer !== undefined || existing?.hasAvatar === true,
-        createdAt: existing?.createdAt ?? now,
-        updatedAt: now,
-      }
-      if (avatarBuffer !== undefined) {
-        await atomicWriteFile(join(this.dirs.avatars, `${cardId}.png`), avatarBuffer)
-      }
-      // Keep one immutable backup per card id, whatever import path supplied it: the
-      // explicit-cardId route used to skip this entirely, so `restoreCardOriginal`
-      // answered 404 for every card re-imported over a chosen id. Only a first import
-      // produces a true original — re-importing over an existing card writes a second
-      // working version, so a baseline seeded from it records `backfilled`.
-      const origPath = join(this.rootDir, 'cards-original', `${cardId}.json`)
-      if ((await readJsonSafe<TavernCardRecord>(origPath)) === null) {
-        await mkdir(join(this.rootDir, 'cards-original'), { recursive: true })
-        const baselineKind: TavernCardBaselineKind = existing === null ? 'imported' : 'backfilled'
-        await atomicWriteFile(origPath, JSON.stringify({ ...record, baselineKind }, null, 2))
-        this.invalidateCache(join(this.rootDir, 'cards-original'))
-      }
-      await atomicWriteFile(join(this.dirs.cards, `${cardId}.json`), JSON.stringify(record, null, 2))
-      this.invalidateCache(this.dirs.cards)
-      return record
-    })
+    return importCardBufferInDir(
+      this.cardDirs,
+      this.fileLocks,
+      (dir: string) => { this.invalidateCache(dir) },
+      buf,
+      filename,
+      explicitCardId,
+    )
   }
 
   /** 将工作版角色卡恢复为首次导入时保存的不可变原版快照。 */
   async restoreCardOriginal(cardId: string): Promise<TavernCardRecord | null> {
     await this.ensureReady()
-    const stem = safeId(cardId, 'card')
-    return withFileLock(this.fileLocks, join(this.dirs.cards, `${stem}.json`), async () => {
-      // The baseline is addressed by the requested id, so the restore must land on
-      // that same id. Writing it under the cardId stored inside the baseline file
-      // created a second card whenever the two disagreed — a hand-edited or legacy
-      // baseline did exactly that — and left the requested card untouched.
-      const origPath = join(this.rootDir, 'cards-original', `${stem}.json`)
-      const orig = await readJsonSafe<TavernCardRecord>(origPath)
-      if (orig === null) return null
-      const restored: TavernCardRecord = { ...orig, cardId: stem, updatedAt: Date.now() }
-      await atomicWriteFile(join(this.dirs.cards, `${stem}.json`), JSON.stringify(restored, null, 2))
-      this.invalidateCache(this.dirs.cards)
-      return restored
-    })
+    return restoreCardOriginalInDir(this.cardDirs, this.fileLocks, (dir: string) => { this.invalidateCache(dir) }, cardId)
   }
 
   /** List all saved character card summaries sorted by most recently updated. */
@@ -511,43 +479,19 @@ export class TavernAssetStore {
       this.listJsonDir<TavernCardRecord>(this.dirs.cards),
       this.listCardBaselineKinds(),
     ])
-    return cards
-      .sort((a, b) => b.updatedAt - a.updatedAt)
-      .map((card): TavernCardSummary => {
-        const baselineKind = baselineKinds.get(card.cardId)
-        return {
-          cardId: card.cardId,
-          cardRevisionId: card.cardRevisionId,
-          name: card.name,
-          creator: card.creator,
-          tags: card.tags,
-          greetingCount: card.greetings.length,
-          firstGreetingPreview: stripTavernPreviewMarkup(card.greetings[0] ?? '').slice(0, 140),
-          hasAvatar: card.hasAvatar,
-          worldInfoCount: card.worldInfoEntries.length,
-          regexCount: card.embeddedRegex.length,
-          createdAt: card.createdAt,
-          updatedAt: card.updatedAt,
-          ...(baselineKind !== undefined ? { baselineKind } : {}),
-        }
-      })
+    return summarizeCards(cards, baselineKinds)
   }
 
   /** Retrieve one full card record by id. */
   async getCard(cardId: string): Promise<TavernCardRecord | null> {
     await this.ensureReady()
-    return readJsonSafe<TavernCardRecord>(join(this.dirs.cards, `${safeId(cardId)}.json`))
+    return getCardInDir(this.cardDirs, cardId)
   }
 
   /** Read PNG avatar bytes for a card, or null if absent. */
   async getCardAvatar(cardId: string): Promise<Uint8Array | null> {
     await this.ensureReady()
-    try {
-      return await readFile(join(this.dirs.avatars, `${safeId(cardId)}.png`))
-    } catch {
-      // A card imported from JSON has no avatar file; that is an ordinary answer.
-      return null
-    }
+    return getCardAvatarInDir(this.cardDirs, cardId)
   }
 
   /**
@@ -558,20 +502,7 @@ export class TavernAssetStore {
    */
   async setCardAvatar(cardId: string, bytes: Uint8Array): Promise<TavernCardRecord | null> {
     await this.ensureReady()
-    const id = safeId(cardId)
-    return withFileLock(this.fileLocks, join(this.dirs.cards, `${id}.json`), async () => {
-      const existing = await this.getCard(id)
-      if (existing === null) return null
-      await atomicWriteFile(join(this.dirs.avatars, `${id}.png`), bytes)
-      const next: TavernCardRecord = {
-        ...existing,
-        hasAvatar: true,
-        updatedAt: Date.now(),
-      }
-      await atomicWriteFile(join(this.dirs.cards, `${id}.json`), JSON.stringify(next, null, 2))
-      this.invalidateCache(this.dirs.cards)
-      return next
-    })
+    return setCardAvatarInDir(this.cardDirs, this.fileLocks, (dir: string) => { this.invalidateCache(dir) }, cardId, bytes)
   }
 
   /**
@@ -585,46 +516,19 @@ export class TavernAssetStore {
     rawEntries: readonly unknown[],
   ): Promise<TavernCardRecord | null> {
     await this.ensureReady()
-    const id = safeId(cardId)
-    return withFileLock(this.fileLocks, join(this.dirs.cards, `${id}.json`), async () => {
-      const existing = await this.getCard(id)
-      if (existing === null) return null
-      const entries = rawEntries.map((raw, idx) => normalizeWorldInfoEntry(raw, idx))
-      const next: TavernCardRecord = {
-        ...existing,
-        data: {
-          ...existing.data,
-          character_book: {
-            ...(existing.data.character_book?.name !== undefined ? { name: existing.data.character_book.name } : {}),
-            entries,
-          },
-        },
-        worldInfoEntries: entries,
-        updatedAt: Date.now(),
-      }
-      await atomicWriteFile(join(this.dirs.cards, `${id}.json`), JSON.stringify(next, null, 2))
-      this.invalidateCache(this.dirs.cards)
-      return next
-    })
+    return updateCardEmbeddedBookInDir(
+      this.cardDirs,
+      this.fileLocks,
+      (dir: string) => { this.invalidateCache(dir) },
+      cardId,
+      rawEntries,
+    )
   }
 
   /** Delete a card record, its avatar image, and its immutable original backup. */
   async deleteCard(cardId: string): Promise<boolean> {
     await this.ensureReady()
-    const id = safeId(cardId)
-    return withFileLock(this.fileLocks, join(this.dirs.cards, `${id}.json`), async () => {
-      const existed = (await this.getCard(id)) !== null
-      // Drop the backup too: a surviving original would silently become the restore
-      // target of an unrelated card re-imported under the same id later.
-      await Promise.all([
-        rm(join(this.dirs.cards, `${id}.json`), { force: true }),
-        rm(join(this.dirs.avatars, `${id}.png`), { force: true }),
-        rm(join(this.rootDir, 'cards-original', `${id}.json`), { force: true }),
-      ])
-      this.invalidateCache(this.dirs.cards)
-      this.invalidateCache(join(this.rootDir, 'cards-original'))
-      return existed
-    })
+    return deleteCardInDir(this.cardDirs, this.fileLocks, (dir: string) => { this.invalidateCache(dir) }, cardId)
   }
 
   /**
@@ -642,49 +546,7 @@ export class TavernAssetStore {
    */
   async updateCard(cardId: string, patch: TavernCardPatch): Promise<TavernCardRecord | null> {
     await this.ensureReady()
-    const id = safeId(cardId)
-    return withFileLock(this.fileLocks, join(this.dirs.cards, `${id}.json`), async () => {
-      const existing = await this.getCard(id)
-      if (existing === null) return null
-      const text = (next: string | undefined, fallback: string): string => next ?? fallback
-      const nextData = {
-        ...existing.data,
-        name: text(patch.name, existing.data.name),
-        description: text(patch.description, existing.data.description),
-        personality: text(patch.personality, existing.data.personality),
-        scenario: text(patch.scenario, existing.data.scenario),
-        system_prompt: text(patch.system_prompt, existing.data.system_prompt),
-        post_history_instructions: text(patch.post_history_instructions, existing.data.post_history_instructions),
-        mes_example: text(patch.mes_example, existing.data.mes_example),
-        creator_notes: text(patch.creator_notes, existing.data.creator_notes),
-        creator: text(patch.creator, existing.data.creator),
-        tags: patch.tags !== undefined ? [...patch.tags] : existing.tags,
-      }
-      const greetings = patch.greetings !== undefined ? patch.greetings.filter(g => g.trim() !== '') : existing.greetings
-      const firstGreeting = greetings[0] ?? existing.data.first_mes
-      const nextDataWithGreetings = {
-        ...nextData,
-        first_mes: firstGreeting,
-        alternate_greetings: greetings.slice(1),
-      }
-      const digest = createHash('sha256')
-        .update(JSON.stringify({ data: nextDataWithGreetings, greetings }))
-        .digest('hex')
-        .slice(0, 16)
-      const next: TavernCardRecord = {
-        ...existing,
-        cardRevisionId: `rev-${digest}`,
-        name: nextDataWithGreetings.name,
-        creator: nextDataWithGreetings.creator,
-        tags: nextDataWithGreetings.tags,
-        greetings,
-        data: nextDataWithGreetings,
-        updatedAt: Date.now(),
-      }
-      await atomicWriteFile(join(this.dirs.cards, `${id}.json`), JSON.stringify(next, null, 2))
-      this.invalidateCache(this.dirs.cards)
-      return next
-    })
+    return updateCardInDir(this.cardDirs, this.fileLocks, (dir: string) => { this.invalidateCache(dir) }, cardId, patch)
   }
 
   // ---- Presets ----
