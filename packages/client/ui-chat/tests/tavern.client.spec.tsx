@@ -616,7 +616,7 @@ describe('MVU status marker in display', () => {
   it('shows the fallback action failure text when editMessage returns ok:false without an error', async () => {
     const t = makeTranslate(zh)
     const { host } = makeHost({
-      editMessage: vi.fn(() => Promise.resolve({ ok: false as const })),
+      editMessage: vi.fn(() => Promise.resolve({ ok: false } as never)),
     })
     const view = render(
       <TavernGreetingNodeView

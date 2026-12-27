@@ -1497,7 +1497,7 @@ describe('MVU meter filtering and full prompt inspection', () => {
     await waitFor(() => { expect(view.container.textContent).toContain('FULL-TEXT') })
     expect(view.container.textContent).toContain('第 4 楼')
 
-    rerenderPanel(view, view.info, 'sess-mvu-other')
+    rerenderPanel(view, view.info, 'sess-mvu-other' as SessionId)
     expect(view.container.textContent).not.toContain('咖啡馆里的约定')
     expect(view.container.textContent).not.toContain('第 4 楼')
     expect(view.container.textContent).not.toContain('FULL-TEXT')
