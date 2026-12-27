@@ -8,7 +8,6 @@ import type {} from '@deepseek-ai/dsh-agent-default-model'
 import type {} from '@deepseek-ai/dsh-workspace'
 import { foldSurface, SessionId, SessionSeq, tavernMessageProjections, type SessionEvent } from '@deepseek-ai/dsh-session'
 import { applyCastIncrementalPatch, formatIncrementalCastPrompt, type TavernCastIncrementalPatch } from '../cast-profile.ts'
-import { createDefaultGroupConfig } from '../group-chat.ts'
 import { getOrBuildBm25Index, type Bm25FloorDocument } from '../history-bm25.ts'
 import { applyMvuCommands, parseInlineMvuCommands, stripMvuProtocolBlocks, toTavernVarMap } from '../mvu-engine.ts'
 import { buildRevertCommitPayload, extractMvuTimeline } from '../mvu-rules.ts'
@@ -32,6 +31,7 @@ import type { TavernSessionRadar, TavernVarMap } from '../types.ts'
 import { formatTavernStoryExport } from '../story-exporter.ts'
 import { computeLineDiff, summarizeDiffStats } from '../swipe-diff.ts'
 import { evaluateWritingSkills, mergeWithBuiltinWritingSkills } from '../writing-skills.ts'
+import { handleSessionConfigRoutes } from './session-config.ts'
 import {
   asOptionalBoolean,
   asOptionalMemoryKind,
@@ -78,6 +78,8 @@ export async function handleSessionRoutes(route: TavernRouteContext): Promise<bo
   if (segs[0] === 'sessions' && segs.length >= 3) {
     const sessionId = SessionId(seg1)
     const resource = seg2
+
+    if (await handleSessionConfigRoutes(route, sessionId, resource)) return true
 
     if (resource === 'mvu') {
       const session = ctx.sessions.get(sessionId)
@@ -514,66 +516,6 @@ export async function handleSessionRoutes(route: TavernRouteContext): Promise<bo
       return true
     }
 
-    if (resource === 'settings' && (method === 'PATCH' || method === 'PUT' || method === 'POST')) {
-      const session = ctx.sessions.get(sessionId)
-      if (session === undefined) { sendJson(res, 404, { error: 'SESSION_NOT_FOUND' }); return true }
-      const body = await readBoundedJson(req, res)
-      if (body === null) return true
-      const readMvuInjectMode = (v: unknown): 'summary' | 'display-only' | undefined =>
-        v === 'summary' || v === 'display-only' ? v : undefined
-      const readPromptMode = (v: unknown): 'full' | 'high-freedom' | 'minimal' | undefined =>
-        v === 'full' || v === 'high-freedom' || v === 'minimal' ? v : undefined
-      const readBackgroundModel = (v: unknown): { readonly provider: string; readonly model: string } | null | undefined => {
-        if (v === null) return null
-        if (v !== undefined && typeof v === 'object' && !Array.isArray(v)) {
-          const rec = v as Record<string, unknown>
-          if (typeof rec['provider'] === 'string' && typeof rec['model'] === 'string') {
-            return { provider: rec['provider'], model: rec['model'] }
-          }
-        }
-        return undefined
-      }
-      const rejected = rejectedFields(body, [
-        { name: 'autoCandidates', read: asOptionalBoolean },
-        { name: 'mvuInjectMode', read: readMvuInjectMode },
-        { name: 'promptMode', read: readPromptMode },
-        { name: 'injectWorldInfo', read: asOptionalBoolean },
-        { name: 'injectPreset', read: asOptionalBoolean },
-        { name: 'injectPosture', read: asOptionalBoolean },
-        { name: 'injectGuides', read: asOptionalBoolean },
-        { name: 'injectWritingSkills', read: asOptionalBoolean },
-        { name: 'backgroundModel', read: readBackgroundModel },
-      ])
-      if (rejected.length > 0) {
-        sendJson(res, 400, { code: 'BAD_REQUEST', error: `Invalid field(s): ${rejected.join(', ')}` })
-        return true
-      }
-      const autoCandidates = asOptionalBoolean(body['autoCandidates'])
-      const mvuInjectMode = readMvuInjectMode(body['mvuInjectMode'])
-      const promptMode = readPromptMode(body['promptMode'])
-      const injectWorldInfo = asOptionalBoolean(body['injectWorldInfo'])
-      const injectPreset = asOptionalBoolean(body['injectPreset'])
-      const injectPosture = asOptionalBoolean(body['injectPosture'])
-      const injectGuides = asOptionalBoolean(body['injectGuides'])
-      const injectWritingSkills = asOptionalBoolean(body['injectWritingSkills'])
-      const backgroundModel = readBackgroundModel(body['backgroundModel'])
-      session.append('tavern/settings-updated', {
-        ...(autoCandidates !== undefined ? { autoCandidates } : {}),
-        ...(mvuInjectMode !== undefined ? { mvuInjectMode } : {}),
-        ...(promptMode !== undefined ? { promptMode } : {}),
-        ...(injectWorldInfo !== undefined ? { injectWorldInfo } : {}),
-        ...(injectPreset !== undefined ? { injectPreset } : {}),
-        ...(injectPosture !== undefined ? { injectPosture } : {}),
-        ...(injectGuides !== undefined ? { injectGuides } : {}),
-        ...(injectWritingSkills !== undefined ? { injectWritingSkills } : {}),
-        ...(backgroundModel !== undefined ? { backgroundModel } : {}),
-        updatedAt: Date.now(),
-      })
-      // oxlint-disable-next-line typescript/no-deprecated -- 返回更新后的完整设置快照
-      sendJson(res, 200, { settings: resolveSessionSettings(session.snapshotEvents()) })
-      return true
-    }
-
     if (resource === 'export-story' && method === 'GET') {
       const session = ctx.sessions.get(sessionId)
       if (session === undefined) { sendJson(res, 404, { error: 'SESSION_NOT_FOUND' }); return true }
@@ -675,42 +617,6 @@ export async function handleSessionRoutes(route: TavernRouteContext): Promise<bo
       return true
     }
 
-    if (resource === 'auto-recall') {
-      if (method === 'GET') {
-        const cfg = await assetStore.getSessionConfig(sessionId)
-        sendJson(res, 200, {
-          autoRecallRelevantFloors: cfg?.autoRecallRelevantFloors === true,
-          autoRecallTopK: cfg?.autoRecallTopK ?? 3,
-        })
-        return true
-      }
-      if (method === 'PATCH' || method === 'PUT') {
-        const body = await readBoundedJson(req, res)
-        if (body === null) return true
-        const bad = rejectedFields(body, [
-          { name: 'autoRecallRelevantFloors', read: asOptionalBoolean },
-          { name: 'autoRecallTopK', read: asOptionalNumber },
-        ])
-        if (bad.length > 0) {
-          sendJson(res, 400, { code: 'BAD_REQUEST', error: `Invalid field(s): ${bad.join(', ')}` })
-          return true
-        }
-        const updated = await assetStore.updateSessionConfig(sessionId, {
-          ...(typeof body['autoRecallRelevantFloors'] === 'boolean'
-            ? { autoRecallRelevantFloors: body['autoRecallRelevantFloors'] }
-            : {}),
-          ...(typeof body['autoRecallTopK'] === 'number'
-            ? { autoRecallTopK: body['autoRecallTopK'] }
-            : {}),
-        })
-        sendJson(res, 200, {
-          autoRecallRelevantFloors: updated.autoRecallRelevantFloors === true,
-          autoRecallTopK: updated.autoRecallTopK ?? 3,
-        })
-        return true
-      }
-    }
-
     if (resource === 'chapters' && segs[3] === 'summarize' && method === 'POST') {
       const session = ctx.sessions.get(sessionId)
       if (session === undefined) { sendJson(res, 404, { error: 'SESSION_NOT_FOUND' }); return true }
@@ -744,7 +650,9 @@ export async function handleSessionRoutes(route: TavernRouteContext): Promise<bo
       const cast = await assetStore.listCast(sessionId)
       const settings = resolveSessionSettings(events)
       const scenario = await resolveScenarioForSession(ctx.get('workspaceRegistry')?.list(), session, assetStore)
-      const recentTexts = floors.map(floor => stripMvuProtocolBlocks(floor.raw))
+      const recentTexts = floors
+        .slice(-Math.max(12, config.writingSkillsScanMessages))
+        .map(floor => stripMvuProtocolBlocks(floor.raw))
       const skillsEnabled = settings.promptMode !== 'minimal' && settings.injectWritingSkills !== false
       const posture = resolveSessionPosture(events)
       const activeIds = formatIncrementalCastPrompt({
@@ -795,164 +703,6 @@ export async function handleSessionRoutes(route: TavernRouteContext): Promise<bo
       const snapshot = await assetStore.freezeUserProfileForSession(sessionId, forceEnable)
       sendJson(res, 200, { snapshot })
       return true
-    }
-
-    if (resource === 'authors-note') {
-      if (method === 'GET') {
-        const cfg = await assetStore.getSessionConfig(sessionId)
-        sendJson(res, 200, {
-          authorsNote: cfg?.authorsNote ?? {
-            content: '',
-            enabled: false,
-            depth: 4,
-            role: 'system',
-            interval: 1,
-            position: 'in_chat',
-            updatedAt: 0,
-          },
-        })
-        return true
-      }
-      if (method === 'PATCH' || method === 'PUT') {
-        const body = await readBoundedJson(req, res)
-        if (body === null) return true
-        const bad = rejectedFields(body, [
-          { name: 'content', read: asOptionalString },
-          { name: 'enabled', read: asOptionalBoolean },
-          { name: 'depth', read: asOptionalNumber },
-          { name: 'interval', read: asOptionalNumber },
-          { name: 'role', read: v => (v === 'system' || v === 'user' || v === 'assistant' ? v : undefined) },
-          { name: 'position', read: v => (v === 'in_chat' || v === 'before_scenario' || v === 'after_scenario' ? v : undefined) },
-        ])
-        if (bad.length > 0) {
-          sendJson(res, 400, { code: 'BAD_REQUEST', error: `Invalid field(s): ${bad.join(', ')}` })
-          return true
-        }
-        const role = body['role']
-        const position = body['position']
-        const updated = await assetStore.updateSessionConfig(sessionId, {
-          authorsNote: {
-            ...(typeof body['content'] === 'string' ? { content: body['content'] } : {}),
-            ...(typeof body['enabled'] === 'boolean' ? { enabled: body['enabled'] } : {}),
-            ...(typeof body['depth'] === 'number' ? { depth: body['depth'] } : {}),
-            ...(typeof body['interval'] === 'number' ? { interval: body['interval'] } : {}),
-            ...(role === 'system' || role === 'user' || role === 'assistant' ? { role } : {}),
-            ...(position === 'in_chat' || position === 'before_scenario' || position === 'after_scenario' ? { position } : {}),
-          },
-        })
-        sendJson(res, 200, { authorsNote: updated.authorsNote })
-        return true
-      }
-    }
-
-    if (resource === 'context-budget') {
-      if (method === 'GET') {
-        const cfg = await assetStore.getSessionConfig(sessionId)
-        sendJson(res, 200, {
-          contextBudget: cfg?.contextBudget ?? {
-            maxContextTokens: 0,
-            reserveResponseTokens: 1024,
-            worldInfoBudgetRatio: 0.25,
-            memoryBudgetRatio: 0.15,
-            trimStrategy: 'keep_greeting_and_tail',
-          },
-        })
-        return true
-      }
-      if (method === 'PATCH' || method === 'PUT') {
-        const body = await readBoundedJson(req, res)
-        if (body === null) return true
-        const bad = rejectedFields(body, [
-          { name: 'maxContextTokens', read: asOptionalNumber },
-          { name: 'reserveResponseTokens', read: asOptionalNumber },
-          { name: 'worldInfoBudgetRatio', read: asOptionalNumber },
-          { name: 'memoryBudgetRatio', read: asOptionalNumber },
-          { name: 'trimStrategy', read: v => (v === 'oldest_first' || v === 'keep_greeting_and_tail' ? v : undefined) },
-        ])
-        if (bad.length > 0) {
-          sendJson(res, 400, { code: 'BAD_REQUEST', error: `Invalid field(s): ${bad.join(', ')}` })
-          return true
-        }
-        const trimStrategy = body['trimStrategy']
-        const updated = await assetStore.updateSessionConfig(sessionId, {
-          contextBudget: {
-            ...(typeof body['maxContextTokens'] === 'number' ? { maxContextTokens: body['maxContextTokens'] } : {}),
-            ...(typeof body['reserveResponseTokens'] === 'number' ? { reserveResponseTokens: body['reserveResponseTokens'] } : {}),
-            ...(typeof body['worldInfoBudgetRatio'] === 'number' ? { worldInfoBudgetRatio: body['worldInfoBudgetRatio'] } : {}),
-            ...(typeof body['memoryBudgetRatio'] === 'number' ? { memoryBudgetRatio: body['memoryBudgetRatio'] } : {}),
-            ...(trimStrategy === 'oldest_first' || trimStrategy === 'keep_greeting_and_tail' ? { trimStrategy } : {}),
-          },
-        })
-        sendJson(res, 200, { contextBudget: updated.contextBudget })
-        return true
-      }
-    }
-
-    if (resource === 'group') {
-      if (segs.length === 3 && method === 'GET') {
-        const cfg = await assetStore.getSessionConfig(sessionId)
-        sendJson(res, 200, { group: cfg?.groupConfig ?? createDefaultGroupConfig(sessionId) })
-        return true
-      }
-      if (segs.length === 3 && (method === 'PUT' || method === 'PATCH')) {
-        const body = await readBoundedJson(req, res)
-        if (body === null) return true
-        const strategyReader = (v: unknown) => (
-          v === 'natural' || v === 'round_robin' || v === 'manual' || v === 'random' ? v : undefined
-        )
-        const talkReader = (v: unknown): Readonly<Record<string, number>> | undefined => {
-          if (v === null || typeof v !== 'object' || Array.isArray(v)) return undefined
-          const entries = Object.entries(v as Record<string, unknown>)
-          return entries.every(([, val]) => typeof val === 'number' && Number.isFinite(val))
-            ? (v as Record<string, number>)
-            : undefined
-        }
-        const bad = rejectedFields(body, [
-          { name: 'enabled', read: asOptionalBoolean },
-          { name: 'memberCardIds', read: asOptionalStringArray },
-          { name: 'mutedCardIds', read: asOptionalStringArray },
-          { name: 'strategy', read: strategyReader },
-          { name: 'allowSelfResponse', read: asOptionalBoolean },
-          { name: 'talkativenessByCardId', read: talkReader },
-          { name: 'nextSpeakerCardId', read: v => (v === null || typeof v === 'string' ? v : undefined) },
-        ])
-        if (bad.length > 0) {
-          sendJson(res, 400, { code: 'BAD_REQUEST', error: `Invalid field(s): ${bad.join(', ')}` })
-          return true
-        }
-        const rawStrategy = strategyReader(body['strategy'])
-        const rawMembers = asOptionalStringArray(body['memberCardIds'])
-        const rawMuted = asOptionalStringArray(body['mutedCardIds'])
-        const rawTalk = talkReader(body['talkativenessByCardId'])
-        const rawNext = body['nextSpeakerCardId']
-        const updated = await assetStore.updateSessionConfig(sessionId, {
-          groupConfig: {
-            ...(typeof body['enabled'] === 'boolean' ? { enabled: body['enabled'] } : {}),
-            ...(rawMembers !== undefined ? { memberCardIds: rawMembers } : {}),
-            ...(rawMuted !== undefined ? { mutedCardIds: rawMuted } : {}),
-            ...(rawStrategy !== undefined ? { strategy: rawStrategy } : {}),
-            ...(typeof body['allowSelfResponse'] === 'boolean' ? { allowSelfResponse: body['allowSelfResponse'] } : {}),
-            ...(rawTalk !== undefined ? { talkativenessByCardId: rawTalk } : {}),
-            ...(rawNext === null || typeof rawNext === 'string' ? { nextSpeakerCardId: rawNext } : {}),
-          },
-        })
-        sendJson(res, 200, { group: updated.groupConfig })
-        return true
-      }
-      if (segs[3] === 'next-speaker' && method === 'POST') {
-        const body = await readBoundedJson(req, res)
-        if (body === null) return true
-        const cardId = body['cardId']
-        if (cardId !== null && typeof cardId !== 'string') {
-          sendJson(res, 400, { code: 'BAD_REQUEST', error: 'Invalid field(s): cardId' })
-          return true
-        }
-        const updated = await assetStore.updateSessionConfig(sessionId, {
-          groupConfig: { nextSpeakerCardId: cardId },
-        })
-        sendJson(res, 200, { group: updated.groupConfig })
-        return true
-      }
     }
 
     if (resource === 'bookmarks') {

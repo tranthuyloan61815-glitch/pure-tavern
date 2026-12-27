@@ -689,6 +689,7 @@ export interface TavernAssemblyDiagnostic {
   readonly postHistoryChars: number
   readonly damperTriggered: boolean
   readonly authorsNoteInjected: boolean
+  readonly estimatedTokens?: number | undefined
   readonly budgetSummary?: TavernPromptBudgetSummary | undefined
 }
 
@@ -1058,45 +1059,6 @@ export async function assembleTavernMessages(opts: {
     structuredTags: useStructuredSystem,
   })
 
-  // Apply regex to transcript turns without modifying stored session log, and strip internal protocol tags if appropriate.
-  // Only the newest turn may assign variables. A multi-step turn assembles the
-  // same history on every step, so letting an older message's `{{.counter++}}`
-  // collect a mutation would apply it once per step.
-  const lastIdx = rawTranscript.length - 1
-  let historyOut: Message[] = rawTranscript.map((msg, idx) => {
-    const depth = rawTranscript.length - 1 - idx
-    const rawText = extractMessageText(msg)
-    const stripped = msg.role === 'assistant' ? stripMvuProtocolBlocks(rawText) : rawText
-    const formatted = applyTavernRegex({
-      text: expandDynamicMacros(stripped, {
-        charName,
-        userName,
-        vars: mvuProj.variables,
-        ...(idx === lastIdx ? { varOps: macroVarOps } : {}),
-      }),
-      placement: TAVERN_PROMPT_PLACEMENT,
-      rules,
-      charName,
-      userName,
-      depth,
-      promptOnly: true,
-    })
-    if (msg.role === 'user') {
-      return freezeMessage({
-        id: msg.id,
-        role: 'user',
-        content: [{ type: 'text', text: formatted }],
-        source: msg.source,
-      })
-    }
-    return freezeMessage({
-      id: msg.id,
-      role: 'assistant',
-      content: [{ type: 'text', text: formatted }],
-      source: msg.source,
-    })
-  })
-
   const out: Message[] = []
   // Inherited log context comes first so the roleplay prompt reads as the more
   // specific instruction on top of it.
@@ -1133,11 +1095,78 @@ export async function assembleTavernMessages(opts: {
     )
   }
 
-  let trimmedFloorsCount = 0
+  // Apply regex to transcript turns without modifying stored session log, and strip internal protocol tags if appropriate.
+  // Only the newest turn may assign variables. A multi-step turn assembles the
+  // same history on every step, so letting an older message's `{{.counter++}}`
+  // collect a mutation would apply it once per step.
+  const lastIdx = rawTranscript.length - 1
+  const nonHistoryTokens = [...mergedOut, ...postHistoryOut]
+    .reduce((sum, msg) => sum + estimateTavernTokens(extractMessageText(msg)), 0)
+  const remainingHistoryTokens = Math.max(128, availableInputTokens - nonHistoryTokens)
+
+  // Pre-narrow the raw transcript before macros/regex/freeze when a token budget
+  // is active. The superset uses 1.5x the history budget plus a fixed cushion so
+  // every message that exact trimming could retain (including greeting and tail)
+  // remains a candidate, while doomed floors never pay for regex or macro work.
+  type RawTurn = (typeof rawTranscript)[number]
+  let candidates: readonly { readonly msg: RawTurn; readonly origIdx: number }[] = rawTranscript.map((msg, origIdx) => ({ msg, origIdx }))
+  let preTrimmed = 0
+  if (availableInputTokens > 0 && contextBudget !== undefined && rawTranscript.length > 16) {
+    const superset = applyHistoryTokenBudget(
+      rawTranscript,
+      extractMessageText,
+      Math.ceil(remainingHistoryTokens * 1.5) + 512,
+      contextBudget.trimStrategy,
+    )
+    const keptSet = new Set<RawTurn>(superset.kept)
+    const narrowed: { readonly msg: RawTurn; readonly origIdx: number }[] = []
+    for (let origIdx = 0; origIdx < rawTranscript.length; origIdx++) {
+      const msg = rawTranscript[origIdx]
+      // `lastIdx` always stays so `macroVarOps` can still collect from the newest turn.
+      if (msg !== undefined && (keptSet.has(msg) || origIdx === lastIdx)) {
+        narrowed.push({ msg, origIdx })
+      }
+    }
+    candidates = narrowed
+    preTrimmed = rawTranscript.length - candidates.length
+  }
+
+  let historyOut: Message[] = candidates.map(({ msg, origIdx }) => {
+    const depth = rawTranscript.length - 1 - origIdx
+    const rawText = extractMessageText(msg)
+    const stripped = msg.role === 'assistant' ? stripMvuProtocolBlocks(rawText) : rawText
+    const formatted = applyTavernRegex({
+      text: expandDynamicMacros(stripped, {
+        charName,
+        userName,
+        vars: mvuProj.variables,
+        ...(origIdx === lastIdx ? { varOps: macroVarOps } : {}),
+      }),
+      placement: TAVERN_PROMPT_PLACEMENT,
+      rules,
+      charName,
+      userName,
+      depth,
+      promptOnly: true,
+    })
+    if (msg.role === 'user') {
+      return freezeMessage({
+        id: msg.id,
+        role: 'user',
+        content: [{ type: 'text', text: formatted }],
+        source: msg.source,
+      })
+    }
+    return freezeMessage({
+      id: msg.id,
+      role: 'assistant',
+      content: [{ type: 'text', text: formatted }],
+      source: msg.source,
+    })
+  })
+
+  let exactTrimmed = 0
   if (availableInputTokens > 0 && contextBudget !== undefined && historyOut.length > 0) {
-    const nonHistoryTokens = [...mergedOut, ...postHistoryOut]
-      .reduce((sum, msg) => sum + estimateTavernTokens(extractMessageText(msg)), 0)
-    const remainingHistoryTokens = Math.max(128, availableInputTokens - nonHistoryTokens)
     const trimmed = applyHistoryTokenBudget(
       historyOut,
       extractMessageText,
@@ -1145,8 +1174,9 @@ export async function assembleTavernMessages(opts: {
       contextBudget.trimStrategy,
     )
     historyOut = [...trimmed.kept]
-    trimmedFloorsCount = trimmed.trimmedCount
+    exactTrimmed = trimmed.trimmedCount
   }
+  const trimmedFloorsCount = preTrimmed + exactTrimmed
 
   // Insert `atDepth` World Info entries directly into history relative to chat tail.
   // A card or world book may declare `role: 'system'` for such an entry; keep its
@@ -1223,11 +1253,12 @@ export async function assembleTavernMessages(opts: {
     memoriesChars,
     historyChars: historyOut.reduce((sum, msg) => sum + extractMessageText(msg).length, 0),
     userProfileChars: frozenProfile?.enabled && frozenProfile.frozenText ? frozenProfile.frozenText.length : 0,
-    cardSystemChars: !isMinimal ? (card?.data.system_prompt?.length ?? 0) : 0,
-    mesExampleChars: !isMinimal ? (card?.data.mes_example?.length ?? 0) : 0,
-    postHistoryChars: !isMinimal ? (card?.data.post_history_instructions?.length ?? 0) : 0,
+    cardSystemChars: !isMinimal ? (activeCard?.data.system_prompt?.length ?? 0) : 0,
+    mesExampleChars: !isMinimal ? (activeCard?.data.mes_example?.length ?? 0) : 0,
+    postHistoryChars: !isMinimal ? (activeCard?.data.post_history_instructions?.length ?? 0) : 0,
     damperTriggered: damper?.shouldInject === true,
     authorsNoteInjected: authorsNoteBlock !== '',
+    estimatedTokens: totalUsedTokens,
     ...(budgetSummary !== undefined ? { budgetSummary } : {}),
   })
   return mergedOut
@@ -1347,7 +1378,7 @@ export async function inspectTavernPromptAssembly(opts: {
   const trailingSystemCount = messages.slice(1).filter(m => m.role === 'system').length
   const presetOverrides = extractPresetSamplingOverrides(assets.preset.sampling)
   const totalChars = messages.reduce((sum, m) => sum + m.chars, 0)
-  const estimatedTokens = assembled.reduce((sum, msg) => sum + estimateTavernTokens(extractMessageText(msg)), 0)
+  const estimatedTokens = diag?.estimatedTokens ?? assembled.reduce((sum, msg) => sum + estimateTavernTokens(extractMessageText(msg)), 0)
   return {
     presetId: assets.preset.id,
     presetName: assets.preset.name,
