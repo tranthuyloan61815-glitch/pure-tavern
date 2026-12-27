@@ -493,6 +493,7 @@ describe('tab list', () => {
     expect(tabButton(view.container, 'cards').getAttribute('aria-controls')).toBe('tavern-studio-panel-cards')
     expect(tabButton(view.container, 'presets').getAttribute('tabindex')).toBe('-1')
     expect(tabButton(view.container, 'presets').getAttribute('aria-controls')).toBeNull()
+    expect(view.container.querySelector('[role="tabpanel"]')?.getAttribute('tabindex')).toBe('0')
   })
 
   it('switches sub-tabs on click', async () => {

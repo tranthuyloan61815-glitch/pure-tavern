@@ -261,6 +261,7 @@ export function TavernStudioPanel({
       <div
         className={css.scrollBody}
         role="tabpanel"
+        tabIndex={0}
         id={`tavern-studio-panel-${subTab}`}
         aria-labelledby={`tavern-studio-tab-${subTab}`}
       >

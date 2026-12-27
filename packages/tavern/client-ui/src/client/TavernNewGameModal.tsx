@@ -233,20 +233,38 @@ export function TavernNewGameOverlay({
           <button
             type="button"
             role="tab"
+            id="tavern-new-game-tab-scenario"
             aria-selected={tab === 'scenario'}
+            tabIndex={tab === 'scenario' ? 0 : -1}
             data-active={tab === 'scenario'}
             className={css.tabBtn}
             onClick={() => { userPickedTabRef.current = true; setTab('scenario') }}
+            onKeyDown={(event) => {
+              if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return
+              event.preventDefault()
+              userPickedTabRef.current = true
+              setTab('card')
+              document.getElementById('tavern-new-game-tab-card')?.focus()
+            }}
           >
             {t('newGame.tabScenario')}
           </button>
           <button
             type="button"
             role="tab"
+            id="tavern-new-game-tab-card"
             aria-selected={tab === 'card'}
+            tabIndex={tab === 'card' ? 0 : -1}
             data-active={tab === 'card'}
             className={css.tabBtn}
             onClick={() => { userPickedTabRef.current = true; setTab('card') }}
+            onKeyDown={(event) => {
+              if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return
+              event.preventDefault()
+              userPickedTabRef.current = true
+              setTab('scenario')
+              document.getElementById('tavern-new-game-tab-scenario')?.focus()
+            }}
           >
             {t('newGame.tabCard')}
           </button>

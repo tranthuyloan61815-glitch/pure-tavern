@@ -208,4 +208,33 @@ describe('TavernNewGameButton and TavernNewGameOverlay', () => {
     })
     expect(onStartScenario).toHaveBeenCalledWith('ws-new')
   })
+
+  it('supports roving tabindex and ArrowRight/ArrowLeft switching between scenario and card tabs', () => {
+    render(
+      <TavernNewGameOverlay
+        useOpen={bindSnapshotSelector(createSnapshotStore(true))}
+        useScenarios={bindSnapshotSelector(createSnapshotStore([scenario({ workspaceId: 'ws-1', title: '剧本一' })]))}
+        useCards={bindSnapshotSelector(createSnapshotStore([summary({ cardId: 'c1', name: '角色一' })]))}
+        sessions={{}}
+        onClose={vi.fn()}
+        onStartScenario={vi.fn(async () => {})}
+        onStartCard={vi.fn(async () => {})}
+        onOpenLibrary={vi.fn()}
+        onCardsChanged={vi.fn(async () => {})}
+        t={t}
+      />,
+    )
+    const scenarioTab = document.getElementById('tavern-new-game-tab-scenario')!
+    const cardTab = document.getElementById('tavern-new-game-tab-card')!
+    expect(scenarioTab.getAttribute('tabindex')).toBe('0')
+    expect(cardTab.getAttribute('tabindex')).toBe('-1')
+
+    fireEvent.keyDown(scenarioTab, { key: 'ArrowRight' })
+    expect(cardTab.getAttribute('aria-selected')).toBe('true')
+    expect(cardTab.getAttribute('tabindex')).toBe('0')
+    expect(scenarioTab.getAttribute('tabindex')).toBe('-1')
+
+    fireEvent.keyDown(cardTab, { key: 'ArrowLeft' })
+    expect(scenarioTab.getAttribute('aria-selected')).toBe('true')
+  })
 })
