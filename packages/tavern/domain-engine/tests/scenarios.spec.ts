@@ -275,13 +275,14 @@ describe('Pure Tavern Scenario model & lifecycle', () => {
         .join('\n')
       expect(sys1).toContain('Clockmaker at Pale Manor.')
       expect(sys1).toContain('Storm clouds gather over the manor.')
-      expect(sys1).toContain('clock tower conceals the hidden vault.')
       expect(sys1).toContain('Prefers atmospheric slow-burn mystery.')
-      // Script prompts ride in trailing user-role instructions after history.
+      // Dynamic keyword World Info and script prompts ride in trailing
+      // user-role instructions after history to preserve KV prompt caching.
       const tail1 = adapter.requests[0]!.messages
         .filter(m => m.role === 'user')
         .map(m => m.content.map(c => c.type === 'text' ? c.text : '').join(''))
         .join('\n')
+      expect(tail1).toContain('clock tower conceals the hidden vault.')
       expect(tail1).toContain('brass clock stops at midnight.')
 
       // 创建无角色卡的纯剧本会话并确认一样参与动态组装

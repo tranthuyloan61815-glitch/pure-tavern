@@ -1038,6 +1038,38 @@ export async function assembleTavernMessages(opts: {
       vars: mvuProj.variables,
     }))
 
+  // Split activated non-at_depth World Info into static prefix (constant entries)
+  // vs tail incremental block (keyword/recursion/sticky entries) so dynamic lore
+  // activations never mutate Message #0 and invalidate 100k+ tokens of KV cache.
+  const wiEntryById = new Map(candidateWorldEntries.map(entry => [entry.id, entry]))
+  const staticWiBefore: string[] = []
+  const staticWiAfter: string[] = []
+  const dynamicWiTail: string[] = []
+  for (const id of wi.activatedIds) {
+    const entry = wiEntryById.get(id)
+    if (entry === undefined) continue
+    if (entry.position === 'at_depth' || entry.position === 4) continue
+    const formatted = entry.content
+      .replaceAll('{{char}}', activeCharName)
+      .replaceAll('{{user}}', userName)
+      .trim()
+    if (!formatted) continue
+    if (entry.constant) {
+      if (entry.position === 'after_char' || entry.position === 1 || entry.position === 'after_an' || entry.position === 3) {
+        staticWiAfter.push(formatted)
+      } else {
+        staticWiBefore.push(formatted)
+      }
+    } else {
+      dynamicWiTail.push(formatted)
+    }
+  }
+  if (dynamicWiTail.length > 0) {
+    tailIncrementalBlocks.push(
+      `[Triggered World Info (Dynamic Lore)]\n${expandWorldText(dynamicWiTail.join('\n\n'))}`,
+    )
+  }
+
   const compiled = compilePresetSegments({
     preset: activePreset,
     charName: activeCharName,
@@ -1047,8 +1079,8 @@ export async function assembleTavernMessages(opts: {
     scenario: scenarioText,
     personaDescription: stablePrefixBlocks.join('\n\n'),
     dialogueExamples: isMinimal ? '' : (activeCard?.data.mes_example ?? ''),
-    worldInfoBefore: expandWorldText([...wi.beforeChar, ...wi.beforeAn].join('\n\n')),
-    worldInfoAfter: expandWorldText([...wi.afterChar, ...wi.afterAn].join('\n\n')),
+    worldInfoBefore: expandWorldText(staticWiBefore.join('\n\n')),
+    worldInfoAfter: expandWorldText(staticWiAfter.join('\n\n')),
     postHistoryCardInstructions: isMinimal ? '' : (activeCard?.data.post_history_instructions ?? ''),
     mvuSummary: [
       ...tailIncrementalBlocks,

@@ -1228,4 +1228,56 @@ describe('assembleTavernMessages: tail blocks', () => {
     expect(tinyPreview.messages.every(m => (m.preview?.length ?? 0) <= 50)).toBe(true)
     await ctx.fiber.dispose()
   })
+
+  it('keeps leading system prefix byte-identical when dynamic keyword World Info toggles on/off', async () => {
+    const { ctx, session, store } = await boot('s-kv-prefix-wi')
+    const card = await store.importCardBuffer(Buffer.from(JSON.stringify({
+      spec: 'chara_card_v2',
+      spec_version: '2.0',
+      data: {
+        name: '林绵绵',
+        description: '常驻角色描写',
+        first_mes: '开场白',
+        character_book: {
+          entries: [
+            { uid: 1, keys: [], content: '常驻世界规则', constant: true, enabled: true, position: 'after_char' },
+            { uid: 2, keys: ['青铜星盘'], content: '动态触发的星盘秘辛', constant: false, enabled: true, position: 'after_char' },
+          ],
+        },
+      },
+    })), 'lin.json')
+    session.append('tavern/card-bound', {
+      cardId: card.cardId, cardName: card.name, cardRevisionId: card.cardRevisionId,
+      greetings: ['开场白'], initialGreetingIndex: 0,
+    })
+
+    const turn1 = await assembleTavernMessages({
+      session,
+      baseMessages: [createUserMessage({ content: [{ type: 'text', text: '今天天气不错' }], source: { kind: 'user' } })],
+      assetStore: store,
+      config: DEFAULT_TAVERN_CONFIG,
+      scenario: null,
+    })
+    const turn2 = await assembleTavernMessages({
+      session,
+      baseMessages: [
+        createUserMessage({ content: [{ type: 'text', text: '今天天气不错' }], source: { kind: 'user' } }),
+        createUserMessage({ content: [{ type: 'text', text: '我拿出了青铜星盘' }], source: { kind: 'user' } }),
+      ],
+      assetStore: store,
+      config: DEFAULT_TAVERN_CONFIG,
+      scenario: null,
+    })
+
+    const sys1 = textOf([turn1[0]!])
+    const sys2 = textOf([turn2[0]!])
+    // Leading system message stays byte-for-byte identical so KV prompt cache never invalidates
+    expect(sys1).toBe(sys2)
+    expect(sys1).toContain('常驻世界规则')
+    expect(sys2).not.toContain('动态触发的星盘秘辛')
+    // Dynamic keyword lore is cleanly injected in the tail incremental block
+    expect(textOf(turn2)).toContain('[Triggered World Info (Dynamic Lore)]')
+    expect(textOf(turn2)).toContain('动态触发的星盘秘辛')
+    await ctx.fiber.dispose()
+  })
 })
