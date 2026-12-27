@@ -141,6 +141,12 @@ export function applyTavernThemeToDocument(theme: TavernThemeRecord): void {
   } else {
     delete root.dataset['tavernReaderMode']
   }
+  const bubbleStyle = theme.variables['--tavern-bubble-style']?.trim()
+  if (bubbleStyle === 'double-frame' || bubbleStyle === 'card' || bubbleStyle === 'glass' || bubbleStyle === 'plain') {
+    root.dataset['tavernBubbleStyle'] = bubbleStyle
+  } else {
+    delete root.dataset['tavernBubbleStyle']
+  }
   const styleId = 'dsh-tavern-theme-custom'
   let styleEl = document.getElementById(styleId) as HTMLStyleElement | null
   if (theme.customCss && theme.customCss.trim() !== '') {
@@ -169,6 +175,7 @@ export function clearTavernThemeFromDocument(): void {
   }
   root.dataset[APPLIED_THEME_VARIABLES] = ''
   delete root.dataset['tavernReaderMode']
+  delete root.dataset['tavernBubbleStyle']
   document.getElementById('dsh-tavern-theme-custom')?.remove()
 }
 

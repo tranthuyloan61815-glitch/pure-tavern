@@ -21,6 +21,7 @@ afterEach(() => {
   vi.restoreAllMocks()
   document.documentElement.removeAttribute('style')
   delete document.documentElement.dataset['dshTavernAppliedThemeVariables']
+  delete document.documentElement.dataset['tavernBubbleStyle']
   document.getElementById('dsh-tavern-theme-custom')?.remove()
 })
 
@@ -634,6 +635,59 @@ describe('visual theme workshop and mode switching', () => {
       fireEvent.click(buttonWith(document.body, '保存并应用视觉方案'))
       await Promise.resolve()
     })
+    expect(onThemeModeChange).toHaveBeenCalledWith('light')
+  })
+
+  it('saves and applies customizable double-frame bubble variables from the Blush Diary preset', async () => {
+    const fetchMock = stubFetch(() => Promise.resolve(new Response(JSON.stringify({
+      theme: theme({
+        id: 't-blush',
+        name: '柔粉手账双框',
+        active: true,
+        mode: 'light',
+        variables: {
+          '--tavern-bubble-style': 'double-frame',
+          '--tavern-assistant-bg': '#fff8fa',
+          '--tavern-assistant-inner-border': '#ebd98c',
+          '--tavern-user-bg': '#fff0f4',
+          '--tavern-font-size': '16px',
+          '--tavern-bubble-radius': '18px',
+        },
+      }),
+    }), { status: 200 })))
+    const onThemeModeChange = vi.fn()
+    const { container } = render(
+      <ProfileThemeTab
+        sessionId={sessionId}
+        profile={null}
+        themes={[]}
+        quickReplies={[]}
+        t={t}
+        onThemeModeChange={onThemeModeChange}
+        onReload={() => Promise.resolve()}
+        onStatus={() => {}}
+        onError={() => {}}
+      />,
+    )
+
+    fireEvent.click(buttonWith(container, '柔粉手账双框'))
+    await act(async () => {
+      fireEvent.click(buttonWith(container, '保存并应用视觉方案'))
+      await Promise.resolve()
+    })
+
+    const body = JSON.parse((fetchMock.mock.calls[0]![1] as RequestInit).body as string) as {
+      mode: string
+      variables: Record<string, string>
+    }
+    expect(body.mode).toBe('light')
+    expect(body.variables['--tavern-bubble-style']).toBe('double-frame')
+    expect(body.variables['--tavern-assistant-bg']).toBe('#fff8fa')
+    expect(body.variables['--tavern-assistant-inner-border']).toBe('#ebd98c')
+    expect(body.variables['--tavern-user-bg']).toBe('#fff0f4')
+    expect(body.variables['--tavern-font-size']).toBe('16px')
+    expect(body.variables['--tavern-bubble-radius']).toBe('18px')
+    expect(document.documentElement.dataset['tavernBubbleStyle']).toBe('double-frame')
     expect(onThemeModeChange).toHaveBeenCalledWith('light')
   })
 })

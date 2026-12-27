@@ -23,22 +23,146 @@ export interface ProfileThemeTabProps {
   readonly onError: (msg: string) => void
 }
 
+type TavernBubbleStyle = 'double-frame' | 'card' | 'glass' | 'plain'
+
 interface VisualAtmospherePreset {
   readonly id: string
   readonly name: string
   readonly mode: 'dark' | 'light'
+  readonly bubbleStyle: TavernBubbleStyle
   readonly accent: string
   readonly quoteColor: string
+  readonly assistantBg: string
+  readonly assistantBorder: string
+  readonly assistantInnerBorder: string
+  readonly userBg: string
+  readonly userBorder: string
+  readonly textColor: string
   readonly font: 'sans' | 'serif'
+  readonly fontSize: number
   readonly radius: number
 }
 
 const ATMOSPHERE_PRESETS: readonly VisualAtmospherePreset[] = [
-  { id: 'atelier', name: '暖羊皮纸琥珀', mode: 'light', accent: '#a46226', quoteColor: '#8b4513', font: 'serif', radius: 14 },
-  { id: 'obsidian', name: '暗夜墨玉鎏金', mode: 'dark', accent: '#dfa85b', quoteColor: '#f0c47a', font: 'serif', radius: 14 },
-  { id: 'gothic', name: '绯红哥特玫瑰', mode: 'dark', accent: '#c94c6d', quoteColor: '#eb8ba5', font: 'serif', radius: 12 },
-  { id: 'emerald', name: '翡翠森林星夜', mode: 'dark', accent: '#4ca882', quoteColor: '#80d4b0', font: 'sans', radius: 16 },
-  { id: 'cyber', name: '深海赛博青蓝', mode: 'dark', accent: '#3b9eff', quoteColor: '#7ec4ff', font: 'sans', radius: 10 },
+  {
+    id: 'blush-diary',
+    name: '柔粉手账双框',
+    mode: 'light',
+    bubbleStyle: 'double-frame',
+    accent: '#d66587',
+    quoteColor: '#b84a6f',
+    assistantBg: '#fff8fa',
+    assistantBorder: '#f0b6c6',
+    assistantInnerBorder: '#ebd98c',
+    userBg: '#fff0f4',
+    userBorder: '#e7a4b7',
+    textColor: '#4a353b',
+    font: 'sans',
+    fontSize: 16,
+    radius: 18,
+  },
+  {
+    id: 'obsidian',
+    name: '暗夜鎏金双框',
+    mode: 'dark',
+    bubbleStyle: 'double-frame',
+    accent: '#dfa85b',
+    quoteColor: '#f0c47a',
+    assistantBg: '#19161d',
+    assistantBorder: '#5f492d',
+    assistantInnerBorder: '#bfa065',
+    userBg: '#231f28',
+    userBorder: '#6e5638',
+    textColor: '#ece5da',
+    font: 'serif',
+    fontSize: 17,
+    radius: 16,
+  },
+  {
+    id: 'atelier',
+    name: '暖羊皮纸琥珀',
+    mode: 'light',
+    bubbleStyle: 'double-frame',
+    accent: '#a46226',
+    quoteColor: '#8b4513',
+    assistantBg: '#fbf5e6',
+    assistantBorder: '#d6b68a',
+    assistantInnerBorder: '#c99b5b',
+    userBg: '#f3e7cf',
+    userBorder: '#cca97a',
+    textColor: '#3b2a1a',
+    font: 'serif',
+    fontSize: 17,
+    radius: 16,
+  },
+  {
+    id: 'gothic',
+    name: '绯红哥特玫瑰',
+    mode: 'dark',
+    bubbleStyle: 'card',
+    accent: '#c94c6d',
+    quoteColor: '#eb8ba5',
+    assistantBg: '#1d1419',
+    assistantBorder: '#6b2f42',
+    assistantInnerBorder: '#c94c6d',
+    userBg: '#291a21',
+    userBorder: '#823b50',
+    textColor: '#f0e2e6',
+    font: 'serif',
+    fontSize: 16,
+    radius: 14,
+  },
+  {
+    id: 'emerald',
+    name: '翡翠森林星夜',
+    mode: 'dark',
+    bubbleStyle: 'glass',
+    accent: '#4ca882',
+    quoteColor: '#80d4b0',
+    assistantBg: '#141e1b',
+    assistantBorder: '#356652',
+    assistantInnerBorder: '#4ca882',
+    userBg: '#1b2924',
+    userBorder: '#427c64',
+    textColor: '#deece5',
+    font: 'sans',
+    fontSize: 16,
+    radius: 18,
+  },
+  {
+    id: 'cyber',
+    name: '深海赛博青蓝',
+    mode: 'dark',
+    bubbleStyle: 'glass',
+    accent: '#3b9eff',
+    quoteColor: '#7ec4ff',
+    assistantBg: '#0f1624',
+    assistantBorder: '#28588f',
+    assistantInnerBorder: '#3b9eff',
+    userBg: '#162136',
+    userBorder: '#356eb0',
+    textColor: '#e4f0ff',
+    font: 'sans',
+    fontSize: 16,
+    radius: 12,
+  },
+  {
+    id: 'novel-plain',
+    name: '极简纯文流',
+    mode: 'dark',
+    bubbleStyle: 'plain',
+    accent: '#dfa85b',
+    quoteColor: '#f0c47a',
+    assistantBg: '#18181b',
+    assistantBorder: '#3a3a42',
+    assistantInnerBorder: '#666673',
+    userBg: '#23232a',
+    userBorder: '#42424d',
+    textColor: '#ece9e2',
+    font: 'serif',
+    fontSize: 17,
+    radius: 12,
+  },
 ]
 
 const FONT_SERIF_STACK = '"Noto Serif SC", "Songti SC", "STSong", Georgia, serif'
@@ -78,12 +202,20 @@ export function ProfileThemeTab({
 
   // Visual Theme & Theater Workshop state
   const activeTheme = themes.find(th => th.active === true) ?? null
-  const [visualPresetName, setVisualPresetName] = useState('暗夜墨玉鎏金')
+  const [visualPresetName, setVisualPresetName] = useState('暗夜鎏金双框')
   const [visualMode, setVisualMode] = useState<'dark' | 'light'>('dark')
+  const [bubbleStyle, setBubbleStyle] = useState<TavernBubbleStyle>('double-frame')
   const [accentColor, setAccentColor] = useState('#dfa85b')
   const [quoteColor, setQuoteColor] = useState('#f0c47a')
+  const [assistantBg, setAssistantBg] = useState('#19161d')
+  const [assistantBorder, setAssistantBorder] = useState('#5f492d')
+  const [assistantInnerBorder, setAssistantInnerBorder] = useState('#bfa065')
+  const [userBg, setUserBg] = useState('#231f28')
+  const [userBorder, setUserBorder] = useState('#6e5638')
+  const [textColor, setTextColor] = useState('#ece5da')
   const [narrativeFont, setNarrativeFont] = useState<'sans' | 'serif'>('serif')
-  const [bubbleRadius, setBubbleRadius] = useState(14)
+  const [fontSizePx, setFontSizePx] = useState(17)
+  const [bubbleRadius, setBubbleRadius] = useState(16)
   const [backdropUrl, setBackdropUrl] = useState('')
   const [backdropBlur, setBackdropBlur] = useState(12)
   const [backdropOpacity, setBackdropOpacity] = useState(28)
@@ -101,6 +233,20 @@ export function ProfileThemeTab({
     const vars = activeTheme.variables
     if (vars['--tavern-accent']?.startsWith('#')) setAccentColor(vars['--tavern-accent'])
     if (vars['--tavern-quote-color']?.startsWith('#')) setQuoteColor(vars['--tavern-quote-color'])
+    if (vars['--tavern-assistant-bg']?.startsWith('#')) setAssistantBg(vars['--tavern-assistant-bg'])
+    if (vars['--tavern-assistant-border']?.startsWith('#')) setAssistantBorder(vars['--tavern-assistant-border'])
+    if (vars['--tavern-assistant-inner-border']?.startsWith('#')) setAssistantInnerBorder(vars['--tavern-assistant-inner-border'])
+    if (vars['--tavern-user-bg']?.startsWith('#')) setUserBg(vars['--tavern-user-bg'])
+    if (vars['--tavern-user-border']?.startsWith('#')) setUserBorder(vars['--tavern-user-border'])
+    if (vars['--tavern-text']?.startsWith('#')) setTextColor(vars['--tavern-text'])
+    const rawStyle = vars['--tavern-bubble-style']
+    if (rawStyle === 'double-frame' || rawStyle === 'card' || rawStyle === 'glass' || rawStyle === 'plain') {
+      setBubbleStyle(rawStyle)
+    }
+    if (vars['--tavern-font-size']) {
+      const parsedSize = Number.parseFloat(vars['--tavern-font-size'])
+      if (Number.isFinite(parsedSize) && parsedSize >= 13 && parsedSize <= 24) setFontSizePx(Math.round(parsedSize))
+    }
     if (vars['--tavern-narrative-font']) {
       setNarrativeFont(vars['--tavern-narrative-font'].toLowerCase().includes('serif') ? 'serif' : 'sans')
     }
@@ -171,9 +317,17 @@ export function ProfileThemeTab({
   const selectAtmospherePreset = (preset: VisualAtmospherePreset) => {
     setVisualPresetName(preset.name)
     setVisualMode(preset.mode)
+    setBubbleStyle(preset.bubbleStyle)
     setAccentColor(preset.accent)
     setQuoteColor(preset.quoteColor)
+    setAssistantBg(preset.assistantBg)
+    setAssistantBorder(preset.assistantBorder)
+    setAssistantInnerBorder(preset.assistantInnerBorder)
+    setUserBg(preset.userBg)
+    setUserBorder(preset.userBorder)
+    setTextColor(preset.textColor)
     setNarrativeFont(preset.font)
+    setFontSizePx(preset.fontSize)
     setBubbleRadius(preset.radius)
   }
 
@@ -198,9 +352,19 @@ export function ProfileThemeTab({
     try {
       const variables: Record<string, string> = {
         ...(activeTheme?.variables ?? {}),
+        '--tavern-bubble-style': bubbleStyle,
         '--tavern-accent': accentColor,
         '--tavern-quote-color': quoteColor,
+        '--tavern-assistant-bg': assistantBg,
+        '--tavern-assistant-border': assistantBorder,
+        '--tavern-assistant-inner-border': assistantInnerBorder,
+        '--tavern-user-bg': userBg,
+        '--tavern-user-border': userBorder,
+        '--tavern-text': textColor,
+        '--tavern-user-text': textColor,
+        '--tavern-font-size': `${fontSizePx}px`,
         '--tavern-narrative-font': narrativeFont === 'serif' ? FONT_SERIF_STACK : FONT_SANS_STACK,
+        '--tavern-font-family': narrativeFont === 'serif' ? FONT_SERIF_STACK : FONT_SANS_STACK,
         '--tavern-bubble-radius': `${bubbleRadius}px`,
         '--tavern-bg-blur': `${backdropBlur}px`,
         '--tavern-bg-opacity': backdropUrl !== '' ? (backdropOpacity / 100).toFixed(2) : '0',
@@ -418,7 +582,87 @@ export function ProfileThemeTab({
             </button>
           ))}
         </div>
+        <div className={css.statusLine}>{t('themes.bubbleStyle')}</div>
+        <div className={css.tagFilterRow}>
+          {([
+            ['double-frame', t('themes.bubbleStyleDouble')],
+            ['card', t('themes.bubbleStyleCard')],
+            ['glass', t('themes.bubbleStyleGlass')],
+            ['plain', t('themes.bubbleStylePlain')],
+          ] as const).map(([styleId, label]) => (
+            <button
+              key={styleId}
+              type="button"
+              className={bubbleStyle === styleId ? `${css.tagFilterBtn} ${css.tagFilterBtnActive}` : css.tagFilterBtn}
+              onClick={() => { setBubbleStyle(styleId) }}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
         <div className={css.colorSwatchRow}>
+          <label>
+            {t('themes.assistantBg')}
+            {' '}
+            <input
+              type="color"
+              className={css.colorInput}
+              value={assistantBg}
+              onChange={(e) => { setAssistantBg(e.target.value) }}
+            />
+          </label>
+          <label>
+            {t('themes.assistantBorder')}
+            {' '}
+            <input
+              type="color"
+              className={css.colorInput}
+              value={assistantBorder}
+              onChange={(e) => { setAssistantBorder(e.target.value) }}
+            />
+          </label>
+          {bubbleStyle === 'double-frame' && (
+            <label>
+              {t('themes.assistantInnerBorder')}
+              {' '}
+              <input
+                type="color"
+                className={css.colorInput}
+                value={assistantInnerBorder}
+                onChange={(e) => { setAssistantInnerBorder(e.target.value) }}
+              />
+            </label>
+          )}
+          <label>
+            {t('themes.userBg')}
+            {' '}
+            <input
+              type="color"
+              className={css.colorInput}
+              value={userBg}
+              onChange={(e) => { setUserBg(e.target.value) }}
+            />
+          </label>
+          <label>
+            {t('themes.userBorder')}
+            {' '}
+            <input
+              type="color"
+              className={css.colorInput}
+              value={userBorder}
+              onChange={(e) => { setUserBorder(e.target.value) }}
+            />
+          </label>
+          <label>
+            {t('themes.textColor')}
+            {' '}
+            <input
+              type="color"
+              className={css.colorInput}
+              value={textColor}
+              onChange={(e) => { setTextColor(e.target.value) }}
+            />
+          </label>
           <label>
             {t('themes.accentColor')}
             {' '}
@@ -466,11 +710,22 @@ export function ProfileThemeTab({
           </label>
         </div>
         <div className={css.rangeRow}>
+          <span>{t('themes.fontSizeValue', { value: String(fontSizePx) })}</span>
+          <input
+            type="range"
+            min={14}
+            max={22}
+            value={fontSizePx}
+            className={css.rangeInput}
+            onChange={(e) => { setFontSizePx(Number(e.target.value)) }}
+          />
+        </div>
+        <div className={css.rangeRow}>
           <span>{t('themes.bubbleRadiusValue', { value: String(bubbleRadius) })}</span>
           <input
             type="range"
             min={6}
-            max={24}
+            max={28}
             value={bubbleRadius}
             className={css.rangeInput}
             onChange={(e) => { setBubbleRadius(Number(e.target.value)) }}
@@ -513,18 +768,62 @@ export function ProfileThemeTab({
             </div>
           </>
         )}
-        <div
-          className={css.themePreviewCard}
-          style={{
-            borderRadius: `${bubbleRadius}px`,
-            fontFamily: narrativeFont === 'serif' ? FONT_SERIF_STACK : FONT_SANS_STACK,
-            borderColor: accentColor,
-          }}
-        >
-          <div style={{ color: accentColor, fontWeight: 600 }}>{visualPresetName}</div>
-          <div>
-            {t('themes.previewNarration')}
-            <span style={{ color: quoteColor }}>{t('themes.previewQuote')}</span>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+          <div
+            style={{
+              alignSelf: 'flex-end',
+              maxWidth: '86%',
+              padding: '8px 12px',
+              borderRadius: `${bubbleRadius}px`,
+              background: userBg,
+              border: `1.5px solid ${userBorder}`,
+              color: textColor,
+              fontSize: `${Math.max(12, fontSizePx - 2)}px`,
+            }}
+          >
+            {t('themes.previewUser')}
+          </div>
+          <div
+            className={css.themePreviewCard}
+            style={{
+              borderRadius: bubbleStyle === 'plain' ? '0px' : `${bubbleRadius}px`,
+              fontFamily: narrativeFont === 'serif' ? FONT_SERIF_STACK : FONT_SANS_STACK,
+              fontSize: `${Math.max(13, fontSizePx - 1)}px`,
+              background: bubbleStyle === 'plain' ? 'transparent' : assistantBg,
+              color: textColor,
+              borderTop: bubbleStyle === 'plain'
+                ? 'none'
+                : bubbleStyle === 'double-frame'
+                  ? `2px solid ${assistantBorder}`
+                  : `1px solid ${assistantBorder}`,
+              borderRight: bubbleStyle === 'plain'
+                ? 'none'
+                : bubbleStyle === 'double-frame'
+                  ? `2px solid ${assistantBorder}`
+                  : `1px solid ${assistantBorder}`,
+              borderBottom: bubbleStyle === 'plain'
+                ? 'none'
+                : bubbleStyle === 'double-frame'
+                  ? `2px solid ${assistantBorder}`
+                  : `1px solid ${assistantBorder}`,
+              borderLeft: bubbleStyle === 'plain'
+                ? 'none'
+                : bubbleStyle === 'card'
+                  ? `3px solid ${accentColor}`
+                  : bubbleStyle === 'double-frame'
+                    ? `2px solid ${assistantBorder}`
+                    : `1px solid ${assistantBorder}`,
+              boxShadow: bubbleStyle === 'double-frame'
+                ? `inset 0 0 0 4px ${assistantBg}, inset 0 0 0 5.5px ${assistantInnerBorder}`
+                : undefined,
+              padding: bubbleStyle === 'double-frame' ? '14px 16px' : undefined,
+            }}
+          >
+            <div style={{ color: accentColor, fontWeight: 600 }}>{visualPresetName}</div>
+            <div>
+              {t('themes.previewNarration')}
+              <span style={{ color: quoteColor }}>{t('themes.previewQuote')}</span>
+            </div>
           </div>
         </div>
         <div className={css.row}>

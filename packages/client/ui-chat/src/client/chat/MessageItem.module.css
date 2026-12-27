@@ -19,6 +19,18 @@
      conversation column, where the axis variable is absent. */
   max-width: min(calc(var(--dsh-chat-content-width, 748px) * 0.702), 82%);
 }
+
+/* Customizable user bubble colors & radius applied when a Tavern bubble theme is active. */
+:global(html[data-tavern-bubble-style]) .userStack :global([data-message-bubble]) {
+  background: var(--tavern-user-bg, var(--dsw-specific-bubble));
+  border: 1.5px solid var(--tavern-user-border, color-mix(in srgb, var(--tavern-accent, transparent) 42%, transparent));
+  border-radius: var(--tavern-bubble-radius, var(--dsw-radius-xl));
+  color: var(--tavern-user-text, var(--tavern-text, var(--dsw-alias-label-primary)));
+  padding: 12px 18px;
+  font-size: calc(var(--tavern-font-size, calc(var(--dsh-content-font-size, 14px) + 2px)) - 1px);
+  line-height: 1.7;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 0.05);
+}
 .referenceSummary {
   color: var(--dsw-alias-label-tertiary);
   font-size: var(--dsh-content-font-size-secondary, 13px);
