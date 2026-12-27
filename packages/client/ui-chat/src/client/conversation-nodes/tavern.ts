@@ -280,13 +280,45 @@ function resolveFloorWithOverlay(
   }
 }
 
+function nodeTurnLocation(node: ChatConversationViewNode): {
+  readonly turn: number
+  readonly closed: boolean
+  readonly endReasonKind?: string | undefined
+} | undefined {
+  const loc = node.location
+  if (loc.kind !== 'turn' && loc.kind !== 'step') return undefined
+  return {
+    turn: loc.turn.turn,
+    closed: loc.turn.status === 'closed',
+    endReasonKind: loc.turn.end?.data.reason.kind,
+  }
+}
+
+function isFailedEndReason(kind: string | undefined): boolean {
+  return kind === 'error' || kind === 'aborted' || kind === 'interrupted'
+}
+
+function isSupersededOverlay(overlay: TavernOverlayChatData | undefined): boolean {
+  if (overlay === undefined) return false
+  return Object.keys(overlay.swipes).length > 0
+    || overlay.editedAny !== undefined
+    || Object.keys(overlay.editsBySwipe).length > 0
+}
+
+function withVisibility(node: ChatConversationViewNode, visibility: 'visible' | 'hidden'): ChatConversationViewNode {
+  return node.visibility === visibility ? node : { ...node, visibility }
+}
+
 /**
  * Incremental Chat builder extension joining hidden `tavern-overlay` projections
- * onto visible `tavern-greeting`, `assistant-step`, `turn-tail`, and `user` nodes.
+ * onto visible `tavern-greeting`, `assistant-step`, `turn-tail`, and `user` nodes,
+ * defaulting reasoning collapsed in Pure Tavern sessions, and hiding superseded
+ * failed turns / stale truncation notices after rollback or regeneration.
  */
 export class TavernFloorProjector {
   private readonly overlaysByTarget = new Map<number, TavernOverlayChatData>()
   private readonly nodeKeysByTarget = new Map<number, Set<string>>()
+  private isTavernSession = false
 
   private targetSeqFor(node: ChatConversationViewNode): number | undefined {
     const candidate = node as ChatNode
@@ -312,9 +344,28 @@ export class TavernFloorProjector {
     keys.add(node.key)
   }
 
-  private applyOverlay(node: ChatConversationViewNode, overlay: TavernOverlayChatData | undefined): ChatConversationViewNode {
-    if (overlay === undefined) return node
+  private markTavernDefaults(node: ChatConversationViewNode): ChatConversationViewNode {
+    if (!this.isTavernSession) return node
     const candidate = node as ChatNode
+    if (candidate.kind === 'assistant-step' && candidate.data.tavernHideReasoning !== true) {
+      return {
+        ...candidate,
+        data: { ...candidate.data, tavernHideReasoning: true },
+      }
+    }
+    if (candidate.kind === 'turn-process' && candidate.data.tavernHideReasoning !== true) {
+      return {
+        ...candidate,
+        data: { ...candidate.data, tavernHideReasoning: true },
+      }
+    }
+    return node
+  }
+
+  private applyOverlay(node: ChatConversationViewNode, overlay: TavernOverlayChatData | undefined): ChatConversationViewNode {
+    const stamped = this.markTavernDefaults(node)
+    if (overlay === undefined) return stamped
+    const candidate = stamped as ChatNode
     if (candidate.kind === 'tavern-greeting') {
       const resolved = resolveFloorWithOverlay(
         candidate.data.targetSeq,
@@ -391,32 +442,159 @@ export class TavernFloorProjector {
         },
       }
     }
+    return stamped
+  }
+
+  /**
+   * Compute turns whose whole visual footprint or stale failure banners should
+   * be hidden in Pure Tavern sessions (superseded failed turns, trigger-only
+   * regeneration/continuation bookkeeping turns, and regenerated/continued floors).
+   */
+  private computeHiddenTurns(allNodes: Iterable<ChatConversationViewNode>): {
+    readonly hiddenWholeTurns: ReadonlySet<number>
+    readonly hiddenNoticeTurns: ReadonlySet<number>
+  } {
+    const hiddenWholeTurns = new Set<number>()
+    const hiddenNoticeTurns = new Set<number>()
+    if (!this.isTavernSession) return { hiddenWholeTurns, hiddenNoticeTurns }
+
+    interface TurnSummary {
+      closed: boolean
+      hasUser: boolean
+      hasSettledReply: boolean
+      hasFailure: boolean
+      hasMaxTokens: boolean
+      readonly floorTargets: Set<number>
+    }
+    const turns = new Map<number, TurnSummary>()
+    let maxTurn = -1
+
+    for (const raw of allNodes) {
+      const candidate = raw as ChatNode
+      const info = nodeTurnLocation(raw)
+      if (info === undefined) continue
+      if (info.turn > maxTurn) maxTurn = info.turn
+      let summary = turns.get(info.turn)
+      if (summary === undefined) {
+        summary = {
+          closed: info.closed,
+          hasUser: false,
+          hasSettledReply: false,
+          hasFailure: isFailedEndReason(info.endReasonKind),
+          hasMaxTokens: info.endReasonKind === 'max-tokens',
+          floorTargets: new Set<number>(),
+        }
+        turns.set(info.turn, summary)
+      } else {
+        summary.closed ||= info.closed
+        summary.hasFailure ||= isFailedEndReason(info.endReasonKind)
+        summary.hasMaxTokens ||= info.endReasonKind === 'max-tokens'
+      }
+      if (candidate.kind === 'user') summary.hasUser = true
+      if (candidate.kind === 'turn-error') summary.hasFailure = true
+      if (candidate.kind === 'turn-max-tokens') summary.hasMaxTokens = true
+      if (candidate.kind === 'assistant-step') {
+        if (candidate.data.finalNode !== undefined) {
+          summary.floorTargets.add(candidate.data.finalNode.seq)
+          if (
+            candidate.data.status === 'settled'
+            && candidate.data.blocks.some(b => b.kind === 'text' && b.text.trim() !== '')
+          ) {
+            summary.hasSettledReply = true
+          }
+        }
+      }
+      if (candidate.kind === 'turn-tail' && candidate.data.closing !== null) {
+        summary.floorTargets.add(candidate.data.closing.finalNode.seq)
+      }
+    }
+
+    for (const [turn, summary] of turns) {
+      // 1. Once a floor has been regenerated, continued, or edited, hide stale
+      // truncation/error/retry banners left by its original turn.
+      for (const targetSeq of summary.floorTargets) {
+        if (isSupersededOverlay(this.overlaysByTarget.get(targetSeq))) {
+          hiddenNoticeTurns.add(turn)
+          break
+        }
+      }
+      if (!summary.closed) continue
+      // 2. Hide any earlier failed turn that produced no valid story reply once
+      // a later turn exists (retry / model switch / regenerate / continue).
+      if (summary.hasFailure && !summary.hasSettledReply && turn < maxTurn) {
+        hiddenWholeTurns.add(turn)
+        continue
+      }
+      // 3. Hide closed trigger-only turns (no visible user bubble, no own reply):
+      //    - successful regenerate/continue turns whose output projected onto an
+      //      earlier floor (removes orphan empty `turn-process` chrome), AND
+      //    - failed trigger-only turns once superseded by a newer turn.
+      if (!summary.hasUser && !summary.hasSettledReply
+        && ((!summary.hasFailure && !summary.hasMaxTokens) || turn < maxTurn)) {
+        hiddenWholeTurns.add(turn)
+      }
+    }
+
+    return { hiddenWholeTurns, hiddenNoticeTurns }
+  }
+
+  private applyTurnVisibility(
+    node: ChatConversationViewNode,
+    hiddenWholeTurns: ReadonlySet<number>,
+    hiddenNoticeTurns: ReadonlySet<number>,
+  ): ChatConversationViewNode {
+    const info = nodeTurnLocation(node)
+    if (info === undefined) return node
+    if (hiddenWholeTurns.has(info.turn)) {
+      return withVisibility(node, 'hidden')
+    }
+    const candidate = node as ChatNode
+    if (
+      hiddenNoticeTurns.has(info.turn)
+      && (candidate.kind === 'turn-max-tokens' || candidate.kind === 'turn-error' || candidate.kind === 'model-retry')
+    ) {
+      return withVisibility(node, 'hidden')
+    }
     return node
   }
 
   replace(nodes: readonly ChatConversationViewNode[]): readonly ChatConversationViewNode[] {
     this.overlaysByTarget.clear()
     this.nodeKeysByTarget.clear()
+    this.isTavernSession = false
     for (const node of nodes) {
       const candidate = node as ChatNode
+      if (candidate.kind === 'tavern-card' || candidate.kind === 'tavern-greeting' || candidate.kind === 'tavern-overlay') {
+        this.isTavernSession = true
+      }
       if (candidate.kind === 'tavern-overlay') {
         this.overlaysByTarget.set(candidate.data.targetSeq, candidate.data)
       } else {
         this.indexTarget(node)
       }
     }
-    return nodes.map((node) => {
+    const projected = nodes.map((node) => {
       const targetSeq = this.targetSeqFor(node)
-      return targetSeq === undefined ? node : this.applyOverlay(node, this.overlaysByTarget.get(targetSeq))
+      return targetSeq === undefined
+        ? this.markTavernDefaults(node)
+        : this.applyOverlay(node, this.overlaysByTarget.get(targetSeq))
     })
+    if (!this.isTavernSession) return projected
+    const { hiddenWholeTurns, hiddenNoticeTurns } = this.computeHiddenTurns(projected)
+    if (hiddenWholeTurns.size === 0 && hiddenNoticeTurns.size === 0) return projected
+    return projected.map(node => this.applyTurnVisibility(node, hiddenWholeTurns, hiddenNoticeTurns))
   }
 
   apply(upserts: readonly ChatConversationViewNode[], store: ChatNodeStore): readonly ChatConversationViewNode[] {
     const affectedTargets = new Set<number>()
     const byKey = new Map<string, ChatConversationViewNode>()
+    const wasTavern = this.isTavernSession
 
     for (const node of upserts) {
       const candidate = node as ChatNode
+      if (candidate.kind === 'tavern-card' || candidate.kind === 'tavern-greeting' || candidate.kind === 'tavern-overlay') {
+        this.isTavernSession = true
+      }
       if (candidate.kind === 'tavern-overlay') {
         this.overlaysByTarget.set(candidate.data.targetSeq, candidate.data)
         affectedTargets.add(candidate.data.targetSeq)
@@ -427,8 +605,18 @@ export class TavernFloorProjector {
       const targetSeq = this.targetSeqFor(node)
       byKey.set(
         node.key,
-        targetSeq === undefined ? node : this.applyOverlay(node, this.overlaysByTarget.get(targetSeq)),
+        targetSeq === undefined
+          ? this.markTavernDefaults(node)
+          : this.applyOverlay(node, this.overlaysByTarget.get(targetSeq)),
       )
+    }
+
+    if (!wasTavern && this.isTavernSession) {
+      for (const existing of store.values()) {
+        if (byKey.has(existing.key)) continue
+        const marked = this.markTavernDefaults(existing)
+        if (marked !== existing) byKey.set(existing.key, marked)
+      }
     }
 
     for (const targetSeq of affectedTargets) {
@@ -439,6 +627,19 @@ export class TavernFloorProjector {
         const current = byKey.get(key) ?? store.get(key)
         if (current !== undefined) {
           byKey.set(key, this.applyOverlay(current, overlay))
+        }
+      }
+    }
+
+    if (this.isTavernSession) {
+      const merged = new Map<string, ChatConversationViewNode>()
+      for (const existing of store.values()) merged.set(existing.key, existing)
+      for (const [key, node] of byKey) merged.set(key, node)
+      const { hiddenWholeTurns, hiddenNoticeTurns } = this.computeHiddenTurns(merged.values())
+      if (hiddenWholeTurns.size > 0 || hiddenNoticeTurns.size > 0) {
+        for (const [key, node] of merged) {
+          const updated = this.applyTurnVisibility(node, hiddenWholeTurns, hiddenNoticeTurns)
+          if (updated !== node) byKey.set(key, updated)
         }
       }
     }

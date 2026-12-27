@@ -58,11 +58,16 @@ export const ChatNodeSeat = memo(function ChatNodeSeat({
   const turn = turnOf(routedNode)
   const processPresentation = useChatNodeProcess(nodeKey)
   const processSpec = processPresentation?.spec
+  const tavernDefaultFold =
+    (routedNode?.kind === 'assistant-step' || routedNode?.kind === 'turn-process')
+    && routedNode.data.tavernHideReasoning === true
   const storedOpen = useStore(state => processSpec !== undefined
-    && turnProcessOpen(state, processSpec, bottom === true && deferCollapse))
+    && turnProcessOpen(state, processSpec, !tavernDefaultFold && bottom === true && deferCollapse))
   const liveProcess = processPresentation !== undefined && !processPresentation.turnClosed
   const interleavedInput = processPresentation?.hasInterleavedInput === true
-  const alwaysOpen = liveProcess || interleavedInput || turnProcessAlwaysOpen(routedNode)
+  const alwaysOpen = tavernDefaultFold
+    ? interleavedInput
+    : (liveProcess || interleavedInput || turnProcessAlwaysOpen(routedNode))
   const processOpen = alwaysOpen || storedOpen
   const setOpen = useCallback((open: boolean) => {
     if (processSpec !== undefined && !alwaysOpen) {

@@ -38,13 +38,16 @@ export const AssistantNodeView = memo(function AssistantNodeView({
     [fileMentions, owner, getFileTriggerProps],
   )
   const keepReplies = usePresentation(policy => policy.foldedReplies === 'all')
-  // A kept reply row stays visible while the folded Turn hides its inline reasoning.
-  const reasoningHidden = turnProcess !== undefined
-    && turnProcess.foldable
-    && (keepReplies
-      ? groupPart !== 'reasoning'
-      : turnProcess.spec.answerStep === data.step && turnProcess.spec.inlineReasoning)
-    && !turnProcess.open
+  // In Pure Tavern sessions, hide reasoning by default (both while streaming
+  // and after completion) until the user explicitly opens the Turn disclosure.
+  const reasoningHidden = data.tavernHideReasoning === true
+    ? !(turnProcess?.open ?? false)
+    : (turnProcess !== undefined
+      && turnProcess.foldable
+      && (keepReplies
+        ? groupPart !== 'reasoning'
+        : turnProcess.spec.answerStep === data.step && turnProcess.spec.inlineReasoning)
+      && !turnProcess.open)
   const revealProcess = useCallback(() => { turnProcess?.setOpen(true) }, [turnProcess])
   return (
     <AssistantMarkdown

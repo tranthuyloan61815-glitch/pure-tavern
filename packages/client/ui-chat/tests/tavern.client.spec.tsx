@@ -685,4 +685,144 @@ describe('MVU status marker in display', () => {
     expect(img2).not.toBeNull()
     expect(img2.getAttribute('src')).toBe('./api/tavern/cards/valid/avatar')
   })
+
+  it('defaults reasoning hidden in tavern sessions and hides failed turns & stale truncation banners on regeneration', () => {
+    const turnLoc = (turn: number, reasonKind: 'error' | 'max-tokens' | 'completed') => ({
+      kind: 'turn' as const,
+      turn: {
+        turn,
+        status: 'closed' as const,
+        start: { seq: turn * 10, time: 1_700_000_000_000 } as never,
+        end: { seq: turn * 10 + 9, time: 1_700_000_001_000, data: { turn, reason: { kind: reasonKind } } } as never,
+        steps: [],
+        data: new Map() as never,
+      },
+    })
+
+    const cardNode: ChatNode<'tavern-card'> = {
+      key: 'tavern-card:3',
+      kind: 'tavern-card',
+      id: '3',
+      target: 'chat',
+      anchorSeq: 3,
+      location: { kind: 'session' },
+      visibility: 'visible',
+      data: { seq: 3, time: 1, cardId: 'c1', cardName: '林晚照', greetings: ['开场'] },
+    }
+    // Turn 1: failed turn with no reply, superseded by Turn 2
+    const failedUser: ChatNode<'user'> = {
+      key: 'user:10',
+      kind: 'user',
+      id: '10',
+      target: 'chat',
+      anchorSeq: 10,
+      location: turnLoc(1, 'error'),
+      visibility: 'visible',
+      data: {
+        kind: 'user',
+        seq: 10,
+        time: 2,
+        turn: 1,
+        step: 1,
+        content: [{ type: 'text', text: '失败那轮的话' }],
+        source: { kind: 'user' },
+      } as never,
+    }
+    const failedErr: ChatNode<'turn-error'> = {
+      key: 'turn-error:1',
+      kind: 'turn-error',
+      id: '1',
+      target: 'chat',
+      anchorSeq: 19,
+      location: turnLoc(1, 'error'),
+      visibility: 'visible',
+      data: { kind: 'turn-error', seq: 19, time: 3, turn: 1, step: 1, message: 'boom' },
+    }
+    // Turn 2: truncated by max-tokens, then regenerated via Turn 3 overlay on seq 25
+    const t2Assistant: ChatNode<'assistant-step'> = {
+      key: 'assistant:25',
+      kind: 'assistant-step',
+      id: '25',
+      target: 'chat',
+      anchorSeq: 25,
+      location: turnLoc(2, 'max-tokens'),
+      visibility: 'visible',
+      data: {
+        status: 'settled',
+        turn: 2,
+        step: 1,
+        time: 4,
+        blocks: [
+          { kind: 'reasoning', text: '内部思考过程' },
+          { kind: 'text', text: '被截断的正文' },
+        ],
+        finalNode: { seq: 25, time: 4, kind: 'assistant', turn: 2, step: 1, blocks: [] } as never,
+      },
+    }
+    const t2MaxTokens: ChatNode<'turn-max-tokens'> = {
+      key: 'turn-max-tokens:2',
+      kind: 'turn-max-tokens',
+      id: '2',
+      target: 'chat',
+      anchorSeq: 25.3,
+      location: turnLoc(2, 'max-tokens'),
+      visibility: 'visible',
+      data: { kind: 'turn-max-tokens', seq: 29, time: 5, turn: 2, step: 1 },
+    }
+    // Turn 3: trigger-only regeneration turn with dangling turn-process and swipe overlay
+    const t3Process: ChatNode<'turn-process'> = {
+      key: 'turn-process:3',
+      kind: 'turn-process',
+      id: '3',
+      target: 'chat',
+      anchorSeq: 30,
+      location: turnLoc(3, 'completed'),
+      visibility: 'visible',
+      data: {
+        turn: 3,
+        controlAnchorSeq: 30,
+        processStartSeq: 30,
+        answerAnchorSeq: null,
+        answerStep: null,
+        inlineReasoning: false,
+        messageCount: 0,
+        toolCallCount: 0,
+        subagentCount: 0,
+      },
+    }
+    const t3Overlay: ChatNode<'tavern-overlay'> = {
+      key: 'tavern-overlay:25',
+      kind: 'tavern-overlay',
+      id: '25',
+      target: 'chat',
+      anchorSeq: 25,
+      location: { kind: 'session' },
+      visibility: 'hidden',
+      data: {
+        targetSeq: 25,
+        swipes: { 1: [{ kind: 'text', text: '重生成后的完整正文' }] },
+        activeSwipe: 1,
+        editsBySwipe: {},
+        mvuSummaryBySwipe: {},
+        mvuVarsBySwipe: {},
+      },
+    }
+
+    const projector = new TavernFloorProjector()
+    const projected = projector.replace([cardNode, failedUser, failedErr, t2Assistant, t2MaxTokens, t3Process, t3Overlay])
+    const byKey = new Map(projected.map(node => [node.key, node]))
+
+    // Superseded failed Turn 1 is completely hidden
+    expect(byKey.get('user:10')?.visibility).toBe('hidden')
+    expect(byKey.get('turn-error:1')?.visibility).toBe('hidden')
+    // Turn 2's stale max-tokens banner is hidden after swipe regeneration
+    expect(byKey.get('turn-max-tokens:2')?.visibility).toBe('hidden')
+    // Trigger-only Turn 3's empty dangling turn-process is hidden
+    expect(byKey.get('turn-process:3')?.visibility).toBe('hidden')
+    // Turn 2 assistant remains visible with new swipe text and reasoning hidden by default
+    const assistant = byKey.get('assistant:25') as ChatNode<'assistant-step'>
+    expect(assistant.visibility).toBe('visible')
+    expect(assistant.data.tavernHideReasoning).toBe(true)
+    expect(assistant.data.blocks.some(b => b.kind === 'text' && b.text === '重生成后的完整正文')).toBe(true)
+  })
 })

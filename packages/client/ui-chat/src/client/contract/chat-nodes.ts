@@ -54,6 +54,8 @@ export interface AssistantChatData {
   readonly usage?: unknown
   readonly finalNode?: AssistantMessageNode
   readonly tavernFloor?: TavernFloorMeta | undefined
+  /** In Pure Tavern sessions, hide reasoning blocks by default until explicitly expanded. */
+  readonly tavernHideReasoning?: true | undefined
 }
 
 /** Settled or interrupted Assistant payload with its durable presentation node. */
@@ -127,6 +129,8 @@ export interface TurnProcessChatData {
   readonly messageCount: number
   readonly toolCallCount: number
   readonly subagentCount: number
+  /** In Pure Tavern sessions, keep Turn process collapsed by default until clicked. */
+  readonly tavernHideReasoning?: true | undefined
 }
 
 /**

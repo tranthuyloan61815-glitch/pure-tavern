@@ -84,16 +84,17 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
     switch (block.kind) {
       case 'text':
         rendered.push(
-          <TavernTextBlock
-            key={i}
-            text={block.text}
-            streaming={streaming}
-            labels={labels}
-            fileMentions={mentions}
-            pathImages={pathImages}
-            textInteractionSource={textInteractionSource}
-            t={t}
-          />,
+          <div key={i} className={css.proseBlock} data-tavern-prose="">
+            <TavernTextBlock
+              text={block.text}
+              streaming={streaming}
+              labels={labels}
+              fileMentions={mentions}
+              pathImages={pathImages}
+              textInteractionSource={textInteractionSource}
+              t={t}
+            />
+          </div>,
         )
         break
       case 'reasoning':

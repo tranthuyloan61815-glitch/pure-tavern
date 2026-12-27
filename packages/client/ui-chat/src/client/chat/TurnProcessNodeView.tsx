@@ -16,7 +16,9 @@ export const TurnProcessNodeView = memo(function TurnProcessNodeView({
     ? node.location.turn
     : undefined
   if (turn?.status !== 'closed') return null
-  const canCollapse = turnProcess.foldable && turnProcess.hasContent && !turnProcessAlwaysOpen(node)
+  const canCollapse = turnProcess.foldable
+    && turnProcess.hasContent
+    && (node.data.tavernHideReasoning === true || !turnProcessAlwaysOpen(node))
   const reason = turn.end?.data.reason.kind
   const stopped = reason === 'aborted' || reason === 'interrupted'
   const elapsedMs = turn.start === undefined || turn.end === undefined ? undefined
