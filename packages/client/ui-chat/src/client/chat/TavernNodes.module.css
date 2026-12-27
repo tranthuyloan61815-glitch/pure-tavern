@@ -380,14 +380,17 @@
   color: var(--dsw-alias-state-error-primary);
 }
 
-:global(html[data-tavern-reader-mode='novel']) .greetingBody {
+/* Novel Reader Mode: book typography for greeting prose and the assistant
+   markdown rendered inside the greeting card (`.greetingBody` no longer exists). */
+:global(html[data-tavern-reader-mode='novel']) .greetingRoot {
   font-family: var(--tavern-font-family, Georgia, "Noto Serif SC", serif);
   font-size: var(--tavern-font-size, 17px);
   line-height: var(--tavern-line-height, 1.9);
   letter-spacing: 0.01em;
 }
 
-:global(html[data-tavern-reader-mode='novel']) .greetingBody p {
+:global(html[data-tavern-reader-mode='novel']) .greetingRoot p,
+:global(html[data-tavern-reader-mode='novel']) :global([data-tavern-greeting]) p {
   text-indent: var(--tavern-paragraph-indent, 2em);
   margin-block: 0.65em;
 }

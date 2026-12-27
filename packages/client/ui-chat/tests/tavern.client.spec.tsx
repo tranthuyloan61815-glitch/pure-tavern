@@ -595,6 +595,52 @@ describe('MVU status marker in display', () => {
     expect(rows().length).toBe(6)
   })
 
+  it('renders deeply nested MVU variables safely with an accessible meter label', () => {
+    const t = makeTranslate(zh)
+    let nested: Record<string, unknown> = { hp: 82 }
+    for (let depth = 0; depth < 16; depth++) {
+      nested = { layer: nested }
+    }
+    const variables = { tree: nested, hp: 65 }
+    const rows = flattenMvuVariables(variables)
+    expect(rows.length).toBeGreaterThan(0)
+    expect(rows.every(row => row.value !== undefined)).toBe(true)
+
+    const view = render(<TavernMvuStatus variables={variables} t={t} />)
+    const meter = view.container.querySelector('[data-tavern-mvu-meter]')
+    expect(meter).not.toBeNull()
+    expect(meter?.getAttribute('role')).toBe('progressbar')
+    expect(meter?.getAttribute('aria-label')).toBe('$.hp: 65%')
+  })
+
+  it('shows the fallback action failure text when editMessage returns ok:false without an error', async () => {
+    const t = makeTranslate(zh)
+    const { host } = makeHost({
+      editMessage: vi.fn(() => Promise.resolve({ ok: false as const })),
+    })
+    const view = render(
+      <TavernGreetingNodeView
+        {...STANDARD_NODE_RUNTIME}
+        node={makeGreetingNode()}
+        t={t}
+        openFile={() => {}}
+        inspectCall={undefined}
+        forkAt={() => {}}
+        loadImage={dummyLoadImage}
+        renderFactorySlot={() => null}
+        useTurnData={DUMMY_USE_TURN_DATA}
+        useDisclosure={DUMMY_USE_DISCLOSURE}
+        useGroupAction={DUMMY_USE_GROUP_ACTION}
+        tavernHost={host}
+      />,
+    )
+    fireEvent.click(view.getByText('编辑'))
+    const box = view.container.querySelector('textarea') as HTMLTextAreaElement
+    fireEvent.change(box, { target: { value: '修订后的开场白' } })
+    await act(async () => { fireEvent.click(view.getByText('保存')) })
+    expect(view.getByRole('alert').textContent).toBe('操作失败')
+  })
+
   it('recovers character avatar image when cardId changes after a prior load error', () => {
     const t = makeTranslate(zh)
     const makeBanner = (cardId: string, cardName: string): ChatNode<'tavern-card'> => ({

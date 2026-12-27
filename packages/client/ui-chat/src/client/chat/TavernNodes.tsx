@@ -1,4 +1,4 @@
-import { memo, useCallback, useState, useSyncExternalStore, type KeyboardEvent } from 'react'
+import { memo, useCallback, useMemo, useState, useSyncExternalStore, type KeyboardEvent } from 'react'
 import type { TavernClientActions } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import type { PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots'
@@ -207,7 +207,9 @@ export const TavernFloorToolbar = memo(function TavernFloorToolbar({
         ...(role === 'user' ? { preserveAttachments: true } : { swipeIndex: floor.activeSwipe }),
       })
       if (!result.ok) {
-        setErrorText(result.error.message)
+        // Remote failure carriers may omit `error` at runtime despite the static result type.
+        // oxlint-disable-next-line typescript/no-unnecessary-condition
+        setErrorText(result.error?.message ?? t('tavern.actionFailed'))
       } else {
         setEditing(false)
       }
@@ -216,7 +218,7 @@ export const TavernFloorToolbar = memo(function TavernFloorToolbar({
     } finally {
       setBusy(false)
     }
-  }, [actions, busy, draft, floor.activeSwipe, floor.targetSeq, host.sessionId, role, sessionRunning])
+  }, [actions, busy, draft, floor.activeSwipe, floor.targetSeq, host.sessionId, role, sessionRunning, t])
 
   const onEditorKeyDown = useCallback((event: KeyboardEvent<HTMLTextAreaElement>) => {
     if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
@@ -526,6 +528,16 @@ export function expandGreetingDisplayBlocks(
 
 const NOOP_RENDER_SLOT: PropsRenderSlots<'conversation.chat.reasoning.body' | 'conversation.chat.message.images'>['renderSlot'] = () => null
 
+const DEFAULT_PRESENTATION_POLICY: ChatPresentationPolicy = {
+  mode: 'standard',
+  foldCompletedTurns: false,
+  foldedReplies: 'all',
+  stepGrouping: 'collapsed',
+  liveProcessDetail: false,
+  settledReasoningPreview: false,
+  collapseTiming: 'completion',
+}
+
 /**
  * Character opening greeting floor renderer (`key: 'tavern-greeting'`),
  * supporting rich sanitized HTML/Markdown display, multi-greeting swipe navigation,
@@ -543,23 +555,17 @@ export const TavernGreetingNodeView = memo(function TavernGreetingNodeView({
   & TavernHostInjected
   & { readonly usePresentation?: UsePresentation | undefined }) {
   const data = node.data
-  const defaultPolicy: ChatPresentationPolicy = {
-    mode: 'standard',
-    foldCompletedTurns: false,
-    foldedReplies: 'all',
-    stepGrouping: 'collapsed',
-    liveProcessDetail: false,
-    settledReasoningPreview: false,
-    collapseTiming: 'completion',
-  }
-  const presentationHook: UsePresentation = usePresentation ?? (selector => selector(defaultPolicy))
+  const presentationHook: UsePresentation = usePresentation ?? (selector => selector(DEFAULT_PRESENTATION_POLICY))
   const plainText = blocksToEditableText(data.blocks)
   const displayUserName = tavernHost?.userName?.trim() || '旅行者'
-  const displayBlocks = expandGreetingDisplayBlocks(
-    data.blocks,
-    data.cardName,
-    displayUserName,
-    data.tavernFloor.mvuVariables,
+  const displayBlocks = useMemo(
+    () => expandGreetingDisplayBlocks(
+      data.blocks,
+      data.cardName,
+      displayUserName,
+      data.tavernFloor.mvuVariables,
+    ),
+    [data.blocks, data.cardName, displayUserName, data.tavernFloor.mvuVariables],
   )
   return (
     <div className={css.greetingRoot} data-tavern-greeting={data.cardId}>
