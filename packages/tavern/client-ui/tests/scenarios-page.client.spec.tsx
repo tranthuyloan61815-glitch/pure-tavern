@@ -16,6 +16,7 @@ import {
 } from '@deepseek-ai/dsh-client-test-runtime'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type {
+  TavernCardRecord,
   TavernCardSummary,
   TavernPreset,
   TavernScenarioProfile,
@@ -24,6 +25,7 @@ import { zh } from '../src/client/locales.ts'
 import {
   TavernScenariosPage,
   isDefaultWorkshopPath,
+  type TavernRecentSessionItem,
 } from '../src/client/TavernScenariosPage.tsx'
 
 afterEach(() => {
@@ -65,6 +67,10 @@ function renderPage(options: {
   readonly cards?: readonly TavernCardSummary[]
   readonly presets?: readonly TavernPreset[]
   readonly onDeleteScenario?: (id: string) => Promise<void>
+  readonly onStartCard?: (card: TavernCardRecord, greetingIndex: number, userName: string) => Promise<void>
+  readonly onStartStudioWithPrompt?: (prompt: string) => void
+  readonly onOpenSession?: (sessionId: SessionId) => void
+  readonly listRecentSessions?: () => readonly TavernRecentSessionItem[]
 } = {}) {
   const onPlayScenario = vi.fn()
   const onEditScenario = vi.fn()
@@ -99,6 +105,10 @@ function renderPage(options: {
       onCreateScenario={onCreateScenario}
       onDeleteScenario={onDeleteScenario}
       onRefresh={onRefresh}
+      {...(options.onStartCard !== undefined ? { onStartCard: options.onStartCard } : {})}
+      {...(options.onStartStudioWithPrompt !== undefined ? { onStartStudioWithPrompt: options.onStartStudioWithPrompt } : {})}
+      {...(options.onOpenSession !== undefined ? { onOpenSession: options.onOpenSession } : {})}
+      {...(options.listRecentSessions !== undefined ? { listRecentSessions: options.listRecentSessions } : {})}
       t={t}
     />,
   )
@@ -509,5 +519,163 @@ describe('delete confirmation', () => {
 
     await openDelete(view)
     expect(view.container.textContent).not.toContain('首次失败')
+  })
+})
+
+describe('DSH workbench views', () => {
+  it('filters scenarios, opens the right-hand preview drawer, and resumes recent sessions', async () => {
+    const fetchMock = vi.fn(() => Promise.resolve(new Response(JSON.stringify({
+      card: {
+        cardId: 'card-1',
+        cardRevisionId: 'rev-1',
+        name: '林绵绵',
+        creator: 'Tester',
+        description: '雨夜酒馆的少女',
+        personality: '',
+        scenario: '',
+        tags: ['雨夜'],
+        greetings: ['欢迎，{{user}}，我是{{char}}', '第二条开场白'],
+        hasAvatar: false,
+        worldInfoCount: 0,
+        regexCount: 0,
+        createdAt: 100,
+        updatedAt: 100,
+      },
+    }), { status: 200 })))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const onOpenSession = vi.fn()
+    const view = renderPage({
+      workspaces: [
+        workspace({ workspaceId: 'ws-1' as WorkspaceId, path: 'p/1', title: '雨夜酒馆' }),
+        workspace({ workspaceId: 'ws-2' as WorkspaceId, path: 'p/2', title: '无卡剧本' }),
+      ],
+      scenarios: [
+        scenario({ workspaceId: 'ws-1', title: '雨夜酒馆', directory: 'p/1', defaultCardId: 'card-1', scriptId: 'sc-1' }),
+        scenario({ workspaceId: 'ws-2', title: '无卡剧本', directory: 'p/2' }),
+      ],
+      cards: [card({ cardId: 'card-1', name: '林绵绵', greetingCount: 2 })],
+      onOpenSession,
+      listRecentSessions: () => [
+        {
+          sessionId: 'sess-play-1' as SessionId,
+          title: '雨夜初遇',
+          workspaceTitle: '雨夜酒馆',
+          mode: 'play',
+          updatedAt: Date.now() - 60_000,
+        },
+      ],
+    })
+
+    // Filter to scenarios with bound card.
+    fireEvent.click(screen.getByRole('button', { name: '已绑角色卡' }))
+    expect(view.container.querySelectorAll('article')).toHaveLength(1)
+    fireEvent.click(screen.getByRole('button', { name: '全部' }))
+    expect(view.container.querySelectorAll('article')).toHaveLength(2)
+
+    // Click scenario card header to open the right-hand preview pane with rendered ST template.
+    const cardTop = view.container.querySelector('article[data-scenario-id="ws-1"] [class*="scenarioCardTop"]')!
+    await act(async () => { fireEvent.click(cardTop) })
+    const preview = await screen.findByTestId('workbench-scenario-preview')
+    await waitFor(() => {
+      expect(preview.textContent).toContain('欢迎，旅行者，我是林绵绵')
+    })
+
+    // Switch opening inside preview drawer.
+    fireEvent.change(within(preview).getByLabelText('切换开场白'), { target: { value: '1' } })
+    expect(preview.textContent).toContain('第二条开场白')
+
+    // Resume a recent session.
+    fireEvent.click(screen.getByRole('button', { name: /雨夜初遇/ }))
+    expect(onOpenSession).toHaveBeenCalledWith('sess-play-1')
+  })
+
+  it('switches to Card Launcher lobby and starts a fresh card session with selected greeting and name', async () => {
+    const fullRecord: TavernCardRecord = {
+      cardId: 'card-1',
+      cardRevisionId: 'rev-1',
+      name: '林绵绵',
+      creator: 'Tester',
+      tags: ['雨夜'],
+      greetings: ['你好，{{user}}', '第二幕：{{user}}推开门'],
+      data: {
+        name: '林绵绵',
+        description: '雨夜酒馆的少女',
+        personality: '',
+        scenario: '',
+        first_mes: '你好，{{user}}',
+        mes_example: '',
+        creator_notes: '',
+        system_prompt: '',
+        post_history_instructions: '',
+        alternate_greetings: ['第二幕：{{user}}推开门'],
+        tags: ['雨夜'],
+        creator: 'Tester',
+        character_version: '1.0',
+        extensions: {},
+      },
+      worldInfoEntries: [],
+      embeddedRegex: [],
+      hasAvatar: false,
+      createdAt: 100,
+      updatedAt: 100,
+    }
+    vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(
+      new Response(JSON.stringify({ card: fullRecord }), { status: 200 }),
+    )))
+
+    const onStartCard = vi.fn(async () => {})
+    renderPage({
+      cards: [card({ cardId: 'card-1', name: '林绵绵', tags: ['雨夜'], greetingCount: 2 })],
+      onStartCard,
+    })
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('tab', { name: /角色卡开局/ }))
+    })
+
+    const lobby = await screen.findByTestId('workbench-card-lobby')
+    await waitFor(() => {
+      expect(lobby.textContent).toContain('你好，旅行者')
+    })
+
+    fireEvent.change(within(lobby).getByLabelText('故事里怎么称呼你？'), { target: { value: '林见深' } })
+    fireEvent.change(within(lobby).getByLabelText('切换开场白'), { target: { value: '1' } })
+    expect(lobby.textContent).toContain('第二幕：林见深推开门')
+
+    await act(async () => {
+      fireEvent.click(within(lobby).getByRole('button', { name: '开始游玩' }))
+    })
+    expect(onStartCard).toHaveBeenCalledWith(fullRecord, 1, '林见深')
+  })
+
+  it('switches to Creator Studio view and launches contextual AI skills', async () => {
+    const onStartStudioWithPrompt = vi.fn()
+    renderPage({
+      cards: [card({ cardId: 'card-1', name: '林绵绵' })],
+      onStartStudioWithPrompt,
+      listRecentSessions: () => [
+        {
+          sessionId: 'sess-play-9' as SessionId,
+          title: '第十四轮对话',
+          workspaceTitle: '雨夜酒馆',
+          mode: 'play',
+          updatedAt: Date.now(),
+        },
+      ],
+    })
+
+    fireEvent.click(screen.getByRole('tab', { name: /制卡与剧本工坊/ }))
+    const studio = screen.getByTestId('workbench-studio-view')
+    fireEvent.change(
+      within(studio).getByLabelText('创作灵感 / 改卡指令 / 故障现象（可选）'),
+      { target: { value: '增加好感度与心情字段' } },
+    )
+    fireEvent.click(within(studio).getByRole('button', { name: /老卡转 MVU/ }))
+
+    expect(onStartStudioWithPrompt).toHaveBeenCalledOnce()
+    const prompt = onStartStudioWithPrompt.mock.calls[0]![0] as string
+    expect(prompt).toContain('cardId=card-1')
+    expect(prompt).toContain('增加好感度与心情字段')
   })
 })

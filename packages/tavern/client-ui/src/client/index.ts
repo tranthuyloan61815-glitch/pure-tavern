@@ -579,7 +579,43 @@ export function apply(ctx: ClientContext): void {
     await refreshScenarioMetadata()
   }
 
-  // 注册左侧边栏「剧本库」入口与主视图全量剧本管理面板
+  const listRecentSessions = () => {
+    const wsSnap = ctx.workspaces.list.getSnapshot()
+    const sessSnap = ctx.sessions.list.getSnapshot()
+    const archived = new Set(wsSnap.archivedSessionIds)
+    const defaultName = ctx.locale.bind('common')('workspace.defaultName')
+    const wsTitleBySession = new Map<SessionId, string>()
+    for (const ws of wsSnap.items) {
+      const title = workspaceDisplayTitle(ws.title, defaultName)
+      for (const sid of ws.sessionIds) {
+        wsTitleBySession.set(sid, title)
+      }
+    }
+    const items: Array<{
+      readonly sessionId: SessionId
+      readonly title: string
+      readonly workspaceTitle: string
+      readonly mode: 'play' | 'studio'
+      readonly updatedAt: number
+    }> = []
+    for (const sid of sessSnap.ids) {
+      if (archived.has(sid)) continue
+      const row = sessSnap.byId[sid]
+      if (row === undefined) continue
+      const preset = row.projectionValues?.agentPreset
+      const mode: 'play' | 'studio' = preset === 'scenario-creator' ? 'studio' : 'play'
+      items.push({
+        sessionId: sid,
+        title: row.displayTitle.trim() || String(sid),
+        workspaceTitle: wsTitleBySession.get(sid) ?? '',
+        mode,
+        updatedAt: Number.isFinite(row.updatedAt) ? row.updatedAt : 0,
+      })
+    }
+    return items.sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 12)
+  }
+
+  // 注册左侧边栏「剧本工作台」入口与主视图一体化酒馆工作台面板
   ctx.effect(() => ctx.slots.inject('main', () => ctx.slots.register({
     name: 'main',
     key: SCENARIOS_PANEL_ID,
@@ -596,6 +632,10 @@ export function apply(ctx: ClientContext): void {
       onCreateScenario: openCreateScenario,
       onDeleteScenario: deleteScenario,
       onRefresh: refreshScenarioMetadata,
+      onStartCard: startFreshCardSession,
+      onStartStudioWithPrompt: (prompt) => { void startCreatorSession(prompt) },
+      onOpenSession: (sid) => { ctx.uiWorkspace.openSession(sid) },
+      listRecentSessions,
     }),
   }, TavernScenariosPage)), 'tavern-client-ui: scenarios main panel')
 

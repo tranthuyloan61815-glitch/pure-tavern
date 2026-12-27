@@ -23,17 +23,32 @@ import type {
   PropsRuntime,
 } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type {
+  TavernCardRecord,
   TavernCardSummary,
   TavernPreset,
   TavernScenarioProfile,
 } from '@deepseek-ai/dsh-tavern-asset-library/types'
 import { tavernApi, tavernCardAvatarUrl } from './api.ts'
 import type { TAVERN_UI_NS } from './locales.ts'
+import {
+  TavernCardLobbyView,
+  TavernCreatorStudioView,
+  TavernRecentSessionsStrip,
+  TavernScenarioPreviewPane,
+  type ScenarioWorkbenchEntry,
+  type TavernRecentSessionItem,
+} from './TavernWorkbenchViews.tsx'
 import css from './tavern-ui.module.css'
 
-/** 全局「剧本库」主面板及侧边栏导航共享 ID。 */
+export type { TavernRecentSessionItem } from './TavernWorkbenchViews.tsx'
+
+/** 全局「剧本工作台」主面板及侧边栏导航共享 ID。 */
 export const SCENARIOS_PANEL_ID = 'tavern-scenarios' as MainPanelId
+
+type WorkbenchViewTab = 'scenarios' | 'cards' | 'studio'
+type ScenarioFilterKind = 'all' | 'with-card' | 'with-script'
 
 /** 宿主注入给 `TavernScenariosPage` 的响应数据与操作回调。 */
 export interface TavernScenariosInjected {
@@ -48,20 +63,14 @@ export interface TavernScenariosInjected {
   readonly onCreateScenario: () => void
   readonly onDeleteScenario: (workspaceId: string) => Promise<void>
   readonly onRefresh: () => Promise<void> | void
-}
-
-interface ScenarioEntry {
-  readonly workspaceId: string
-  readonly displayTitle: string
-  readonly synopsis: string
-  readonly isDefault: boolean
-  readonly card: TavernCardSummary | undefined
-  readonly preset: TavernPreset | undefined
-  readonly worldCount: number
-  readonly regexCount: number
-  readonly sessionCount: number
-  readonly hasScript: boolean
-  readonly sortTime: number
+  /** 在「角色卡开局」视图直接以指定角色卡、开场白和玩家称呼开启新局。 */
+  readonly onStartCard?: ((card: TavernCardRecord, greetingIndex: number, userName: string) => Promise<void>) | undefined
+  /** 在「制卡与剧本工坊」视图带着上下文提示词启动创作会话。 */
+  readonly onStartStudioWithPrompt?: ((prompt: string) => void) | undefined
+  /** 在「继续最近会话」条中一键跳转回已有游玩/工坊会话。 */
+  readonly onOpenSession?: ((sessionId: SessionId) => void) | undefined
+  /** 读取当前活跃的酒馆游玩与创作会话快照。 */
+  readonly listRecentSessions?: (() => readonly TavernRecentSessionItem[]) | undefined
 }
 
 /**
@@ -84,12 +93,12 @@ function buildScenarioEntries(
   cards: readonly TavernCardSummary[],
   presets: readonly TavernPreset[],
   defaultWorkspaceTitle: string,
-): ScenarioEntry[] {
+): ScenarioWorkbenchEntry[] {
   const scenarioById = new Map(scenarios.map(item => [item.workspaceId, item]))
   const cardById = new Map(cards.map(card => [card.cardId, card]))
   const presetById = new Map(presets.map(preset => [preset.id, preset]))
   const seen = new Set<string>()
-  const items: ScenarioEntry[] = []
+  const items: ScenarioWorkbenchEntry[] = []
 
   const pushEntry = (workspaceId: string, ws?: WorkspaceView, profile?: TavernScenarioProfile): void => {
     const path = ws?.path ?? profile?.directory ?? ''
@@ -131,7 +140,7 @@ function buildScenarioEntries(
   })
 }
 
-function matchesScenarioQuery(entry: ScenarioEntry, query: string): boolean {
+function matchesScenarioQuery(entry: ScenarioWorkbenchEntry, query: string): boolean {
   if (query === '') return true
   const target = [
     entry.displayTitle,
@@ -142,8 +151,14 @@ function matchesScenarioQuery(entry: ScenarioEntry, query: string): boolean {
   return target.includes(query)
 }
 
+function matchesScenarioFilter(entry: ScenarioWorkbenchEntry, filter: ScenarioFilterKind): boolean {
+  if (filter === 'with-card') return entry.card !== undefined
+  if (filter === 'with-script') return entry.hasScript
+  return true
+}
+
 /**
- * 左侧边栏「剧本库」入口图标，严格返回单层图标节点以适配收起态提示框与尺寸控制。
+ * 左侧边栏「剧本工作台」入口图标，严格返回单层图标节点以适配收起态提示框与尺寸控制。
  * @param props - 侧边栏面板列表运行时尺寸属性。
  * @returns 书本线性图标元素。
  */
@@ -166,8 +181,9 @@ export function TavernScenariosNavIcon({ size }: PropsRuntime<'sidebar.panellist
 }
 
 /**
- * Pure Tavern 主栏「剧本库」管理页：
- * 集中展示全部剧本与工坊、绑定角色卡头像与预设统计，支持检索、开玩、修改设定、发起制作与删除。
+ * Pure Tavern 主栏「剧本工作台」（参考 DSH 酒馆一体化工作台设计）：
+ * 统一顶栏导航聚合「剧本大厅」「角色卡开局」「制卡与剧本工坊」三视图，
+ * 支持剧本右侧开场预览抽屉、拖拽导入角色卡、多开场白预览、5 大 AI 创作技能与最近游玩一键续玩。
  */
 export function TavernScenariosPage({
   defaultWorkspaceTitle,
@@ -180,6 +196,10 @@ export function TavernScenariosPage({
   onCreateScenario,
   onDeleteScenario,
   onRefresh,
+  onStartCard,
+  onStartStudioWithPrompt,
+  onOpenSession,
+  listRecentSessions,
   t,
 }: PropsRuntime<'main'>
   & PropsHooks<TavernScenariosInjected['hooks']>
@@ -190,9 +210,12 @@ export function TavernScenariosPage({
   const cards = useCards(items => items)
   const presets = usePresets(items => items)
 
+  const [activeTab, setActiveTab] = useState<WorkbenchViewTab>('scenarios')
   const [search, setSearch] = useState('')
+  const [filterKind, setFilterKind] = useState<ScenarioFilterKind>('all')
+  const [inspectedId, setInspectedId] = useState<string | null>(null)
   const [brokenAvatars, setBrokenAvatars] = useState<ReadonlySet<string>>(() => new Set())
-  const [deleteTarget, setDeleteTarget] = useState<ScenarioEntry | null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<ScenarioWorkbenchEntry | null>(null)
   const [deleteAck, setDeleteAck] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [deleteError, setDeleteError] = useState<string | null>(null)
@@ -211,8 +234,21 @@ export function TavernScenariosPage({
 
   const filteredEntries = useMemo(() => {
     const query = search.trim().toLowerCase()
-    return allEntries.filter(entry => matchesScenarioQuery(entry, query))
-  }, [allEntries, search])
+    return allEntries.filter(
+      entry => matchesScenarioQuery(entry, query) && matchesScenarioFilter(entry, filterKind),
+    )
+  }, [allEntries, search, filterKind])
+
+  const inspectedEntry = useMemo(
+    () => (inspectedId === null ? null : allEntries.find(e => e.workspaceId === inspectedId) ?? null),
+    [allEntries, inspectedId],
+  )
+
+  const recentSessions = useMemo(
+    () => (listRecentSessions !== undefined ? listRecentSessions() : []),
+    // Re-read recent sessions whenever workspace/scenario snapshots update.
+    [listRecentSessions, workspaces, scenarios],
+  )
 
   const markAvatarBroken = useCallback((cardId: string) => {
     setBrokenAvatars((prev) => {
@@ -236,8 +272,10 @@ export function TavernScenariosPage({
     if (deleteTarget === null || !deleteAck || deleting) return
     setDeleting(true)
     setDeleteError(null)
-    void onDeleteScenario(deleteTarget.workspaceId)
+    const deletedId = deleteTarget.workspaceId
+    void onDeleteScenario(deletedId)
       .then(() => {
+        if (inspectedId === deletedId) setInspectedId(null)
         setDeleteTarget(null)
         setDeleteAck(false)
       })
@@ -250,9 +288,9 @@ export function TavernScenariosPage({
       .finally(() => {
         setDeleting(false)
       })
-  }, [deleteAck, deleteTarget, deleting, onDeleteScenario, t])
+  }, [deleteAck, deleteTarget, deleting, inspectedId, onDeleteScenario, t])
 
-  const handleExportBundle = useCallback(async (entry: ScenarioEntry) => {
+  const handleExportBundle = useCallback(async (entry: ScenarioWorkbenchEntry) => {
     setBundleBusy(true)
     setDeleteError(null)
     setBundleStatus(null)
@@ -294,74 +332,88 @@ export function TavernScenariosPage({
     }
   }, [onRefresh, t])
 
+  const navItems: readonly { readonly id: WorkbenchViewTab; readonly label: string; readonly count?: number }[] = [
+    { id: 'scenarios', label: t('workbench.navScenarios'), count: allEntries.length },
+    { id: 'cards', label: t('workbench.navCards'), count: cards.length },
+    { id: 'studio', label: t('workbench.navStudio') },
+  ]
+
   return (
     <section
       className={css.scenariosPage}
       aria-label={t('scenariosPage.title')}
       data-testid="tavern-scenarios-page"
     >
+      <header className={css.workbenchTopBar}>
+        <div className={css.workbenchBrandCluster}>
+          <div className={css.scenariosTitleLine}>
+            <h1>{t('scenariosPage.title')}</h1>
+            <span className={css.scenariosCountBadge}>
+              {t('scenariosPage.countSummary', { count: allEntries.length })}
+            </span>
+          </div>
+          <nav
+            className={css.workbenchNav}
+            role="tablist"
+            aria-label={t('workbench.navAria')}
+          >
+            {navItems.map(item => (
+              <button
+                key={item.id}
+                type="button"
+                role="tab"
+                aria-selected={activeTab === item.id}
+                className={css.workbenchNavBtn}
+                data-active={activeTab === item.id}
+                data-workbench-tab={item.id}
+                onClick={() => { setActiveTab(item.id) }}
+              >
+                <span>{item.label}</span>
+                {item.count !== undefined && (
+                  <span className={css.workbenchNavCount}>{item.count}</span>
+                )}
+              </button>
+            ))}
+          </nav>
+        </div>
+
+        <input
+          ref={bundleInputRef}
+          type="file"
+          accept=".json,.tavern-scenario.json,application/json"
+          className={css.hiddenInput}
+          onChange={(event) => { void handleImportBundleFile(event) }}
+        />
+        <div className={css.bannerActions}>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={bundleBusy}
+            onClick={() => { bundleInputRef.current?.click() }}
+          >
+            {t('scenariosPage.importBundle')}
+          </Button>
+          <Button
+            variant="primary"
+            size="sm"
+            className={css.scenariosCreateBtn}
+            icon={<IconPlusOutlineRegular size={13} />}
+            onClick={onCreateScenario}
+          >
+            {t('scenariosPage.create')}
+          </Button>
+        </div>
+      </header>
+
       <div className={css.scenariosScroll}>
         <div className={css.scenariosContent}>
-          <div className={css.scenariosHeading}>
-            <div className={css.scenariosHeaderText}>
-              <div className={css.scenariosTitleLine}>
-                <h1>{t('scenariosPage.title')}</h1>
-                <span className={css.scenariosCountBadge}>
-                  {t('scenariosPage.countSummary', { count: allEntries.length })}
-                </span>
-              </div>
-              <p className={css.scenariosSubtitle}>{t('scenariosPage.subtitle')}</p>
-            </div>
-            <input
-              ref={bundleInputRef}
-              type="file"
-              accept=".json,.tavern-scenario.json,application/json"
-              className={css.hiddenInput}
-              onChange={(event) => { void handleImportBundleFile(event) }}
-            />
-            <div className={css.bannerActions}>
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={bundleBusy}
-                onClick={() => { bundleInputRef.current?.click() }}
-              >
-                {t('scenariosPage.importBundle')}
-              </Button>
-              <Button
-                variant="primary"
-                size="sm"
-                className={css.scenariosCreateBtn}
-                icon={<IconPlusOutlineRegular size={13} />}
-                onClick={onCreateScenario}
-              >
-                {t('scenariosPage.create')}
-              </Button>
-            </div>
-          </div>
-
-          <div className={css.scenariosToolbar}>
-            <div className={css.scenariosSearchBox}>
-              <Input
-                type="search"
-                icon={<IconSearchOutlineRegular />}
-                aria-label={t('scenariosPage.searchPlaceholder')}
-                placeholder={t('scenariosPage.searchPlaceholder')}
-                value={search}
-                onChange={(event) => { setSearch(event.target.value) }}
-              />
-              {search !== '' && (
-                <Button
-                  size="sm"
-                  className={css.scenariosSearchClear}
-                  aria-label={t('scenariosPage.searchClear')}
-                  onClick={() => { setSearch('') }}
-                >
-                  <IconCloseOutlineRegular />
-                </Button>
-              )}
-            </div>
-          </div>
+          <p className={css.workbenchLead}>
+            {activeTab === 'scenarios'
+              ? t('scenariosPage.subtitle')
+              : activeTab === 'cards'
+                ? t('workbench.cardsLead')
+                : t('workbench.studioLead')}
+          </p>
 
           {bundleStatus !== null && (
             <div className={css.statusLine} role="status">{bundleStatus}</div>
@@ -370,148 +422,258 @@ export function TavernScenariosPage({
             <div className={css.scenariosError} role="alert">{deleteError}</div>
           )}
 
-          {filteredEntries.length === 0 ? (
-            <div className={css.scenariosEmpty}>
-              <div className={css.scenariosEmptyTitle}>
-                {search.trim() !== '' ? t('scenariosPage.noMatch') : t('scenariosPage.emptyTitle')}
+          {activeTab === 'scenarios' && (
+            <>
+              <div className={css.scenariosToolbar}>
+                <div className={css.scenariosSearchBox}>
+                  <Input
+                    type="search"
+                    icon={<IconSearchOutlineRegular />}
+                    aria-label={t('scenariosPage.searchPlaceholder')}
+                    placeholder={t('scenariosPage.searchPlaceholder')}
+                    value={search}
+                    onChange={(event) => { setSearch(event.target.value) }}
+                  />
+                  {search !== '' && (
+                    <Button
+                      size="sm"
+                      className={css.scenariosSearchClear}
+                      aria-label={t('scenariosPage.searchClear')}
+                      onClick={() => { setSearch('') }}
+                    >
+                      <IconCloseOutlineRegular />
+                    </Button>
+                  )}
+                </div>
+
+                <div className={css.workbenchFilterGroup} role="group" aria-label={t('workbench.filterAria')}>
+                  {([
+                    ['all', 'workbench.filterAll'],
+                    ['with-card', 'workbench.filterWithCard'],
+                    ['with-script', 'workbench.filterWithScript'],
+                  ] as const).map(([kind, labelKey]) => (
+                    <button
+                      key={kind}
+                      type="button"
+                      className={css.workbenchFilterPill}
+                      aria-pressed={filterKind === kind}
+                      onClick={() => { setFilterKind(kind) }}
+                    >
+                      {t(labelKey)}
+                    </button>
+                  ))}
+                </div>
               </div>
-              <p className={css.scenariosEmptyHint}>
-                {t('scenariosPage.emptyHint')}
-              </p>
-              {search.trim() === '' && (
-                <Button
-                  variant="primary"
-                  size="sm"
-                  icon={<IconPlusOutlineRegular size={13} />}
-                  onClick={onCreateScenario}
-                >
-                  {t('scenariosPage.create')}
-                </Button>
-              )}
-            </div>
-          ) : (
-            <div className={css.scenarioGrid}>
-              {filteredEntries.map((entry) => {
-                const showAvatar = entry.card !== undefined
-                  && entry.card.hasAvatar
-                  && !brokenAvatars.has(entry.card.cardId)
-                const fallbackInitial = entry.displayTitle.slice(0, 1).toUpperCase() || t('scenariosPage.fallbackInitial')
-                const cardClass = entry.isDefault
-                  ? `${css.scenarioCard} ${css.scenarioCardDefault}`
-                  : css.scenarioCard
 
-                const avatarCard = showAvatar ? entry.card : undefined
-                return (
-                  <article
-                    key={entry.workspaceId}
-                    className={cardClass}
-                    data-scenario-id={entry.workspaceId}
-                  >
-                    <div className={css.scenarioCardTop}>
-                      {avatarCard !== undefined ? (
-                        <img
-                          src={tavernCardAvatarUrl(avatarCard.cardId)}
-                          alt={avatarCard.name}
-                          className={css.scenarioAvatar}
-                          onError={() => { markAvatarBroken(avatarCard.cardId) }}
-                        />
-                      ) : (
-                        <div className={css.scenarioAvatarFallback} aria-hidden="true">
-                          {fallbackInitial}
-                        </div>
-                      )}
-                      <div className={css.scenarioTitleBlock}>
-                        <div className={css.scenarioTitleRow}>
-                          <h2 className={css.scenarioTitle} title={entry.displayTitle}>
-                            {entry.displayTitle}
-                          </h2>
-                          {entry.isDefault && (
-                            <span className={css.scenarioDefaultTag}>{t('scenariosPage.defaultBadge')}</span>
-                          )}
-                        </div>
-                        <div className={css.scenarioCardSub}>
-                          {entry.card !== undefined ? entry.card.name : t('scenariosPage.freeformCard')}
-                        </div>
+              <div
+                className={css.workbenchSplitStage}
+                data-details={inspectedEntry !== null ? 'true' : 'false'}
+              >
+                <div className={css.workbenchSplitMain}>
+                  {filteredEntries.length === 0 ? (
+                    <div className={css.scenariosEmpty}>
+                      <div className={css.scenariosEmptyTitle}>
+                        {search.trim() !== '' || filterKind !== 'all'
+                          ? t('scenariosPage.noMatch')
+                          : t('scenariosPage.emptyTitle')}
                       </div>
-                    </div>
-
-                    {entry.synopsis !== '' ? (
-                      <p className={css.scenarioSynopsis} title={entry.synopsis}>{entry.synopsis}</p>
-                    ) : (
-                      <p className={css.scenarioSynopsisEmpty}>{t('scenariosPage.noSynopsis')}</p>
-                    )}
-
-                    <div className={css.scenarioMetaTags}>
-                      <span className={css.scenarioTag}>
-                        {t('scenariosPage.sessionsCount', { count: entry.sessionCount })}
-                      </span>
-                      {entry.preset !== undefined && (
-                        <span className={css.scenarioTag}>
-                          {t('scenariosPage.presetLabel', { name: entry.preset.name })}
-                        </span>
-                      )}
-                      {entry.worldCount > 0 && (
-                        <span className={css.scenarioTag}>
-                          {t('scenariosPage.worldCount', { count: entry.worldCount })}
-                        </span>
-                      )}
-                      {entry.regexCount > 0 && (
-                        <span className={css.scenarioTag}>
-                          {t('scenariosPage.regexCount', { count: entry.regexCount })}
-                        </span>
-                      )}
-                      {entry.hasScript && (
-                        <span className={css.scenarioTag}>{t('scenariosPage.scriptAttached')}</span>
-                      )}
-                    </div>
-
-                    <div className={css.scenarioCardActions}>
-                      <Button
-                        variant="primary"
-                        size="sm"
-                        className={css.scenarioPlayBtn}
-                        icon={<IconPlayOutlineRegular size={13} />}
-                        onClick={() => { onPlayScenario(entry.workspaceId) }}
-                      >
-                        {t('scenariosPage.play')}
-                      </Button>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        icon={<IconSlidersTwoOutlineRegular size={13} />}
-                        onClick={() => { onEditScenario(entry.workspaceId, entry.displayTitle) }}
-                      >
-                        {t('scenariosPage.settings')}
-                      </Button>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        disabled={bundleBusy}
-                        onClick={() => { void handleExportBundle(entry) }}
-                      >
-                        {t('scenariosPage.exportBundle')}
-                      </Button>
-                      {!entry.isDefault && (
+                      <p className={css.scenariosEmptyHint}>
+                        {t('scenariosPage.emptyHint')}
+                      </p>
+                      {search.trim() === '' && filterKind === 'all' && (
                         <Button
-                          variant="outline"
+                          variant="primary"
                           size="sm"
-                          className={css.scenarioDeleteBtn}
-                          aria-label={t('scenariosPage.delete')}
-                          title={t('scenariosPage.delete')}
-                          onClick={() => {
-                            setDeleteError(null)
-                            setDeleteAck(false)
-                            setDeleteTarget(entry)
-                          }}
+                          icon={<IconPlusOutlineRegular size={13} />}
+                          onClick={onCreateScenario}
                         >
-                          <IconTrashOutlineRegular size={13} />
+                          {t('scenariosPage.create')}
                         </Button>
                       )}
                     </div>
-                  </article>
-                )
-              })}
-            </div>
+                  ) : (
+                    <div className={css.scenarioGrid}>
+                      {filteredEntries.map((entry) => {
+                        const showAvatar = entry.card !== undefined
+                          && entry.card.hasAvatar
+                          && !brokenAvatars.has(entry.card.cardId)
+                        const fallbackInitial = entry.displayTitle.slice(0, 1).toUpperCase()
+                          || t('scenariosPage.fallbackInitial')
+                        const isInspected = inspectedEntry?.workspaceId === entry.workspaceId
+                        const cardClass = [
+                          css.scenarioCard,
+                          entry.isDefault ? css.scenarioCardDefault : '',
+                          isInspected ? css.scenarioCardSelected : '',
+                        ].filter(Boolean).join(' ')
+
+                        const avatarCard = showAvatar ? entry.card : undefined
+                        return (
+                          <article
+                            key={entry.workspaceId}
+                            className={cardClass}
+                            data-scenario-id={entry.workspaceId}
+                          >
+                            <div
+                              className={css.scenarioCardTop}
+                              onClick={() => {
+                                setInspectedId(prev => (prev === entry.workspaceId ? null : entry.workspaceId))
+                              }}
+                              title={t('workbench.clickToPreview')}
+                            >
+                              {avatarCard !== undefined ? (
+                                <img
+                                  src={tavernCardAvatarUrl(avatarCard.cardId)}
+                                  alt={avatarCard.name}
+                                  className={css.scenarioAvatar}
+                                  onError={() => { markAvatarBroken(avatarCard.cardId) }}
+                                />
+                              ) : (
+                                <div className={css.scenarioAvatarFallback} aria-hidden="true">
+                                  {fallbackInitial}
+                                </div>
+                              )}
+                              <div className={css.scenarioTitleBlock}>
+                                <div className={css.scenarioTitleRow}>
+                                  <h2 className={css.scenarioTitle} title={entry.displayTitle}>
+                                    {entry.displayTitle}
+                                  </h2>
+                                  {entry.isDefault && (
+                                    <span className={css.scenarioDefaultTag}>{t('scenariosPage.defaultBadge')}</span>
+                                  )}
+                                </div>
+                                <div className={css.scenarioCardSub}>
+                                  {entry.card !== undefined ? entry.card.name : t('scenariosPage.freeformCard')}
+                                </div>
+                              </div>
+                            </div>
+
+                            {entry.synopsis !== '' ? (
+                              <p
+                                className={css.scenarioSynopsis}
+                                title={entry.synopsis}
+                                onClick={() => {
+                                  setInspectedId(prev => (prev === entry.workspaceId ? null : entry.workspaceId))
+                                }}
+                              >
+                                {entry.synopsis}
+                              </p>
+                            ) : (
+                              <p className={css.scenarioSynopsisEmpty}>{t('scenariosPage.noSynopsis')}</p>
+                            )}
+
+                            <div className={css.scenarioMetaTags}>
+                              <span className={css.scenarioTag}>
+                                {t('scenariosPage.sessionsCount', { count: entry.sessionCount })}
+                              </span>
+                              {entry.preset !== undefined && (
+                                <span className={css.scenarioTag}>
+                                  {t('scenariosPage.presetLabel', { name: entry.preset.name })}
+                                </span>
+                              )}
+                              {entry.worldCount > 0 && (
+                                <span className={css.scenarioTag}>
+                                  {t('scenariosPage.worldCount', { count: entry.worldCount })}
+                                </span>
+                              )}
+                              {entry.regexCount > 0 && (
+                                <span className={css.scenarioTag}>
+                                  {t('scenariosPage.regexCount', { count: entry.regexCount })}
+                                </span>
+                              )}
+                              {entry.hasScript && (
+                                <span className={css.scenarioTag}>{t('scenariosPage.scriptAttached')}</span>
+                              )}
+                            </div>
+
+                            <div className={css.scenarioCardActions}>
+                              <Button
+                                variant="primary"
+                                size="sm"
+                                className={css.scenarioPlayBtn}
+                                icon={<IconPlayOutlineRegular size={13} />}
+                                onClick={() => { onPlayScenario(entry.workspaceId) }}
+                              >
+                                {t('scenariosPage.play')}
+                              </Button>
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                icon={<IconSlidersTwoOutlineRegular size={13} />}
+                                onClick={() => { onEditScenario(entry.workspaceId, entry.displayTitle) }}
+                              >
+                                {t('scenariosPage.settings')}
+                              </Button>
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                disabled={bundleBusy}
+                                onClick={() => { void handleExportBundle(entry) }}
+                              >
+                                {t('scenariosPage.exportBundle')}
+                              </Button>
+                              {!entry.isDefault && (
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  className={css.scenarioDeleteBtn}
+                                  aria-label={t('scenariosPage.delete')}
+                                  title={t('scenariosPage.delete')}
+                                  onClick={() => {
+                                    setDeleteError(null)
+                                    setDeleteAck(false)
+                                    setDeleteTarget(entry)
+                                  }}
+                                >
+                                  <IconTrashOutlineRegular size={13} />
+                                </Button>
+                              )}
+                            </div>
+                          </article>
+                        )
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {inspectedEntry !== null && (
+                  <TavernScenarioPreviewPane
+                    entry={inspectedEntry}
+                    onClose={() => { setInspectedId(null) }}
+                    onPlay={() => { onPlayScenario(inspectedEntry.workspaceId) }}
+                    onEdit={() => { onEditScenario(inspectedEntry.workspaceId, inspectedEntry.displayTitle) }}
+                    onEditInStudio={onStartStudioWithPrompt}
+                    t={t}
+                  />
+                )}
+              </div>
+
+              <TavernRecentSessionsStrip
+                sessions={recentSessions}
+                onOpenSession={onOpenSession}
+                t={t}
+              />
+            </>
+          )}
+
+          {activeTab === 'cards' && (
+            <TavernCardLobbyView
+              cards={cards}
+              onStartCard={onStartCard}
+              onEditCardInStudio={onStartStudioWithPrompt}
+              onCardsChanged={onRefresh}
+              t={t}
+            />
+          )}
+
+          {activeTab === 'studio' && (
+            <TavernCreatorStudioView
+              cards={cards}
+              recentSessions={recentSessions}
+              onStartStudioWithPrompt={onStartStudioWithPrompt}
+              onCreateScenario={onCreateScenario}
+              onOpenSession={onOpenSession}
+              t={t}
+            />
           )}
         </div>
       </div>
