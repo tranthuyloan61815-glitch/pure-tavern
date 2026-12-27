@@ -349,6 +349,7 @@ export const zh = {
   'cards.uploadAvatar': '更换头像',
   'cards.avatarUpdated': '角色头像已更新',
   'cards.exportJson': '导出 JSON',
+  'cards.exportPng': '导出 PNG',
   'cards.exportedSuccess': '已导出角色卡 JSON',
   'cards.searchPlaceholder': '搜索角色名、作者或标签…',
   'cards.allTags': '全部',

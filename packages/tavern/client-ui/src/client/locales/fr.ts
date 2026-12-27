@@ -351,6 +351,7 @@ export const fr: Record<TavernUiKey, string> = {
   'cards.uploadAvatar': 'Change Avatar',
   'cards.avatarUpdated': 'Character avatar updated',
   'cards.exportJson': 'Export JSON',
+  'cards.exportPng': 'Exporter PNG',
   'cards.exportedSuccess': 'Character card JSON exported',
   'cards.searchPlaceholder': 'Search name, creator, or tag…',
   'cards.allTags': 'All',

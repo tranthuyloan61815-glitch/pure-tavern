@@ -66,15 +66,19 @@ function cardToForm(card: TavernCardRecord): CardForm {
   }
 }
 
-/** Trigger a client-side JSON file download. */
-function downloadJsonFile(filename: string, data: unknown): void {
-  const blob = new Blob([`${JSON.stringify(data, null, 2)}\n`], { type: 'application/json;charset=utf-8' })
+/** Trigger a client-side Blob file download. */
+function downloadBlobFile(filename: string, blob: Blob): void {
   const url = URL.createObjectURL(blob)
   const link = document.createElement('a')
   link.href = url
   link.download = filename
   link.click()
   URL.revokeObjectURL(url)
+}
+
+/** Trigger a client-side JSON file download. */
+function downloadJsonFile(filename: string, data: unknown): void {
+  downloadBlobFile(filename, new Blob([`${JSON.stringify(data, null, 2)}\n`], { type: 'application/json;charset=utf-8' }))
 }
 
 /** Convert uploaded PNG/JPEG/WebP bytes to PNG bytes via an offscreen canvas so avatars always serve as `image/png`. */
@@ -121,7 +125,7 @@ export function CardsTab({
   const [cardForm, setCardForm] = useState<CardForm | null>(null)
   const [searchQuery, setSearchQuery] = useState('')
   const [selectedTag, setSelectedTag] = useState<string | null>(null)
-  const [avatarRev, setAvatarRev] = useState(0)
+  const [avatarRevs, setAvatarRevs] = useState<Record<string, number>>({})
 
   const allTags = useMemo(() => {
     const tagSet = new Set<string>()
@@ -238,7 +242,7 @@ export function CardsTab({
       const bytes = await toPngBytes(file)
       const updated = await tavernApi.uploadCardAvatar(editingCard.cardId, bytes)
       setEditingCard(updated)
-      setAvatarRev(r => r + 1)
+      setAvatarRevs(prev => ({ ...prev, [editingCard.cardId]: (prev[editingCard.cardId] ?? 0) + 1 }))
       onStatus(t('cards.avatarUpdated'))
       await onReload()
     } catch (error: unknown) {
@@ -253,6 +257,30 @@ export function CardsTab({
     try {
       const { filename, card } = await tavernApi.exportCardJson(cardId)
       downloadJsonFile(filename, card)
+      onStatus(t('cards.exportedSuccess'))
+    } catch (error: unknown) {
+      onError(error instanceof Error ? error.message : String(error))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleExportCardPng = async (card: TavernCardSummary) => {
+    setBusy(true)
+    try {
+      const res = await fetch(tavernApi.cardPngExportUrl(card.cardId), { credentials: 'include' })
+      if (!res.ok) {
+        let message = res.statusText
+        try {
+          const body = await res.json() as { error?: string }
+          if (typeof body['error'] === 'string') message = body['error']
+        } catch {
+          // Non-JSON error responses keep the HTTP status text.
+        }
+        throw new Error(message || `HTTP ${res.status}`)
+      }
+      const blob = await res.blob()
+      downloadBlobFile(`${card.name || card.cardId}.png`, blob)
       onStatus(t('cards.exportedSuccess'))
     } catch (error: unknown) {
       onError(error instanceof Error ? error.message : String(error))
@@ -348,7 +376,7 @@ export function CardsTab({
             {editingCard.hasAvatar
               ? (
                 <img
-                  src={`${tavernCardAvatarUrl(editingCard.cardId)}?v=${avatarRev}`}
+                  src={`${tavernCardAvatarUrl(editingCard.cardId)}?v=${avatarRevs[editingCard.cardId] ?? 0}`}
                   alt={editingCard.name}
                   className={css.avatar}
                 />
@@ -560,7 +588,9 @@ export function CardsTab({
               {card.hasAvatar
                 ? (
                   <img
-                    src={avatarRev > 0 ? `${tavernCardAvatarUrl(card.cardId)}?v=${avatarRev}` : tavernCardAvatarUrl(card.cardId)}
+                    src={avatarRevs[card.cardId] === undefined
+                      ? tavernCardAvatarUrl(card.cardId)
+                      : `${tavernCardAvatarUrl(card.cardId)}?v=${avatarRevs[card.cardId]}`}
                     alt={card.name}
                     className={css.avatar}
                   />
@@ -595,6 +625,14 @@ export function CardsTab({
                 onClick={() => { void handleExportCard(card.cardId) }}
               >
                 {t('cards.exportJson')}
+              </button>
+              <button
+                type="button"
+                className={css.btn}
+                disabled={busy}
+                onClick={() => { void handleExportCardPng(card) }}
+              >
+                {t('cards.exportPng')}
               </button>
               <button
                 type="button"

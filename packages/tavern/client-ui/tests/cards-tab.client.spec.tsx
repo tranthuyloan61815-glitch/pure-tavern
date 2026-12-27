@@ -723,3 +723,46 @@ describe('card editing', () => {
     expect(container.querySelector('[role="dialog"]')).toBeNull()
   })
 })
+
+describe('PNG card export', () => {
+  function pngButton(container: HTMLElement): HTMLButtonElement {
+    const found = Array.from(container.querySelectorAll('button')).find(b => b.textContent === '导出 PNG')
+    if (found === undefined) throw new Error('no button labelled 导出 PNG')
+    return found
+  }
+
+  it('fetches the PNG export URL, downloads the PNG blob, and reports status', async () => {
+    const createUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:card')
+    const revokeUrl = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    const downloads: string[] = []
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      downloads.push(this.download)
+    })
+    const fetchMock = stubFetch(() => Promise.resolve(new Response(new Uint8Array([0x89, 0x50, 0x4E, 0x47]), { status: 200 })))
+    const { container, onStatus, onError } = renderTab({ cards: [card({ cardId: 'c1', name: 'Aria' })] })
+
+    await act(async () => {
+      fireEvent.click(pngButton(container))
+      await Promise.resolve()
+    })
+
+    expect(fetchMock.mock.calls[0]![0] as string).toContain('/api/tavern/cards/c1/export?format=png')
+    await waitFor(() => { expect(onStatus).toHaveBeenCalledWith('已导出角色卡 JSON') })
+    expect(onError).not.toHaveBeenCalled()
+    expect(createUrl).toHaveBeenCalledTimes(1)
+    expect(revokeUrl).toHaveBeenCalledWith('blob:card')
+    expect(downloads).toEqual(['Aria.png'])
+  })
+
+  it('forwards a failed PNG export error to onError', async () => {
+    stubFetch(() => Promise.resolve(new Response('{"error":"导出失败"}', { status: 500 })))
+    const { container, onStatus, onError } = renderTab({ cards: [card({ cardId: 'c1', name: 'Aria' })] })
+
+    await act(async () => {
+      fireEvent.click(pngButton(container))
+      await Promise.resolve()
+    })
+    await waitFor(() => { expect(onError).toHaveBeenCalledWith('导出失败') })
+    expect(onStatus).not.toHaveBeenCalled()
+  })
+})
