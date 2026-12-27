@@ -686,6 +686,7 @@ export interface SlashCommandResult {
 export function executeSlashCommand(
   input: string,
   vars: Record<string, unknown> = {},
+  macroCtx?: Pick<MacroExpansionContext, 'charName' | 'userName'>,
 ): SlashCommandResult {
   const raw = input.trim()
   if (!raw.startsWith('/')) {
@@ -714,7 +715,18 @@ export function executeSlashCommand(
     /* v8 ignore next -- the required group always captures */
     const cmd = (m[1] ?? '').toLowerCase()
     // A bare command such as `/echo` leaves the argument group absent.
-    const arg = expandDynamicMacros((m[2] ?? '').trim(), { vars, pipe })
+    const rawArg = (m[2] ?? '').trim()
+    // `/an` stores a live prompt template that is expanded dynamically on every
+    // turn (including Group Cast `{{char}}` rotation); only interpolate `{{pipe}}`
+    // so `{{char}}`, `{{user}}`, and `{{getvar::...}}` are preserved verbatim.
+    const arg = (cmd === 'an' || cmd === 'authorsnote' || cmd === 'note')
+      ? rawArg.replace(/\{\{\s*pipe\s*\}\}/giu, () => pipe)
+      : expandDynamicMacros(rawArg, {
+        vars,
+        pipe,
+        ...(macroCtx?.charName !== undefined ? { charName: macroCtx.charName } : {}),
+        ...(macroCtx?.userName !== undefined ? { userName: macroCtx.userName } : {}),
+      })
 
     if (cmd === 'roll' || cmd === 'dice') {
       const res = rollDiceExpr(arg || '1d20')

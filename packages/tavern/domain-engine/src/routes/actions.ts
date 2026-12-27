@@ -42,17 +42,24 @@ export async function handleActionRoutes(route: TavernRouteContext): Promise<boo
     let currentVars: TavernVarMap = {}
     let slashAnchorSeq = SessionSeq(0)
     let slashAnchorSwipe: number | undefined
+    let slashCharName: string | undefined
+    let slashUserName: string | undefined
     if (session !== undefined) {
       // oxlint-disable-next-line typescript/no-deprecated -- 读取当前 MVU 快照供命令执行
       const events = session.snapshotEvents()
       const scenario = await resolveScenarioForSession(ctx.get('workspaceRegistry')?.list(), session, assetStore)
       const assets = await resolveSessionTavernAssets(events, assetStore, scenario)
       currentVars = deriveSessionMvuProjection(events, assets.mergedWorldEntries).variables
+      slashCharName = assets.card?.name ?? assets.boundEvent?.data.cardName
+      slashUserName = assets.userName
       const slashFloor = findLatestAssistantFloor(events)
       slashAnchorSeq = slashFloor?.targetSeq ?? events.at(-1)?.seq ?? SessionSeq(0)
       slashAnchorSwipe = slashFloor?.swipeIndex
     }
-    const result = executeSlashCommand(line, currentVars)
+    const result = executeSlashCommand(line, currentVars, {
+      ...(slashCharName !== undefined ? { charName: slashCharName } : {}),
+      ...(slashUserName !== undefined ? { userName: slashUserName } : {}),
+    })
     if (session !== undefined && result.varOps.length > 0) {
       const applied = applyMvuCommands(currentVars, result.varOps)
       if (applied.changes.length > 0) {

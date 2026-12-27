@@ -417,5 +417,13 @@ describe('executeSlashCommand', () => {
 
   it('expands a macro in a command argument', () => {
     expect(executeSlashCommand('/echo {{getvar::a}}', { a: 'x' }).output).toBe('x')
+    expect(executeSlashCommand('/echo {{char}} & {{user}}', {}, { charName: '沈青河', userName: '旅人' }).output)
+      .toBe('沈青河 & 旅人')
+  })
+
+  it('preserves dynamic template macros in /an while still expanding {{pipe}}', () => {
+    const res = executeSlashCommand('/pass 悬疑 | /an 保持{{pipe}}节奏，突出{{char}}与{{user}}')
+    expect(res.authorsNotePatch?.enabled).toBe(true)
+    expect(res.authorsNotePatch?.content).toBe('保持悬疑节奏，突出{{char}}与{{user}}')
   })
 })
