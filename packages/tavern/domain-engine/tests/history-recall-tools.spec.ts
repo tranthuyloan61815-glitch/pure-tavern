@@ -417,4 +417,22 @@ describe('history recall tools', () => {
     expect(searched.totalFloors).toBe(3)
     expect(searched.matches).toEqual([])
   })
+
+  it('includes imported tavern-import user floors in floor numbering and BM25 search', async () => {
+    const { agent, runCtx, tools } = await bootWithFloors([
+      { role: 'assistant', text: '雨夜钟表铺的开场。' },
+    ])
+    agent.session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: '我带来了青铜星盘密匙。' }],
+      source: { kind: 'tavern-import', format: 'jsonl', cardName: '林晚照' },
+    }), { surfaceOp: 'append' })
+
+    const searched = JSON.parse(await tools.get('tavern_search_history')!.execute(
+      { query: '青铜星盘密匙' },
+      runCtx,
+    ) as string) as { totalFloors: number; matches: { floor: number; role: string }[] }
+    expect(searched.totalFloors).toBe(2)
+    expect(searched.matches).toHaveLength(1)
+    expect(searched.matches[0]).toMatchObject({ floor: 2, role: 'user' })
+  })
 })

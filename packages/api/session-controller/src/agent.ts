@@ -422,6 +422,11 @@ export class ApiSessionAgentController {
     }
   }
 
+  /** 登记外部创建的 AgentHandle（如 fork / forkAtSwipe），确保后续截断或注销可正确释放排他写锁。 */
+  trackHandle(sessionId: SessionId, handle: AgentHandle): void {
+    this.handles.set(sessionId, handle)
+  }
+
   /** 主动注销并回收已激活会话的 AgentHandle，释放排他写锁以便安全执行磁盘截断或重载。 */
   async disposeAgent(sessionId: SessionId): Promise<void> {
     const inflight = this.resumes.get(sessionId)

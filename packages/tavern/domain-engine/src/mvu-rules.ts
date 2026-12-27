@@ -200,7 +200,8 @@ export function evaluateMvuThresholdRules(opts: {
 /** True when an event is a visible user or assistant story floor. */
 function isStoryFloor(event: SessionEvent): boolean {
   if (event.type === 'assistant/message' || event.type === 'tavern/greeting') return true
-  return event.type === 'user/message' && event.data.source.kind === 'user'
+  return event.type === 'user/message'
+    && (event.data.source.kind === 'user' || event.data.source.kind === 'tavern-import')
 }
 
 /**

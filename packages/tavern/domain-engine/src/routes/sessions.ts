@@ -17,6 +17,7 @@ import {
   findLatestAssistantFloor,
   indexEventsBySeq,
   inspectTavernPromptAssembly,
+  isVisibleUserFloorSource,
   resolveFoldedFloorMessage,
   resolveLatestBackgroundStatus,
   resolveScenarioForSession,
@@ -53,7 +54,7 @@ function* iterVisibleRoleplayFloors(
   for (const seq of folded.nodes) {
     const msg = resolveFoldedFloorMessage(events, folded, seq, eventBySeq)
     if (msg === undefined || (msg.role !== 'user' && msg.role !== 'assistant')) continue
-    if (msg.role === 'user' && msg.source.kind !== 'user') continue
+    if (msg.role === 'user' && !isVisibleUserFloorSource(msg.source.kind)) continue
     yield {
       seq,
       role: msg.role,
@@ -210,17 +211,23 @@ export async function handleSessionRoutes(route: TavernRouteContext): Promise<bo
           { name: 'id', read: asOptionalString },
           { name: 'kind', read: asOptionalMemoryKind },
           { name: 'pinned', read: asOptionalBoolean },
+          { name: 'floorStart', read: asOptionalNumber },
+          { name: 'floorEnd', read: asOptionalNumber },
         ])
         if (rejected.length > 0) {
           sendJson(res, 400, { code: 'BAD_REQUEST', error: `Invalid field(s): ${rejected.join(', ')}` })
           return true
         }
+        const floorStart = asOptionalNumber(body['floorStart'])
+        const floorEnd = asOptionalNumber(body['floorEnd'])
         const entry = await assetStore.upsertMemory(sessionId, {
           ...(typeof body['id'] === 'string' ? { id: body['id'] } : {}),
           kind: body['kind'] === 'pinned' || body['kind'] === 'summary' ? body['kind'] : 'note',
           title: asString(body['title'], 'Story Note'),
           content: asString(body['content']),
           pinned: Boolean(body['pinned']),
+          ...(floorStart !== undefined && Number.isInteger(floorStart) && floorStart >= 0 ? { floorStart } : {}),
+          ...(floorEnd !== undefined && Number.isInteger(floorEnd) && floorEnd >= 0 ? { floorEnd } : {}),
         })
         sendJson(res, 200, { memory: entry })
         return true

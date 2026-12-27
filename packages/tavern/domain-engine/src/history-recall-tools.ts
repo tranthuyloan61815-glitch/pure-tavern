@@ -10,7 +10,7 @@ import { deriveEventMessage, foldSurface, SessionId, tavernMessageProjections, t
 import { defineTool, type ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { getOrBuildBm25Index, type Bm25FloorDocument } from './history-bm25.ts'
 import { getByPath, stripMvuProtocolBlocks } from './mvu-engine.ts'
-import { indexEventsBySeq, resolveFoldedFloorMessage } from './prompt-assembler.ts'
+import { indexEventsBySeq, isVisibleUserFloorSource, resolveFoldedFloorMessage } from './prompt-assembler.ts'
 
 function extractMessageText(content: readonly { readonly type: string; readonly text?: string }[]): string {
   return content.map(b => b.type === 'text' && typeof b.text === 'string' ? b.text : '').join('')
@@ -34,7 +34,7 @@ function collectSessionSnapshot(ctx: Context, runCtx: ToolRunContext): {
   for (const seq of folded.nodes) {
     const msg = resolveFoldedFloorMessage(events, folded, seq, eventBySeq)
     if (msg === undefined || (msg.role !== 'user' && msg.role !== 'assistant')) continue
-    if (msg.role === 'user' && msg.source.kind !== 'user') continue
+    if (msg.role === 'user' && !isVisibleUserFloorSource(msg.source.kind)) continue
     floorNo += 1
     const rawText = extractMessageText(msg.content)
     floors.push({
@@ -186,7 +186,7 @@ export function buildTavernHistoryRecallTools(ctx: Context) {
       for (const ev of events) {
         if (ev.type === 'user/message') {
           const msg = deriveEventMessage(ev)
-          if (msg?.role === 'user' && msg.source.kind === 'user') floorCount += 1
+          if (msg?.role === 'user' && isVisibleUserFloorSource(msg.source.kind)) floorCount += 1
         } else if (ev.type === 'assistant/message' || ev.type === 'tavern/greeting') {
           floorCount += 1
         } else if (ev.type === 'tavern/state-committed') {

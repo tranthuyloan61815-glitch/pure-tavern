@@ -134,6 +134,11 @@ function createStoryInstructionMessage(text: string): Message {
   return createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } })
 }
 
+/** True when a user-role message is a visible human or imported story floor (excluding harness/trigger injections). */
+export function isVisibleUserFloorSource(kind: string): boolean {
+  return kind === 'user' || kind === 'tavern-import'
+}
+
 /** A roleplay turn: user or assistant prose, excluding harness-injected context snapshots. */
 function isRoleplayTurn(message: Message): message is Message & { readonly role: 'user' | 'assistant' } {
   if (message.role === 'assistant') return true
@@ -1390,44 +1395,68 @@ export async function inspectTavernPromptAssembly(opts: {
   }
 }
 
-/** Safely locate the latest assistant/greeting floor message text and targetSeq in a turn. */
+/** Safely locate the latest assistant/greeting floor message text and active swipe in a turn. */
 export function findLatestAssistantFloor(events: readonly SessionEvent[]): {
   readonly targetSeq: SessionSeq
   readonly swipeIndex: number
   readonly text: string
 } | null {
+  // Track the active swipe and current display text per floor so inactive
+  // `tavern/swipe-added` (`activate: false`) or superseded swipes never hijack
+  // the MVU commit anchor.
+  const activeSwipes = new Map<number, number>()
+  const activeTexts = new Map<number, string>()
+  for (const e of events) {
+    if (e.type === 'tavern/greeting' && e.surfaceOp === 'append') {
+      activeSwipes.set(e.seq, e.data.greetingIndex)
+      activeTexts.set(e.seq, extractMessageText(e.data.message))
+    } else if (e.type === 'assistant/message' && e.surfaceOp === 'append') {
+      activeSwipes.set(e.seq, 0)
+      activeTexts.set(e.seq, extractMessageText(e.data.message))
+    } else if ((e.type === 'tavern/swipe-added' && e.data.activate) || e.type === 'tavern/swipe-selected') {
+      activeSwipes.set(e.data.targetSeq, e.data.swipeIndex)
+      activeTexts.set(e.data.targetSeq, extractMessageText(e.data.message))
+    } else if (e.type === 'tavern/message-edited' && e.data.message.role === 'assistant') {
+      const currentSwipe = activeSwipes.get(e.data.targetSeq) ?? 0
+      const editedSwipe = e.data.swipeIndex ?? currentSwipe
+      if (editedSwipe === currentSwipe) {
+        activeTexts.set(e.data.targetSeq, extractMessageText(e.data.message))
+      }
+    }
+  }
+
   for (let i = events.length - 1; i >= 0; i--) {
     // A session log is dense; the guard skips a sparse array's hole.
     /* v8 ignore next -- a dense log has no hole */
     const e = events[i]
     /* v8 ignore next -- the loop bounds `i` below a dense array's length */
     if (e === undefined) continue
-    if (e.type === 'tavern/swipe-added') {
+    if ((e.type === 'tavern/swipe-added' && e.data.activate) || e.type === 'tavern/swipe-selected') {
       return {
         targetSeq: e.data.targetSeq,
-        swipeIndex: e.data.swipeIndex,
-        text: extractMessageText(e.data.message),
+        swipeIndex: activeSwipes.get(e.data.targetSeq) ?? e.data.swipeIndex,
+        text: activeTexts.get(e.data.targetSeq) ?? extractMessageText(e.data.message),
       }
     }
     if (e.type === 'tavern/message-edited' && e.data.message.role === 'assistant') {
       return {
         targetSeq: e.data.targetSeq,
-        swipeIndex: e.data.swipeIndex ?? 0,
+        swipeIndex: e.data.swipeIndex ?? activeSwipes.get(e.data.targetSeq) ?? 0,
         text: extractMessageText(e.data.message),
       }
     }
     if (e.type === 'assistant/message' && e.surfaceOp === 'append') {
       return {
         targetSeq: e.seq,
-        swipeIndex: 0,
-        text: extractMessageText(e.data.message),
+        swipeIndex: activeSwipes.get(e.seq) ?? 0,
+        text: activeTexts.get(e.seq) ?? extractMessageText(e.data.message),
       }
     }
     if (e.type === 'tavern/greeting' && e.surfaceOp === 'append') {
       return {
         targetSeq: e.seq,
-        swipeIndex: e.data.greetingIndex,
-        text: extractMessageText(e.data.message),
+        swipeIndex: activeSwipes.get(e.seq) ?? e.data.greetingIndex,
+        text: activeTexts.get(e.seq) ?? extractMessageText(e.data.message),
       }
     }
   }

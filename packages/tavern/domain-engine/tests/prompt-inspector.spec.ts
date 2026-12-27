@@ -11,7 +11,12 @@ import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
 import { TavernAssetStore } from '@deepseek-ai/dsh-tavern-asset-library/src/library-store.ts'
 import { afterEach, describe, expect, it } from 'vitest'
 import { DEFAULT_TAVERN_CONFIG } from '../src/config.ts'
-import { estimateTavernTokens, inspectTavernPromptAssembly } from '../src/prompt-assembler.ts'
+import {
+  deriveSessionMvuProjection,
+  estimateTavernTokens,
+  findLatestAssistantFloor,
+  inspectTavernPromptAssembly,
+} from '../src/prompt-assembler.ts'
 import type { TavernWorldInfoEntry } from '../src/types.ts'
 import { evaluateWorldInfo } from '../src/world-info.ts'
 import { evaluateWritingSkills } from '../src/writing-skills.ts'
@@ -390,6 +395,65 @@ describe('inspectTavernPromptAssembly diagnostics', () => {
     expect(minimalText).not.toContain('[Active Scene Writing Skills]')
     expect(minimalText).not.toContain('[Active Cast Profiles]')
     expect(minimalText).not.toContain('旧伤')
+    await ctx.fiber.dispose()
+  })
+
+  it('findLatestAssistantFloor ignores inactive swipe-added and tracks swipe-selected back to swipe 0', async () => {
+    const { ctx, session } = await boot('s-latest-floor-active-swipe')
+    const primaryMsg = createAssistantMessage({
+      content: [{ type: 'text', text: 'Swipe 0 text' }],
+      source: { provider: 'tavern-import', model: 'jsonl' },
+    })
+    const altMsg = createAssistantMessage({
+      content: [{ type: 'text', text: 'Swipe 1 text' }],
+      source: { provider: 'tavern-import', model: 'jsonl' },
+    })
+    const floor = session.append('assistant/message', {
+      turn: 1,
+      step: 1,
+      message: primaryMsg,
+      stream: [],
+    }, { surfaceOp: 'append' })
+    session.append('tavern/swipe-added', {
+      targetSeq: floor.seq,
+      swipeIndex: 1,
+      turn: 1,
+      step: 1,
+      activate: false,
+      message: altMsg,
+    })
+
+    // Swipe 1 was added with activate: false, so active anchor must stay swipeIndex 0.
+    const beforeSelect = findLatestAssistantFloor(session.snapshotEvents())
+    expect(beforeSelect).toEqual({
+      targetSeq: floor.seq,
+      swipeIndex: 0,
+      text: 'Swipe 0 text',
+    })
+
+    // Switching to swipe 1 then back to swipe 0 updates active anchor accordingly.
+    session.append('tavern/swipe-selected', { targetSeq: floor.seq, swipeIndex: 1, message: altMsg })
+    expect(findLatestAssistantFloor(session.snapshotEvents())).toEqual({
+      targetSeq: floor.seq,
+      swipeIndex: 1,
+      text: 'Swipe 1 text',
+    })
+    session.append('tavern/swipe-selected', { targetSeq: floor.seq, swipeIndex: 0, message: primaryMsg })
+    const afterReturn = findLatestAssistantFloor(session.snapshotEvents())
+    expect(afterReturn).toEqual({
+      targetSeq: floor.seq,
+      swipeIndex: 0,
+      text: 'Swipe 0 text',
+    })
+
+    // Committing MVU against that anchor is immediately visible in deriveSessionMvuProjection.
+    session.append('tavern/state-committed', {
+      targetSeq: afterReturn!.targetSeq,
+      swipeIndex: afterReturn!.swipeIndex,
+      variables: { hp: 77 },
+      summary: 'manual edit',
+    })
+    expect(deriveSessionMvuProjection(session.snapshotEvents(), []).variables).toEqual({ hp: 77 })
     await ctx.fiber.dispose()
   })
 })

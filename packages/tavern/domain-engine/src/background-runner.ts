@@ -30,6 +30,7 @@ import {
   findActiveCardBinding,
   findLatestAssistantFloor,
   indexEventsBySeq,
+  isVisibleUserFloorSource,
   resolveFoldedFloorMessage,
   resolveScenarioForSession,
   resolveSessionGuides,
@@ -215,7 +216,7 @@ function collectVisibleStoryFloors(
   for (const seq of folded.nodes) {
     const msg = resolveFoldedFloorMessage(events, folded, seq, eventBySeq)
     if (msg === undefined) continue
-    if (msg.role !== 'assistant' && !(msg.role === 'user' && msg.source.kind === 'user')) continue
+    if (msg.role !== 'assistant' && !(msg.role === 'user' && isVisibleUserFloorSource(msg.source.kind))) continue
     const rawText = extractMessageText(msg.content)
     const text = (msg.role === 'assistant' ? stripMvuProtocolBlocks(rawText) : rawText).trim()
     if (text === '') continue

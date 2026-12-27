@@ -544,7 +544,7 @@ export async function executeForkAtSwipe(
   const childId = brandString<SessionId>(`session-${randomUUID()}`)
   const composition = await agents.composeAgent(agents.presetForObservation(source))
   const { provider, model } = ctx.agentDefaultModel.currentSelection()
-  await ctx.agents.create({
+  const handle = await ctx.agents.create({
     sessionId: childId,
     seed,
     inheritedEventCount: SessionLogOffset(boundary + 1),
@@ -556,6 +556,7 @@ export async function executeForkAtSwipe(
     agentOptions: { provider, model },
     setup: composition.setup,
   })
+  agents.trackHandle(childId, handle)
   if (workspace !== undefined) {
     await workspace.attachSession(childId)
   }

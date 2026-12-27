@@ -468,4 +468,38 @@ describe('SessionController pure-tavern commands e2e', () => {
     })
     expect(ok.generation).toBe(1)
   })
+
+  it('tracks forked AgentHandle so truncateToFloor works immediately on a forked session', async () => {
+    const imported = await commands.importClassicChat({
+      cwd: join(root, 'work'),
+      format: 'jsonl',
+      cardId: 'card-fork-trunc',
+      cardName: 'Chronicler',
+      greetings: ['Opening chapter.'],
+      messages: [
+        { role: 'assistant', text: 'Opening chapter.' },
+        { role: 'user', text: 'Ask about the key.' },
+        { role: 'assistant', text: 'Key v1', swipes: ['Key v1', 'Key v2'], swipeIndex: 1 },
+      ],
+    })
+    const parentSession = ctx.sessions.get(imported.sessionId)!
+    await ctx.sessions.flush(parentSession)
+    const assistantSeq = parentSession.snapshotEvents().find(e => e.type === 'assistant/message')!.seq
+
+    const forked = await commands.forkAtSwipe({
+      sessionId: imported.sessionId,
+      swipeSelection: { targetSeq: assistantSeq, swipeIndex: 1 },
+    })
+    const forkedSession = ctx.sessions.get(forked.sessionId)!
+    await ctx.sessions.flush(forkedSession)
+
+    const forkUserSeq = forkedSession.snapshotEvents().find(e => e.type === 'user/message')!.seq
+    const truncated = await commands.truncateToFloor({
+      sessionId: forked.sessionId,
+      retainedCount: forkUserSeq,
+      reactivate: true,
+    })
+    expect(truncated.generation).toBeGreaterThanOrEqual(1)
+    expect(truncated.retainedCount).toBe(forkUserSeq)
+  })
 })
