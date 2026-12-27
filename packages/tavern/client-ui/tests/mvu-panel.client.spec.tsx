@@ -163,13 +163,17 @@ function renderPanel(options: {
   return { ...view, info }
 }
 
-/** Re-render the panel with a different navigation target. */
-function rerenderPanel(view: ReturnType<typeof renderPanel>, info: SidebarRightTabInfo): void {
+/** Re-render the panel with a different navigation target or injected session. */
+function rerenderPanel(
+  view: ReturnType<typeof renderPanel>,
+  info: SidebarRightTabInfo,
+  nextSessionId: SessionId = sessionId,
+): void {
   view.rerender(
     <TavernMvuPanel
       {...standardSession}
       useTabInfo={() => info}
-      sessionId={sessionId}
+      sessionId={nextSessionId}
       t={t}
     />,
   )
@@ -1443,6 +1447,80 @@ describe('MVU meter filtering and full prompt inspection', () => {
       await Promise.resolve()
     })
     await waitFor(() => { expect(document.body.textContent).toContain('FULL-TEXT') })
+  })
+
+  /** Stub the history search and prompt preview routes for the next two tests. */
+  function stubHistoryAndPreview() {
+    return stubFetch((url) => {
+      if (url.includes('/history-search')) {
+        return Promise.resolve(new Response(JSON.stringify({
+          totalFloors: 12,
+          matches: [{ floor: 4, seq: 20, role: 'assistant', snippet: '咖啡馆里的约定' }],
+        }), { status: 200 }))
+      }
+      if (url.includes('/prompt-preview')) {
+        const full = url.includes('previewLimit=0')
+        return Promise.resolve(new Response(JSON.stringify({
+          preview: {
+            presetName: 'Preset', mergeSystemMessages: true, promptMode: 'full',
+            provider: 'p', model: 'm', trailingSystemCount: 0, damperTriggered: false,
+            activatedWorldInfoIds: [], sampling: {}, totalChars: full ? 30000 : 20000,
+            breakdown: { userProfileChars: 0, cardSystemChars: 100, mesExampleChars: 0, postHistoryChars: 0, worldInfoChars: 0 },
+            messages: [{ role: 'system', source: 'preset', chars: full ? 30000 : 20000, preview: full ? 'FULL-TEXT' : 'SHORT' }],
+          },
+        }), { status: 200 }))
+      }
+      if (url.endsWith('/mvu')) return Promise.resolve(new Response(JSON.stringify(DEFAULTS.mvu), { status: 200 }))
+      if (url.includes('/background')) return Promise.resolve(new Response(JSON.stringify(DEFAULTS.background), { status: 200 }))
+      if (url.includes('/guide')) return Promise.resolve(new Response(JSON.stringify({ guides: [] }), { status: 200 }))
+      if (url.includes('/player-name')) return Promise.resolve(new Response(JSON.stringify({ userName: '旅行者' }), { status: 200 }))
+      return Promise.resolve(new Response('{}', { status: 200 }))
+    })
+  }
+
+  it('clears stale history matches and prompt preview immediately on a session switch', async () => {
+    stubHistoryAndPreview()
+    const view = renderPanel()
+    await settled(view.container)
+
+    const searchInput = view.container.querySelector(`input[placeholder="${zh['status.historySearchPlaceholder']}"]`)!
+    fireEvent.change(searchInput, { target: { value: '约定' } })
+    fireEvent.click(buttonWith(view.container, zh['status.historySearchBtn']))
+    await waitFor(() => { expect(view.container.textContent).toContain('咖啡馆里的约定') })
+
+    fireEvent.click(buttonWith(view.container, zh['status.promptPreviewBtn']))
+    await waitFor(() => { expect(buttonWith(view.container, zh['status.promptInspectFull'])).toBeDefined() })
+    await act(async () => {
+      fireEvent.click(buttonWith(view.container, zh['status.promptInspectFull']))
+      await Promise.resolve()
+    })
+    await waitFor(() => { expect(view.container.textContent).toContain('FULL-TEXT') })
+    expect(view.container.textContent).toContain('第 4 楼')
+
+    rerenderPanel(view, view.info, 'sess-mvu-other')
+    expect(view.container.textContent).not.toContain('咖啡馆里的约定')
+    expect(view.container.textContent).not.toContain('第 4 楼')
+    expect(view.container.textContent).not.toContain('FULL-TEXT')
+    expect(view.container.querySelector('[role="dialog"]')).toBeNull()
+    expect((searchInput as HTMLInputElement).value).toBe('')
+  })
+
+  it('closes the full prompt preview dialog on Escape', async () => {
+    stubHistoryAndPreview()
+    const view = renderPanel()
+    await settled(view.container)
+
+    fireEvent.click(buttonWith(view.container, zh['status.promptPreviewBtn']))
+    await waitFor(() => { expect(buttonWith(view.container, zh['status.promptInspectFull'])).toBeDefined() })
+    await act(async () => {
+      fireEvent.click(buttonWith(view.container, zh['status.promptInspectFull']))
+      await Promise.resolve()
+    })
+    await waitFor(() => { expect(view.container.textContent).toContain('FULL-TEXT') })
+    expect(view.container.querySelector('[role="dialog"]')).not.toBeNull()
+
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(view.container.querySelector('[role="dialog"]')).toBeNull()
   })
 })
 

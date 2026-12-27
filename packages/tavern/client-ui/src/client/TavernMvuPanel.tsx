@@ -113,6 +113,8 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, listBack
   const [anInterval, setAnInterval] = useState(1)
   const [anStatus, setAnStatus] = useState<string | null>(null)
   const reloadSeq = useRef(0)
+  const activeSessionRef = useRef(activeSessionId)
+  activeSessionRef.current = activeSessionId
 
   const reload = useCallback(async () => {
     setLoading(true)
@@ -155,16 +157,39 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, listBack
   }, [activeSessionId, t])
 
   useEffect(() => {
+    // Session-scoped UI state must not survive a session switch: every field
+    // below holds content or results fetched from the previously active session.
     setAnLoaded(false)
     setAnStatus(null)
+    setAnContent('')
+    setAnEnabled(false)
+    setAnDepth(4)
+    setAnInterval(1)
+    setHistoryMatches([])
+    setHistorySearched(false)
+    setHistoryQuery('')
+    setPromptPreview(null)
+    setPromptModalOpen(false)
+    setSlashOutput(null)
     void reload()
     return () => { reloadSeq.current += 1 }
   }, [reload])
 
+  useEffect(() => {
+    if (!promptModalOpen) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPromptModalOpen(false)
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => { document.removeEventListener('keydown', onKeyDown) }
+  }, [promptModalOpen])
+
   const loadAuthorsNote = async () => {
     if (anLoaded) return
+    const targetSession = activeSessionId
     try {
-      const note = await tavernApi.getAuthorsNote(activeSessionId)
+      const note = await tavernApi.getAuthorsNote(targetSession)
+      if (activeSessionRef.current !== targetSession) return
       setAnContent(note.content)
       setAnEnabled(note.enabled)
       setAnDepth(note.depth)
@@ -176,25 +201,28 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, listBack
   }
 
   const saveAuthorsNote = async () => {
+    const targetSession = activeSessionId
     setLoading(true)
     setErrorText(null)
     setAnStatus(null)
     try {
-      const saved = await tavernApi.updateAuthorsNote(activeSessionId, {
+      const saved = await tavernApi.updateAuthorsNote(targetSession, {
         content: anContent,
         enabled: anEnabled,
         depth: anDepth,
         interval: anInterval,
       })
+      if (activeSessionRef.current !== targetSession) return
       setAnContent(saved.content)
       setAnEnabled(saved.enabled)
       setAnDepth(saved.depth)
       setAnInterval(saved.interval)
       setAnStatus(t('authorsNote.saved'))
     } catch (error: unknown) {
+      if (activeSessionRef.current !== targetSession) return
       setErrorText(error instanceof Error ? error.message : String(error))
     } finally {
-      setLoading(false)
+      if (activeSessionRef.current === targetSession) setLoading(false)
     }
   }
 
@@ -310,44 +338,53 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, listBack
 
   const applyMutation = useCallback(async () => {
     if (!scriptInput.trim()) return
+    const targetSession = activeSessionId
     setLoading(true)
     setErrorText(null)
     try {
-      await tavernApi.commitMvuScript(activeSessionId, scriptInput)
+      await tavernApi.commitMvuScript(targetSession, scriptInput)
+      if (activeSessionRef.current !== targetSession) return
       setScriptInput('')
       await reload()
     } catch (error: unknown) {
+      if (activeSessionRef.current !== targetSession) return
       setErrorText(error instanceof Error ? error.message : String(error))
     } finally {
-      setLoading(false)
+      if (activeSessionRef.current === targetSession) setLoading(false)
     }
   }, [activeSessionId, reload, scriptInput])
 
   const runSlash = useCallback(async () => {
     if (!slashInput.trim()) return
+    const targetSession = activeSessionId
     setLoading(true)
     setErrorText(null)
     try {
-      const res = await tavernApi.executeSlash(slashInput, activeSessionId)
+      const res = await tavernApi.executeSlash(slashInput, targetSession)
+      if (activeSessionRef.current !== targetSession) return
       setSlashOutput(res.output || (res.handled ? t('status.slashHandled') : t('status.slashUnhandled')))
       if (res.varOps.length > 0) await reload()
     } catch (error: unknown) {
+      if (activeSessionRef.current !== targetSession) return
       setErrorText(error instanceof Error ? error.message : String(error))
     } finally {
-      setLoading(false)
+      if (activeSessionRef.current === targetSession) setLoading(false)
     }
   }, [activeSessionId, reload, slashInput, t])
 
   const loadFullPromptPreview = async (): Promise<void> => {
+    const targetSession = activeSessionId
     setPromptFullLoading(true)
     try {
-      const next = await tavernApi.getPromptPreview(activeSessionId, previewDraft, 0)
+      const next = await tavernApi.getPromptPreview(targetSession, previewDraft, 0)
+      if (activeSessionRef.current !== targetSession) return
       setPromptPreview(next)
       setPromptModalOpen(true)
     } catch (error: unknown) {
+      if (activeSessionRef.current !== targetSession) return
       setErrorText(error instanceof Error ? error.message : String(error))
     } finally {
-      setPromptFullLoading(false)
+      if (activeSessionRef.current === targetSession) setPromptFullLoading(false)
     }
   }
   const settings = background?.settings
@@ -674,9 +711,17 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, listBack
               onChange={(e) => { setHistoryQuery(e.target.value) }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && historyQuery.trim() !== '') {
-                  void tavernApi.searchSessionHistory(activeSessionId, historyQuery.trim())
-                    .then((res) => { setHistoryMatches(res.matches); setHistorySearched(true) })
-                    .catch((err: unknown) => { setErrorText(err instanceof Error ? err.message : String(err)) })
+                  const targetSession = activeSessionId
+                  void tavernApi.searchSessionHistory(targetSession, historyQuery.trim())
+                    .then((res) => {
+                      if (activeSessionRef.current !== targetSession) return
+                      setHistoryMatches(res.matches)
+                      setHistorySearched(true)
+                    })
+                    .catch((err: unknown) => {
+                      if (activeSessionRef.current !== targetSession) return
+                      setErrorText(err instanceof Error ? err.message : String(err))
+                    })
                 }
               }}
               aria-label={t('status.historySearchPlaceholder')}
@@ -687,9 +732,17 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, listBack
               className={css.btn}
               disabled={loading || historyQuery.trim() === ''}
               onClick={() => {
-                void tavernApi.searchSessionHistory(activeSessionId, historyQuery.trim())
-                  .then((res) => { setHistoryMatches(res.matches); setHistorySearched(true) })
-                  .catch((err: unknown) => { setErrorText(err instanceof Error ? err.message : String(err)) })
+                const targetSession = activeSessionId
+                void tavernApi.searchSessionHistory(targetSession, historyQuery.trim())
+                  .then((res) => {
+                    if (activeSessionRef.current !== targetSession) return
+                    setHistoryMatches(res.matches)
+                    setHistorySearched(true)
+                  })
+                  .catch((err: unknown) => {
+                    if (activeSessionRef.current !== targetSession) return
+                    setErrorText(err instanceof Error ? err.message : String(err))
+                  })
               }}
             >
               {t('status.historySearchBtn')}
@@ -728,9 +781,16 @@ export function TavernMvuPanel({ useTabInfo, sessionId, onDebugSession, listBack
                 className={css.btn}
                 disabled={loading}
                 onClick={() => {
-                  void tavernApi.getPromptPreview(activeSessionId, previewDraft)
-                    .then((next) => { setPromptPreview(next) })
-                    .catch((e: unknown) => { setErrorText(e instanceof Error ? e.message : String(e)) })
+                  const targetSession = activeSessionId
+                  void tavernApi.getPromptPreview(targetSession, previewDraft)
+                    .then((next) => {
+                      if (activeSessionRef.current !== targetSession) return
+                      setPromptPreview(next)
+                    })
+                    .catch((e: unknown) => {
+                      if (activeSessionRef.current !== targetSession) return
+                      setErrorText(e instanceof Error ? e.message : String(e))
+                    })
                 }}
               >
                 {t('status.promptPreviewBtn')}
