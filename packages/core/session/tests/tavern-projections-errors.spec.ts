@@ -11,6 +11,8 @@ import {
   type Message,
 } from '@deepseek-ai/dsh-llm'
 import {
+  deriveEventMessage,
+  foldSurface,
   Session,
   SessionId,
   SessionLogOffset,
@@ -380,6 +382,34 @@ describe('tavern projection validation guards', () => {
       activate: false,
       message: candidate,
     })).toThrow(/does not support assistant swipes/)
+  })
+
+  it('keeps the active swipe projected when an edit targets an inactive swipe', () => {
+    const session = Session.create(SessionId('tavern-projection-inactive-edit'))
+    const floor = session.append('assistant/message', {
+      turn: 1,
+      step: 1,
+      message: assistant('Swipe zero.'),
+      stream: [],
+    }, { surfaceOp: 'append' })
+    session.append('tavern/swipe-added', {
+      targetSeq: floor.seq,
+      swipeIndex: 1,
+      turn: 1,
+      step: 1,
+      activate: false,
+      message: assistant('Swipe one.'),
+    })
+    session.append('tavern/message-edited', {
+      targetSeq: floor.seq,
+      swipeIndex: 1,
+      editor: 'assistant',
+      message: assistant('Edited swipe one.'),
+    })
+    const folded = foldSurface(session.snapshotEvents())
+    expect(deriveEventMessage(floor, folded.projectedMessages)?.content)
+      .toEqual([{ type: 'text', text: 'Swipe zero.' }])
+    expect(session.deriveMessages()[0]!.content).toEqual([{ type: 'text', text: 'Swipe zero.' }])
   })
 
   it('finds each builtin tavern projection and ignores non-tavern event types', () => {

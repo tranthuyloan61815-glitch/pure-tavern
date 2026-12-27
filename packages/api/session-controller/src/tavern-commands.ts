@@ -104,15 +104,35 @@ export function resolveSwipeCandidateMessage(
   if (target === undefined) return undefined
 
   let baseMessage: AssistantMessage | undefined
+  let baseSeq = targetSeq
   if (target.type === 'tavern/greeting') {
-    const bound = [...events]
+    // A rebind publishes a greeting-bearing `tavern/card-bound` followed by a
+    // `tavern/swipe-selected` on the existing greeting floor. That selection
+    // starts a fresh candidate set; earlier swipes and edits belong to the old card.
+    const rebind = [...events]
+      .reverse()
+      .find((event): event is SessionEvent<'tavern/card-bound'> =>
+        event.type === 'tavern/card-bound'
+        && event.seq > targetSeq
+        && event.data.greetings.length > 0
+        && events.some(later => later.type === 'tavern/swipe-selected'
+          && later.data.targetSeq === targetSeq
+          && later.seq > event.seq))
+    const rebindSelection = rebind === undefined ? undefined : events.find(
+      (event): event is SessionEvent<'tavern/swipe-selected'> =>
+        event.type === 'tavern/swipe-selected'
+        && event.data.targetSeq === targetSeq
+        && event.seq > rebind.seq,
+    )
+    const bound = rebind ?? [...events]
       .reverse()
       .find((event): event is SessionEvent<'tavern/card-bound'> =>
         event.type === 'tavern/card-bound' && event.seq <= targetSeq && event.data.cardId === target.data.cardId)
+
     if (bound !== undefined && swipeIndex < bound.data.greetings.length) {
       baseMessage = createTavernGreetingMessage({
-        cardId: target.data.cardId,
-        cardName: target.data.cardName,
+        cardId: bound.data.cardId,
+        cardName: rebind === undefined ? target.data.cardName : bound.data.cardName,
         greetingIndex: swipeIndex,
         greetingTotal: bound.data.greetings.length,
         // `swipeIndex` is a non-negative integer below this length, so the
@@ -123,16 +143,17 @@ export function resolveSwipeCandidateMessage(
     } else if (swipeIndex === target.data.greetingIndex) {
       baseMessage = target.data.message
     }
+    if (rebindSelection !== undefined) baseSeq = rebindSelection.seq
   } else if (target.type === 'assistant/message') {
     if (swipeIndex === 0) baseMessage = target.data.message
   } else {
     return undefined
   }
 
-  // 检查针对该楼层的 tavern/swipe-added（含追加分支）
+  // 检查针对该楼层的 tavern/swipe-added（含追加分支）与显式激活的候选分支
   for (const event of events) {
-    if (event.seq <= targetSeq) continue
-    if (event.type === 'tavern/swipe-added'
+    if (event.seq <= baseSeq) continue
+    if ((event.type === 'tavern/swipe-added' || event.type === 'tavern/swipe-selected')
       && event.data.targetSeq === targetSeq
       && event.data.swipeIndex === swipeIndex) {
       baseMessage = event.data.message
@@ -142,7 +163,7 @@ export function resolveSwipeCandidateMessage(
 
   // 叠加针对特定 (targetSeq, swipeIndex) 的最新编辑投影
   for (const event of events) {
-    if (event.seq <= targetSeq) continue
+    if (event.seq <= baseSeq) continue
     if (event.type === 'tavern/message-edited'
       && event.data.targetSeq === targetSeq
       && (event.data.swipeIndex === undefined || event.data.swipeIndex === swipeIndex)
@@ -656,17 +677,36 @@ export async function executeImportClassicChat(
           /* v8 ignore next -- the clamp above keeps the index inside the array */
           content: textBlocks(greetingSwipes[activeIdx] ?? entry.text),
         })
-        batch.push([
-          'tavern/greeting',
-          {
+        flushBatch()
+        const greetingEvent = agent.session.append('tavern/greeting', {
+          cardId: request.cardId,
+          cardName: request.cardName ?? entry.name ?? 'Character',
+          greetingIndex: activeIdx,
+          greetingTotal: greetingSwipes.length,
+          message: msg,
+        }, { surfaceOp: 'append' })
+        for (let idx = 0; idx < greetingSwipes.length; idx++) {
+          if (idx === activeIdx) continue
+          const swipeMsg = createTavernGreetingMessage({
             cardId: request.cardId,
-            cardName: request.cardName ?? entry.name ?? 'Character',
-            greetingIndex: activeIdx,
+            ...(request.cardName === undefined ? {} : { cardName: request.cardName }),
+            greetingIndex: idx,
             greetingTotal: greetingSwipes.length,
-            message: msg,
-          },
-          { surfaceOp: 'append' },
-        ])
+            /* v8 ignore next -- the loop bound keeps the index inside the array */
+            content: textBlocks(greetingSwipes[idx] ?? ''),
+          })
+          batch.push([
+            'tavern/swipe-added',
+            {
+              targetSeq: greetingEvent.seq,
+              swipeIndex: idx,
+              turn: 0,
+              step: 0,
+              activate: false,
+              message: swipeMsg,
+            },
+          ])
+        }
         flushBatch()
         continue
       }

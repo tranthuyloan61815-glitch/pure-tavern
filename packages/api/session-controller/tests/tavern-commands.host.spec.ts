@@ -331,6 +331,54 @@ describe('SessionController pure-tavern commands e2e', () => {
     expect(truncNoSys.generation).toBe(1)
   })
 
+  it('imports multi-swipe opening greetings as selectable variants without a greeting list', async () => {
+    const imported = await commands.importClassicChat({
+      cwd: join(root, 'work'),
+      format: 'jsonl',
+      cardId: 'card-multi-greeting',
+      cardName: 'Bard',
+      greetings: [],
+      messages: [
+        { role: 'assistant', text: 'Greeting A', swipes: ['Greeting A', 'Greeting B'], swipeIndex: 0 },
+      ],
+    })
+    const session = ctx.sessions.get(imported.sessionId)!
+    const greeting = session.snapshotEvents().find(e => e.type === 'tavern/greeting')!
+    expect(session.deriveMessages()[0]!.content).toEqual([{ type: 'text', text: 'Greeting A' }])
+
+    await commands.selectSwipe({ sessionId: imported.sessionId, targetSeq: greeting.seq, swipeIndex: 1 })
+    expect(session.deriveMessages()[0]!.content).toEqual([{ type: 'text', text: 'Greeting B' }])
+
+    await commands.selectSwipe({ sessionId: imported.sessionId, targetSeq: greeting.seq, swipeIndex: 0 })
+    expect(session.deriveMessages()[0]!.content).toEqual([{ type: 'text', text: 'Greeting A' }])
+  })
+
+  it('resolves card B greetings after rebinding a multi-greeting card A', async () => {
+    const created = await commands.create({ cwd: join(root, 'work') })
+    const sid = created.sessionId
+    const first = await commands.bindCard({
+      sessionId: sid,
+      cardId: 'card-a',
+      cardName: 'Card A',
+      greetings: ['A greeting 0', 'A greeting 1'],
+      initialGreetingIndex: 0,
+    })
+    const second = await commands.bindCard({
+      sessionId: sid,
+      cardId: 'card-b',
+      cardName: 'Card B',
+      greetings: ['B greeting 0', 'B greeting 1'],
+      initialGreetingIndex: 0,
+      rebindGreeting: true,
+    })
+    expect(second.greetingSeq).toBe(first.greetingSeq)
+    const session = ctx.sessions.get(sid)!
+    await commands.selectSwipe({ sessionId: sid, targetSeq: second.greetingSeq!, swipeIndex: 1 })
+    expect(session.deriveMessages()[0]!.content).toEqual([{ type: 'text', text: 'B greeting 1' }])
+    await commands.selectSwipe({ sessionId: sid, targetSeq: second.greetingSeq!, swipeIndex: 0 })
+    expect(session.deriveMessages()[0]!.content).toEqual([{ type: 'text', text: 'B greeting 0' }])
+  })
+
   it('rejects a command whose target floor or swipe does not exist', async () => {
     const created = await commands.create({ cwd: join(root, 'work') })
     const sid = created.sessionId

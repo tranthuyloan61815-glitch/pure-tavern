@@ -135,6 +135,24 @@ export const tavernMessageEditedProjection: SessionMessageProjection<'tavern/mes
     if (expectedRole !== undefined && message.role !== expectedRole) {
       throw new Error(`tavern/message-edited: role "${message.role}" mismatches target role "${expectedRole}"`)
     }
+    if (swipeIndex !== undefined && (target?.type === 'tavern/greeting' || target?.type === 'assistant/message')) {
+      let activeSwipe: number | undefined
+      for (const prior of context.events) {
+        if (prior.seq > event.seq) break
+        if (prior.type === 'tavern/greeting' && prior.seq === targetSeq) {
+          activeSwipe = prior.data.greetingIndex
+        } else if (prior.type === 'assistant/message' && prior.seq === targetSeq) {
+          activeSwipe = 0
+        } else if (prior.type === 'tavern/swipe-added'
+          && prior.data.targetSeq === targetSeq
+          && prior.data.activate) {
+          activeSwipe = prior.data.swipeIndex
+        } else if (prior.type === 'tavern/swipe-selected' && prior.data.targetSeq === targetSeq) {
+          activeSwipe = prior.data.swipeIndex
+        }
+      }
+      if (activeSwipe !== undefined && swipeIndex !== activeSwipe) return new Map()
+    }
     return new Map([[targetSeq, message]])
   },
 }
