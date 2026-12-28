@@ -707,7 +707,14 @@ export class TavernBackgroundRunner {
     const parsed = parseJsonObjectLoose(raw)
     const title = typeof parsed?.['title'] === 'string' ? parsed['title'].trim() : ''
     const content = typeof parsed?.['content'] === 'string' ? parsed['content'].trim() : ''
-    if (title === '' || content === '') return idle()
+    if (title === '' || content === '') {
+      this.ctx.logger('tavern').warn(
+        'Chapter summary returned unparseable output for session %s (rawLen=%d)',
+        session.id,
+        raw.length,
+      )
+      return idle()
+    }
     const saved = await this.assetStore.upsertMemory(session.id, {
       kind: 'summary',
       title,

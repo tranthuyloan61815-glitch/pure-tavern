@@ -93,7 +93,7 @@ export const ConfigSchema: z<Config, ResolvedConfig> = z.object({
   prescreenRecentMessages: z.number().min(1).max(10_000).default(4),
   prescreenHistoryChars: z.number().min(1).max(1_000_000).default(1200),
   backgroundSampling: z.object({
-    maxTokens: z.number().min(1).max(1_000_000).default(1200),
+    maxTokens: z.number().min(1).max(1_000_000).default(4096),
     temperature: z.number().min(0).max(2).default(0.4),
   }).default({}),
   backgroundRecentMessages: z.number().min(1).max(10_000).default(6),
