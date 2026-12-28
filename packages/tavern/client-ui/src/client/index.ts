@@ -26,6 +26,7 @@ import './tavern-tokens.css'
 import { applyTavernThemeToDocument, tavernApi } from './api.ts'
 import { de, en, es, fr, ja, pt, ru, TAVERN_UI_NS, zh } from './locales.ts'
 import { TavernBrandMark, TavernMvuTitle, TavernSidebarBrandName, TavernStudioTitle } from './TavernBrandMark.tsx'
+import { TavernCardHistorySidebar, type TavernCardHistorySidebarInjected } from './TavernCardHistorySidebar.tsx'
 import { TavernCardWorkbenchOverlay, type CardWorkbenchLaunchFocus } from './TavernCardWorkbenchModal.tsx'
 import { TavernComposerDock, TavernHeroOptions, TavernNextStepSuggestions, type TavernDockInjected } from './TavernDockControls.tsx'
 import { TavernMvuPanel, type TavernBackgroundModelOption, type TavernMvuInjected } from './TavernMvuPanel.tsx'
@@ -174,7 +175,6 @@ export function apply(ctx: ClientContext): void {
   const quickStartTarget = createSnapshotStore<TavernQuickStartTarget | null>(null)
   const newGameOpen = createSnapshotStore<boolean>(false)
   const cardWorkbenchOpen = createSnapshotStore<boolean>(false)
-  let currentSidebarMode: TavernSidebarMode = 'play'
 
   let refreshSeq = 0
   const refreshScenarioMetadata = async (): Promise<void> => {
@@ -438,6 +438,41 @@ export function apply(ctx: ClientContext): void {
     ctx.uiWorkspace.openSession(sessionId)
   }
 
+  let currentSidebarMode: TavernSidebarMode = 'play'
+  let disposeCardHistorySidebar: (() => void) | null = null
+
+  const applySidebarMode = (nextMode: TavernSidebarMode): void => {
+    currentSidebarMode = nextMode
+    if (nextMode === 'card') {
+      if (disposeCardHistorySidebar === null) {
+        disposeCardHistorySidebar = ctx.slots.inject('sidebar.workspaces', () => ctx.slots.register({
+          name: 'sidebar.workspaces',
+          priority: -10,
+          locale: TAVERN_UI_NS,
+          inject: (): TavernCardHistorySidebarInjected => ({
+            hooks: { scenarios: scenariosStore, cards: cardsStore },
+            onOpenSession: (sid: SessionId) => {
+              ctx.uiWorkspace.openSession(sid)
+              openStudio(sid, 'cards')
+            },
+            onOpenLibrary: () => { ctx.layout.selectPanel(SCENARIOS_PANEL_ID) },
+            onOpenNewWorkbench: () => {
+              void refreshScenarioMetadata()
+              cardWorkbenchOpen.set(true)
+            },
+          }),
+        }, TavernCardHistorySidebar))
+      }
+    } else if (disposeCardHistorySidebar !== null) {
+      disposeCardHistorySidebar()
+      disposeCardHistorySidebar = null
+    }
+  }
+  ctx.effect(() => () => {
+    disposeCardHistorySidebar?.()
+    disposeCardHistorySidebar = null
+  }, 'tavern-client-ui: dispose card history sidebar')
+
   // 左侧栏顶部「游玩 | 卡片」双模式切换与动态开局/工作台入口
   ctx.effect(() => ctx.slots.inject('sidebar.session.action', () => ctx.slots.register({
     name: 'sidebar.session.action',
@@ -445,7 +480,7 @@ export function apply(ctx: ClientContext): void {
     locale: TAVERN_UI_NS,
     inject: () => ({
       mode: currentSidebarMode,
-      onModeChange: (nextMode: TavernSidebarMode) => { currentSidebarMode = nextMode },
+      onModeChange: applySidebarMode,
       onOpenNewGame: () => {
         void refreshScenarioMetadata()
         newGameOpen.set(true)

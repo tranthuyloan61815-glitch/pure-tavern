@@ -652,6 +652,14 @@ export const zh = {
   'composerBar.rewritePlaceholder': '例如：保留事件，但减少旁白解释；多写动作细节，对白更短一些。',
   'composerBar.rewriteConfirm': '生成并替换正文',
   'composerBar.noAssistantFloor': '当前还没有可重写的助手正文',
+  'cardSidebar.historyTitle': '卡片历史',
+  'cardSidebar.manage': '管理',
+  'cardSidebar.searchPlaceholder': '搜索卡片工作台对话…',
+  'cardSidebar.empty': '暂无卡片工作台对话，点上方按钮新建制卡或改卡会话。',
+  'cardSidebar.untitled': '未命名工作台对话',
+  'cardSidebar.createdBadge': '已创建：{name}',
+  'cardSidebar.workbenchTag': '卡片工作台',
+  'cardSidebar.openLibraries': '打开人物卡与资源库',
 } satisfies Record<string, string>
 
 /** Union of all localized keys in `tavernClientUi`. */

@@ -654,4 +654,12 @@ export const pt: Record<TavernUiKey, string> = {
   'composerBar.rewritePlaceholder': 'Ex.: Manter evento, reduzir narração e encurtar diálogos.',
   'composerBar.rewriteConfirm': 'Gerar e substituir',
   'composerBar.noAssistantFloor': 'Ainda não há resposta para reescrever',
+  'cardSidebar.historyTitle': 'Histórico de cartas',
+  'cardSidebar.manage': 'Gerenciar',
+  'cardSidebar.searchPlaceholder': 'Buscar conversas da bancada…',
+  'cardSidebar.empty': 'Nenhuma conversa da bancada de cartas ainda.',
+  'cardSidebar.untitled': 'Conversa sem título',
+  'cardSidebar.createdBadge': 'Criado: {name}',
+  'cardSidebar.workbenchTag': 'Bancada de cartas',
+  'cardSidebar.openLibraries': 'Abrir bibliotecas de cartas',
 }

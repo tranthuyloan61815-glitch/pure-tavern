@@ -654,4 +654,12 @@ export const ja: Record<TavernUiKey, string> = {
   'composerBar.rewritePlaceholder': '例：出来事は維持し、地の文を減らして会話と仕草を増やす。',
   'composerBar.rewriteConfirm': '生成して置換',
   'composerBar.noAssistantFloor': '再生成できるアシスタント本文がまだありません',
+  'cardSidebar.historyTitle': 'カード履歴',
+  'cardSidebar.manage': '管理',
+  'cardSidebar.searchPlaceholder': 'カード制作対話を検索…',
+  'cardSidebar.empty': 'カード制作対話がまだありません。上のボタンから作成できます。',
+  'cardSidebar.untitled': '無題の制作対話',
+  'cardSidebar.createdBadge': '作成済：{name}',
+  'cardSidebar.workbenchTag': 'カードワークベンチ',
+  'cardSidebar.openLibraries': 'カード・リソース庫を開く',
 }

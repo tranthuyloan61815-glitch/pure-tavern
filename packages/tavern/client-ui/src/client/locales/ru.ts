@@ -654,4 +654,12 @@ export const ru: Record<TavernUiKey, string> = {
   'composerBar.rewritePlaceholder': 'Например: сохранить события, сократить описания и сделать реплики короче.',
   'composerBar.rewriteConfirm': 'Сгенерировать и заменить',
   'composerBar.noAssistantFloor': 'Пока нет ответа для переписывания',
+  'cardSidebar.historyTitle': 'История карт',
+  'cardSidebar.manage': 'Управление',
+  'cardSidebar.searchPlaceholder': 'Поиск диалогов мастерской…',
+  'cardSidebar.empty': 'Диалогов мастерской карт пока нет.',
+  'cardSidebar.untitled': 'Диалог без названия',
+  'cardSidebar.createdBadge': 'Создано: {name}',
+  'cardSidebar.workbenchTag': 'Мастерская карт',
+  'cardSidebar.openLibraries': 'Открыть библиотеки карт',
 }

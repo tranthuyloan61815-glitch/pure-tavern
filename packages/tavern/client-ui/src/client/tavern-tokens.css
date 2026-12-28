@@ -52,7 +52,9 @@
  * ========================================================================== */
 :root[data-theme='dark'],
 :root[data-dsh-color-scheme='dark'],
-:root.dark {
+:root.dark,
+:root:has(body[data-ds-dark-theme]),
+body[data-ds-dark-theme] {
   --dsh-ui-bg: #171512;
   --dsh-ui-surface-lowest: #12100E;
   --dsh-ui-surface-low: #1C1915;

@@ -654,4 +654,12 @@ export const de: Record<TavernUiKey, string> = {
   'composerBar.rewritePlaceholder': 'z. B. Ereignis behalten, weniger Erzähltext und kürzere Dialoge.',
   'composerBar.rewriteConfirm': 'Generieren & ersetzen',
   'composerBar.noAssistantFloor': 'Noch keine Antwort zum Neuschreiben vorhanden',
+  'cardSidebar.historyTitle': 'Karten-Verlauf',
+  'cardSidebar.manage': 'Verwalten',
+  'cardSidebar.searchPlaceholder': 'Workbench-Chats durchsuchen…',
+  'cardSidebar.empty': 'Noch keine Karten-Workbench-Chats vorhanden.',
+  'cardSidebar.untitled': 'Unbenannter Workbench-Chat',
+  'cardSidebar.createdBadge': 'Erstellt: {name}',
+  'cardSidebar.workbenchTag': 'Karten-Workbench',
+  'cardSidebar.openLibraries': 'Karten- & Asset-Bibliothek öffnen',
 }

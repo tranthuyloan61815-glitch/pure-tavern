@@ -654,4 +654,12 @@ export const fr: Record<TavernUiKey, string> = {
   'composerBar.rewritePlaceholder': 'Ex. : Garder l\'événement, alléger la narration et raccourcir les répliques.',
   'composerBar.rewriteConfirm': 'Générer et remplacer',
   'composerBar.noAssistantFloor': 'Aucune réponse à réécrire pour l\'instant',
+  'cardSidebar.historyTitle': 'Historique cartes',
+  'cardSidebar.manage': 'Gérer',
+  'cardSidebar.searchPlaceholder': 'Rechercher une session atelier…',
+  'cardSidebar.empty': 'Aucune session d\'atelier de carte pour le moment.',
+  'cardSidebar.untitled': 'Session atelier sans titre',
+  'cardSidebar.createdBadge': 'Créé : {name}',
+  'cardSidebar.workbenchTag': 'Atelier de cartes',
+  'cardSidebar.openLibraries': 'Ouvrir les bibliothèques',
 }

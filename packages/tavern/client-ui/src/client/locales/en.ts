@@ -654,4 +654,12 @@ export const en: Record<TavernUiKey, string> = {
   'composerBar.rewritePlaceholder': 'e.g. Keep the event, trim narration, add body-language cues and shorter dialogue.',
   'composerBar.rewriteConfirm': 'Generate & Replace',
   'composerBar.noAssistantFloor': 'No assistant reply available to rewrite yet',
+  'cardSidebar.historyTitle': 'Card History',
+  'cardSidebar.manage': 'Manage',
+  'cardSidebar.searchPlaceholder': 'Search card workbench chats…',
+  'cardSidebar.empty': 'No card workbench chats yet. Start one above to create or edit cards.',
+  'cardSidebar.untitled': 'Untitled Workbench Chat',
+  'cardSidebar.createdBadge': 'Created: {name}',
+  'cardSidebar.workbenchTag': 'Card Workbench',
+  'cardSidebar.openLibraries': 'Open Card & Asset Libraries',
 }
