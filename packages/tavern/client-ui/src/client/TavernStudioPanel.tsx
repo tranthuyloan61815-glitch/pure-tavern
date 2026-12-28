@@ -100,7 +100,7 @@ export function TavernStudioPanel({
 
   useEffect(() => {
     if (navParams.tab !== undefined) setSubTab(navParams.tab)
-  }, [navParams.tab])
+  }, [navParams.tab, tab.navigation.revision])
 
   const reloadScope = useCallback(async (scope: TavernStudioSubTab | 'all') => {
     setErrorMsg(null)

@@ -38,6 +38,7 @@ import {
 } from './TavernScenarioModal.tsx'
 import { TavernQuickStartOverlay, type TavernQuickStartTarget } from './TavernQuickStartModal.tsx'
 import { TavernNewGameButton, TavernNewGameOverlay, type TavernSidebarMode } from './TavernNewGameModal.tsx'
+import { TavernRightGuide, type TavernRightGuideInjected } from './TavernRightGuide.tsx'
 import { TavernSessionHeaderActions } from './TavernSessionHeaderActions.tsx'
 import {
   SCENARIOS_PANEL_ID,
@@ -285,6 +286,18 @@ export function apply(ctx: ClientContext): void {
 
   ctx.effect(() => ctx.sidebarRightTabs.register(studioDef), 'tavern-client-ui: studio tab')
   ctx.effect(() => ctx.sidebarRightTabs.register(mvuDef), 'tavern-client-ui: mvu tab')
+
+  // 替换右侧边栏「+」空白引导页：用纯酒馆 6 项高频工具 + 快捷操作取代原编码导向的文件树/终端卡片
+  ctx.effect(() => ctx.slots.inject('sidebar.right.tab.guide', () => ctx.slots.register({
+    name: 'sidebar.right.tab.guide',
+    priority: 0,
+    locale: TAVERN_UI_NS,
+    select: () => true as const,
+    inject: (sessionId): TavernRightGuideInjected => ({
+      sessionId,
+      onOpenScenarios: () => { ctx.layout.selectPanel(SCENARIOS_PANEL_ID) },
+    }),
+  }, TavernRightGuide)), 'tavern-client-ui: right sidebar guide hub')
 
   ctx.effect(() => ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
     name: 'sidebar.right.pane.tab',
