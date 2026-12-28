@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest'
 import {
   applyMvuCommands,
   extractInitVar,
+  extractInlineInitVar,
   extractMvuUpdateRules,
   getByPath,
   isSafeMvuPath,
@@ -496,7 +497,13 @@ describe('stripMvuProtocolBlocks', () => {
     expect(stripMvuProtocolBlocks('正文<UpdateVariable>_.set("a",1)</UpdateVariable>更多'))
       .toBe('正文更多')
     expect(stripMvuProtocolBlocks('正文<mvu>_.set("a",1)</mvu>更多')).toBe('正文更多')
+    expect(stripMvuProtocolBlocks('正文\n<initvar>{"好感":25}</initvar>\n<mvu-status/>')).toBe('正文')
     expect(stripMvuProtocolBlocks('a\n\n\n\nb')).toBe('a\n\nb')
+  })
+
+  it('extracts greeting-embedded <initvar> blocks and strips internal $meta', () => {
+    expect(extractInlineInitVar('故事正文\n<initvar>{"$meta":{"strictSet":true},"好感":25,"场景":{"地点":"空教室"}}</initvar>'))
+      .toEqual({ 好感: 25, 场景: { 地点: '空教室' } })
   })
 
   it('returns an empty string for empty or non-string input', () => {

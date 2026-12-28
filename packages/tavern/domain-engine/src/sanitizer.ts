@@ -251,14 +251,85 @@ function sanitizeCssDeclaration(propRaw: string, valueRaw: string): string | nul
   return `${prop}: ${value.replace(/["<>]/g, '')}`
 }
 
+const NAMED_LIGHT_COLORS = new Set([
+  'white', 'snow', 'ivory', 'floralwhite', 'ghostwhite', 'whitesmoke', 'seashell',
+  'beige', 'oldlace', 'linen', 'antiquewhite', 'papayawhip', 'blanchedalmond',
+  'bisque', 'cornsilk', 'lemonchiffon', 'lightyellow', 'mintcream', 'honeydew',
+  'aliceblue', 'azure', 'lavenderblush', 'mistyrose', 'lavender', 'gainsboro',
+])
+
+const NAMED_DARK_COLORS = new Set([
+  'black', 'navy', 'darkblue', 'midnightblue', 'indigo', 'maroon',
+  'darkred', 'darkgreen', 'darkslategray', 'darkslategrey',
+])
+
+function parseSolidBackgroundLuminance(rawValue: string): number | null {
+  const value = rawValue.trim().toLowerCase()
+  if (!value || value.includes('gradient(') || value.includes('var(')) return null
+  const hexMatch = /(?:^|[\s,(])#([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})\b/u.exec(value)
+  if (hexMatch !== null) {
+    const hex = hexMatch[1] ?? ''
+    if (hex.length === 3 || hex.length === 4) {
+      const h0 = hex.charAt(0)
+      const h1 = hex.charAt(1)
+      const h2 = hex.charAt(2)
+      const h3 = hex.charAt(3)
+      const r = Number.parseInt(h0 + h0, 16)
+      const g = Number.parseInt(h1 + h1, 16)
+      const b = Number.parseInt(h2 + h2, 16)
+      const a = hex.length === 4 ? Number.parseInt(h3 + h3, 16) / 255 : 1
+      return a >= 0.5 ? (0.299 * r + 0.587 * g + 0.114 * b) / 255 : null
+    }
+    if (hex.length === 6 || hex.length === 8) {
+      const r = Number.parseInt(hex.slice(0, 2), 16)
+      const g = Number.parseInt(hex.slice(2, 4), 16)
+      const b = Number.parseInt(hex.slice(4, 6), 16)
+      const a = hex.length === 8 ? Number.parseInt(hex.slice(6, 8), 16) / 255 : 1
+      return a >= 0.5 ? (0.299 * r + 0.587 * g + 0.114 * b) / 255 : null
+    }
+  }
+  const rgbMatch = /rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})(?:\s*,\s*([\d.]+))?\s*\)/u.exec(value)
+  if (rgbMatch !== null) {
+    const r = Math.min(255, Number(rgbMatch[1]))
+    const g = Math.min(255, Number(rgbMatch[2]))
+    const b = Math.min(255, Number(rgbMatch[3]))
+    const a = rgbMatch[4] !== undefined ? Number(rgbMatch[4]) : 1
+    return Number.isFinite(a) && a >= 0.5 ? (0.299 * r + 0.587 * g + 0.114 * b) / 255 : null
+  }
+  for (const token of value.split(/\s+/u)) {
+    if (NAMED_LIGHT_COLORS.has(token)) return 0.95
+    if (NAMED_DARK_COLORS.has(token)) return 0.05
+  }
+  return null
+}
+
 function sanitizeInlineStyle(raw: string): string {
   const cleaned = raw.replace(/\/\*[\s\S]*?\*\//gu, '')
   const safeDecls: string[] = []
+  let hasExplicitColor = false
+  let lastBgValue: string | null = null
   for (const part of cleaned.split(';')) {
     const colon = part.indexOf(':')
     if (colon <= 0) continue
-    const decl = sanitizeCssDeclaration(part.slice(0, colon), part.slice(colon + 1))
-    if (decl !== null) safeDecls.push(decl)
+    const propRaw = part.slice(0, colon)
+    const valRaw = part.slice(colon + 1)
+    const decl = sanitizeCssDeclaration(propRaw, valRaw)
+    if (decl !== null) {
+      safeDecls.push(decl)
+      const prop = propRaw.trim().toLowerCase()
+      if (prop === 'color') hasExplicitColor = true
+      if (prop === 'background' || prop === 'background-color') lastBgValue = valRaw
+    }
+  }
+  // Character cards authored for light pages often style boxes with a bright
+  // background (`#fbf3f6`) without declaring `color`, which becomes unreadable
+  // white-on-white in dark mode. Inject a contrasting ink fallback automatically.
+  if (!hasExplicitColor && lastBgValue !== null) {
+    const lum = parseSolidBackgroundLuminance(lastBgValue)
+    if (lum !== null) {
+      if (lum >= 0.6) safeDecls.push('color: #2b2428')
+      else if (lum <= 0.2) safeDecls.push('color: #f0ece6')
+    }
   }
   return safeDecls.join('; ')
 }
@@ -593,19 +664,30 @@ export function hasRichTavernHtml(text: string): boolean {
 }
 
 /**
- * Remove standalone `<mvu-status/>` placeholder markers from display text.
+ * Remove standalone `<mvu-status/>` placeholder markers and inline MVU protocol
+ * blocks (`<initvar>...</initvar>`, `<UpdateVariable>...</UpdateVariable>`, `<mvu>...</mvu>`)
+ * from display text.
  *
  * Cards author a rich HTML status panel for the prompt-side regex to swap in
- * for this marker, but the chat view does not run that card regex; the marker
- * would otherwise show as literal text. Fenced blocks and inline code keep
- * their text verbatim so documentation about the marker still renders.
+ * for `<mvu-status/>` and embed `<initvar>{...}</initvar>` inside greetings;
+ * without stripping them, raw JSON and markers leak into the story view.
+ * Fenced blocks and inline code keep their text verbatim.
  * @param text - assistant or greeting text about to be displayed.
- * @returns the text without placeholder markers outside code.
+ * @returns the text without protocol blocks or placeholder markers outside code.
  */
+const MVU_DISPLAY_PROTOCOL_RE = new RegExp(
+  '(```[\\s\\S]*?```|`[^`\\n]*`)'
+  + '|<\\s*mvu-status(?:\\s[^>]*)?\\/\\s*>'
+  + '|<\\s*(?:initvar|UpdateVariable|mvu)(?=[\\s>])[^>]*>[\\s\\S]*?<\\/\\s*(?:initvar|UpdateVariable|mvu)\\s*>'
+  + '|<\\s*(?:initvar|UpdateVariable|mvu)(?=[\\s>])[^>]*>[\\s\\S]*$',
+  'giu',
+)
+
 export function stripMvuStatusMarkers(text: string): string {
-  return text.replace(/(```[\s\S]*?```|`[^`\n]*`)|<\s*mvu-status\b[^>]*\/\s*>/giu, (_whole, code: string | undefined) => (
-    code !== undefined ? code : ''
-  ))
+  return text.replace(
+    MVU_DISPLAY_PROTOCOL_RE,
+    (_whole, code: string | undefined) => (code !== undefined ? code : ''),
+  )
 }
 
 /** Ordered visual render unit produced by {@link sanitizeTavernRichContent}. */
@@ -689,8 +771,9 @@ export function sanitizeTavernRichContent(rawText: string, scopeSelector: string
   const cssBlocks: string[] = []
   const rawChunks: Array<{ kind: 'text' | 'html'; content: string }> = []
 
-  // 先剔除文档外壳标签（<!doctype>/<html>/<head>/<body>），避免整个正文被包裹在单块 HTML 里失去段落分隔
-  const normalized = rawText
+  // 先剔除文档外壳标签与 MVU 展示协议块（<!doctype>/<html>/<head>/<body>/<initvar>/<mvu-status/>），
+  // 避免整个正文被包裹在单块 HTML 里失去段落分隔或把初始化 JSON 暴露在正文中
+  const normalized = stripMvuStatusMarkers(rawText)
     .replace(/<!doctype\b[^>]*>/giu, '')
     .replace(/<\/?(?:html|head|body)\b[^>]*>/giu, '')
 

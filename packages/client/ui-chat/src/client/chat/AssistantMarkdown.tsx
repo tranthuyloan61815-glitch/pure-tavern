@@ -185,8 +185,8 @@ function TavernTextBlock({
   const richDetected = !streaming && shouldRenderRichHtml(text)
   const displayText = useMemo(() => stripMvuStatusMarkers(text), [text])
   const richContent = useMemo(
-    () => (richDetected && !rawMode ? sanitizeTavernRichContent(text, `.${scopeClass}`) : null),
-    [richDetected, rawMode, text, scopeClass],
+    () => (richDetected && !rawMode ? sanitizeTavernRichContent(displayText, `.${scopeClass}`) : null),
+    [richDetected, rawMode, displayText, scopeClass],
   )
   if (!richDetected) {
     return (

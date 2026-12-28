@@ -39,6 +39,7 @@ import { expandDynamicMacros } from './macro-slash.ts'
 import {
   applyMvuCommands,
   extractInitVar,
+  extractInlineInitVar,
   extractMvuUpdateRules,
   stripMvuProtocolBlocks,
   toTavernVarMap,
@@ -311,6 +312,8 @@ export function deriveSessionMvuProjection(
   options: { readonly stopAtSeqExclusive?: number; readonly targetSwipeMap?: ReadonlyMap<number, number> } = {},
 ): TavernSessionMvuProjection {
   const activeSwipes = new Map<number, number>()
+  let greetingSeq: number | undefined
+  let activeGreetingMessage: Message | undefined
   let limit = events.length
   for (let i = 0; i < events.length; i++) {
     const event = events[i]
@@ -321,12 +324,18 @@ export function deriveSessionMvuProjection(
     }
     if (event.type === 'tavern/greeting') {
       activeSwipes.set(event.seq, event.data.greetingIndex)
+      greetingSeq = event.seq
+      activeGreetingMessage = event.data.message
     } else if (event.type === 'assistant/message') {
       activeSwipes.set(event.seq, 0)
-    } else if (event.type === 'tavern/swipe-added' && event.data.activate) {
+    } else if (
+      (event.type === 'tavern/swipe-added' && event.data.activate)
+      || event.type === 'tavern/swipe-selected'
+    ) {
       activeSwipes.set(event.data.targetSeq, event.data.swipeIndex)
-    } else if (event.type === 'tavern/swipe-selected') {
-      activeSwipes.set(event.data.targetSeq, event.data.swipeIndex)
+      if (event.data.targetSeq === greetingSeq) activeGreetingMessage = event.data.message
+    } else if (event.type === 'tavern/message-edited' && event.data.targetSeq === greetingSeq) {
+      activeGreetingMessage = event.data.message
     }
   }
   if (options.targetSwipeMap) {
@@ -351,8 +360,16 @@ export function deriveSessionMvuProjection(
     }
   }
 
+  const wiInit = extractInitVar(mergedWorldEntries)
+  const greetingInit = activeGreetingMessage !== undefined
+    ? extractInlineInitVar(extractMessageText(activeGreetingMessage))
+    : null
+  const initialVariables: TavernVarMap = wiInit !== null && greetingInit !== null
+    ? { ...wiInit, ...greetingInit }
+    : (greetingInit ?? wiInit ?? {})
+
   return {
-    variables: extractInitVar(mergedWorldEntries) ?? {},
+    variables: initialVariables,
     lastDiff: [],
     summary: '',
     targetSeq: undefined,

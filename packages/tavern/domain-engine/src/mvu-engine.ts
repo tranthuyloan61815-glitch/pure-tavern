@@ -167,6 +167,51 @@ function hasHeaderTag(entry: TavernWorldInfoEntry, pattern: RegExp): boolean {
   return pattern.test(head)
 }
 
+function stripMvuMetaKey(map: TavernVarMap): TavernVarMap {
+  if (!Object.hasOwn(map, '$meta')) return map
+  const next: Record<string, TavernJsonValue> = {}
+  for (const [k, v] of Object.entries(map)) {
+    if (k === '$meta') continue
+    next[k] = v
+  }
+  return next
+}
+
+/**
+ * Extract initial MVU variables from inline `<initvar>{...}</initvar>` tags
+ * embedded inside a character card's greeting or message text.
+ * Internal `$meta` directives (e.g. `{"$meta":{"strictSet":true}}`) are stripped.
+ */
+export function extractInlineInitVar(text: string): TavernVarMap | null {
+  if (typeof text !== 'string' || !/<initvar\b/iu.test(text)) return null
+  let merged: TavernVarMap | null = null
+  const re = /<\s*initvar\b[^>]*>([\s\S]*?)<\/\s*initvar\s*>/giu
+  for (const match of text.matchAll(re)) {
+    const body = (match[1] ?? '').trim()
+    if (!body) continue
+    try {
+      const cleaned = body.replace(/^```(?:json)?\s*/iu, '').replace(/```\s*$/iu, '').trim()
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(cleaned)
+      } catch {
+        const candidate = cleaned.startsWith('[') || cleaned.startsWith('"')
+          ? null
+          : extractFirstJsonObject(cleaned)
+        if (candidate === null) continue
+        parsed = JSON.parse(candidate)
+      }
+      if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const cleanParsed = stripMvuMetaKey(toTavernVarMap(parsed))
+        merged = deepMergeVarMap(merged ?? {}, cleanParsed)
+      }
+    } catch {
+      // Skip malformed inline initvar block cleanly.
+    }
+  }
+  return merged
+}
+
 export function extractInitVar(entries: readonly TavernWorldInfoEntry[] = []): TavernVarMap | null {
   let merged: TavernVarMap | null = null
   for (const entry of entries) {
@@ -193,7 +238,7 @@ export function extractInitVar(entries: readonly TavernWorldInfoEntry[] = []): T
         parsed = JSON.parse(candidate)
       }
       if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        const cleanParsed = toTavernVarMap(parsed)
+        const cleanParsed = stripMvuMetaKey(toTavernVarMap(parsed))
         const base: TavernVarMap = merged ?? {}
         merged = deepMergeVarMap(base, cleanParsed)
       }
@@ -548,11 +593,13 @@ export function applyMvuCommands(
   return { nextState, changes, rejected }
 }
 
-/** Remove `<UpdateVariable>` and `<mvu>` protocol blocks from visible prose. */
+/** Remove `<UpdateVariable>`, `<mvu>`, `<initvar>`, and `<mvu-status/>` protocol blocks from visible prose. */
 export function stripMvuProtocolBlocks(text: string): string {
   if (typeof text !== 'string' || !text) return ''
   return text
-    .replace(/<(?:UpdateVariable|mvu)>[\s\S]*?<\/(?:UpdateVariable|mvu)>/giu, '')
+    .replace(/<(?:UpdateVariable|mvu|initvar)(?=[\s>])[^>]*>[\s\S]*?<\/(?:UpdateVariable|mvu|initvar)\s*>/giu, '')
+    .replace(/<(?:UpdateVariable|mvu|initvar)(?=[\s>])[^>]*>[\s\S]*$/giu, '')
+    .replace(/<\s*mvu-status(?:\s[^>]*)?\/\s*>/giu, '')
     .replace(/\n{3,}/gu, '\n\n')
     .trim()
 }

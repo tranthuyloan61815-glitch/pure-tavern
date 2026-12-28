@@ -620,4 +620,20 @@ describe('stripMvuStatusMarkers', () => {
   it('leaves paired or non-marker tags alone', () => {
     expect(stripMvuStatusMarkers('<mvu-status>body</mvu-status>')).toBe('<mvu-status>body</mvu-status>')
   })
+
+  it('strips inline <initvar>, <UpdateVariable>, and <mvu> blocks outside code', () => {
+    const raw = '正文\n<initvar>{"$meta":{"strictSet":true},"好感":25}</initvar>\n<mvu-status/>'
+    expect(stripMvuStatusMarkers(raw).trim()).toBe('正文')
+    expect(stripMvuStatusMarkers('```xml\n<initvar>{"a":1}</initvar>\n```')).toBe('```xml\n<initvar>{"a":1}</initvar>\n```')
+  })
+
+  it('adds dark ink contrast fallback for light-background card CSS without explicit color', () => {
+    const css = sanitizeTavernCss(
+      '.actions{background:#fbf3f6;border-radius:8px} .env{background:#f7f6f1;color:#6a6458}',
+      '.scope',
+    )
+    expect(css).toContain('.scope .actions { background: #fbf3f6; border-radius: 8px; color: #2b2428; }')
+    expect(css).toContain('.scope .env { background: #f7f6f1; color: #6a6458; }')
+    expect(css.match(/color:/gu)).toHaveLength(2)
+  })
 })
