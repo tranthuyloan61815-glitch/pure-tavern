@@ -63,6 +63,8 @@ describe('isSafeMvuPath', () => {
   it('accepts a bounded path of plain segments', () => {
     expect(isSafeMvuPath('a')).toBe(true)
     expect(isSafeMvuPath('a.b.c')).toBe(true)
+    expect(isSafeMvuPath('$.affection')).toBe(true)
+    expect(isSafeMvuPath('$.npc.lin.mood')).toBe(true)
     expect(isSafeMvuPath('/a/b')).toBe(true)
     expect(isSafeMvuPath('a.b'.repeat(16))).toBe(true)
   })
@@ -70,8 +72,11 @@ describe('isSafeMvuPath', () => {
   it('refuses an empty path, a traversal segment, and an over-long path', () => {
     expect(isSafeMvuPath('')).toBe(false)
     expect(isSafeMvuPath('   ')).toBe(false)
+    expect(isSafeMvuPath('$')).toBe(false)
+    expect(isSafeMvuPath('$.')).toBe(false)
     expect(isSafeMvuPath('.')).toBe(false)
     expect(isSafeMvuPath('a.__proto__.b')).toBe(false)
+    expect(isSafeMvuPath('$.__proto__.b')).toBe(false)
     expect(isSafeMvuPath('a.constructor')).toBe(false)
     expect(isSafeMvuPath('a.prototype')).toBe(false)
     expect(isSafeMvuPath('/a/__proto__')).toBe(false)
@@ -115,9 +120,31 @@ describe('extractInitVar', () => {
     const merged = extractInitVar([
       entry('[initvar]', '{"a":1}'),
       entry('[INITVAR]', '{"b":2}'),
+      entry('MVU 初始状态（常驻）', '[initvar]\n{"affection":15,"stage":"初遇"}'),
+      entry('MVU fenced', '[initvar]\n```json\n{"trust":20}\n```'),
+      entry('MVU with prose notes', '### [initvar]\n{"clues":0,"note":"含{花括号}说明"}\n\n（以上为初始状态）'),
       entry('untagged', '{"c":3}'),
     ])
-    expect(merged).toEqual({ a: 1, b: 2 })
+    expect(merged).toEqual({ a: 1, b: 2, affection: 15, stage: '初遇', trust: 20, clues: 0, note: '含{花括号}说明' })
+  })
+
+  it('extracts [mvu_update] rules tagged in content as well as comment', () => {
+    const rules = extractMvuUpdateRules([
+      entry('[mvu_update]', 'rule-from-comment'),
+      entry('MVU 每轮更新规则（常驻）', '[mvu_update]\nrule-from-content'),
+      entry('unrelated', 'ignore-me'),
+    ])
+    expect(rules).toBe('rule-from-comment\n\nrule-from-content')
+  })
+
+  it('normalizes $. JSONPath prefix in applyMvuCommands & getByPath without creating a literal $ key', () => {
+    const applied = applyMvuCommands(
+      { affection: 15, trust: 20 },
+      parseInlineMvuCommands("<UpdateVariable>_.add('$.affection', 1); _.set('$.stage', '微甜')</UpdateVariable>"),
+    )
+    expect(applied.rejected).toEqual([])
+    expect(applied.nextState).toEqual({ affection: 16, trust: 20, stage: '微甜' })
+    expect(getByPath(applied.nextState, '$.affection')).toBe(16)
   })
 
   it('lets a later entry win a shared key', () => {

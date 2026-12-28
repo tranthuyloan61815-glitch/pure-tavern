@@ -24,8 +24,9 @@ export function toTavernVarMap(input: unknown): TavernVarMap {
 }
 
 function splitPath(rawPath: string): string[] {
-  const str = rawPath.trim()
-  if (!str) return []
+  let str = rawPath.trim()
+  if (!str || str === '$') return []
+  if (str.startsWith('$.')) str = str.slice(2)
   const parts = str.startsWith('/')
     ? str.slice(1).split('/').filter(Boolean).map(s => s.replaceAll('~1', '/').replaceAll('~0', '~'))
     : str.split('.').filter(Boolean)
@@ -130,15 +131,67 @@ function deepMergeVarMap(base: TavernVarMap, patch: TavernVarMap): TavernVarMap 
   return out
 }
 
+function extractFirstJsonObject(source: string): string | null {
+  const start = source.indexOf('{')
+  if (start < 0) return null
+  let depth = 0
+  let inString = false
+  let escaped = false
+  for (let i = start; i < source.length; i++) {
+    const ch = source[i]
+    if (inString) {
+      if (escaped) {
+        escaped = false
+      } else if (ch === '\\') {
+        escaped = true
+      } else if (ch === '"') {
+        inString = false
+      }
+      continue
+    }
+    if (ch === '"') {
+      inString = true
+    } else if (ch === '{') {
+      depth += 1
+    } else if (ch === '}') {
+      depth -= 1
+      if (depth === 0) return source.slice(start, i + 1)
+    }
+  }
+  return null
+}
+
+function hasHeaderTag(entry: TavernWorldInfoEntry, pattern: RegExp): boolean {
+  if (pattern.test(entry.comment)) return true
+  const head = entry.content.split(/\r?\n/u, 3).join('\n')
+  return pattern.test(head)
+}
+
 export function extractInitVar(entries: readonly TavernWorldInfoEntry[] = []): TavernVarMap | null {
   let merged: TavernVarMap | null = null
   for (const entry of entries) {
-    if (!/\[initvar\]/iu.test(entry.comment)) continue
+    if (!hasHeaderTag(entry, /\[initvar\]/iu)) continue
     const content = entry.content.trim()
     if (!content) continue
     try {
-      const cleaned = content.replace(/^```(?:json)?\s*/iu, '').replace(/```\s*$/iu, '').trim()
-      const parsed: unknown = JSON.parse(cleaned)
+      const strippedFence = content.replace(/^```(?:json)?\s*/iu, '').replace(/```\s*$/iu, '').trim()
+      const cleaned = strippedFence
+        .replace(/^[^\n]*\[initvar\][^\n]*(?:\r?\n|$)/iu, '')
+        .replace(/^```(?:json)?\s*/iu, '')
+        .replace(/```\s*$/iu, '')
+        .trim()
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(cleaned)
+      } catch {
+        // Fallback when the author/LLM includes prose notes before or after the JSON object.
+        // Guard against non-object JSON literals (`[1,2]`, `"text"`) so they stay rejected.
+        const candidate = cleaned.startsWith('[') || cleaned.startsWith('"')
+          ? null
+          : extractFirstJsonObject(cleaned)
+        if (candidate === null) continue
+        parsed = JSON.parse(candidate)
+      }
       if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
         const cleanParsed = toTavernVarMap(parsed)
         const base: TavernVarMap = merged ?? {}
@@ -159,8 +212,8 @@ export function extractInitVar(entries: readonly TavernWorldInfoEntry[] = []): T
 export function extractMvuUpdateRules(entries: readonly TavernWorldInfoEntry[] = []): string {
   const rules: string[] = []
   for (const entry of entries) {
-    if (!/\[mvu_update\]/iu.test(entry.comment)) continue
-    const content = entry.content.trim()
+    if (!hasHeaderTag(entry, /\[mvu_update\]/iu)) continue
+    const content = entry.content.replace(/^\s*\[mvu_update\]\s*/iu, '').trim()
     if (content) rules.push(content)
   }
   return rules.join('\n\n')

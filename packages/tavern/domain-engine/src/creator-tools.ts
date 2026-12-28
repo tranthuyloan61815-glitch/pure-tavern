@@ -272,8 +272,7 @@ export function buildTavernCreatorTools(ctx: Context): ToolDefinition[] {
       },
       name: {
         type: 'string',
-        required: true,
-        description: '角色名（或剧本核心主持人/主角名）。',
+        description: '角色名（新建角色卡时必填；传入 cardId 原地修改时可省略以沿用原名）。',
       },
       description: {
         type: 'string',
@@ -333,11 +332,12 @@ export function buildTavernCreatorTools(ctx: Context): ToolDefinition[] {
         throw new Error(`未找到要修改的角色卡 ${args.cardId}`)
       }
       const prevData = existing?.data
+      const resolvedName = (args.name ?? '').trim() || prevData?.name || '未命名角色'
       const payload = {
         spec: 'chara_card_v2',
         spec_version: '2.0',
         data: {
-          name: args.name.trim() || prevData?.name || '未命名角色',
+          name: resolvedName,
           description: args.description ?? prevData?.description ?? '',
           personality: args.personality ?? prevData?.personality ?? '',
           scenario: args.scenario ?? prevData?.scenario ?? '',
@@ -402,7 +402,7 @@ export function buildTavernCreatorTools(ctx: Context): ToolDefinition[] {
       entries: {
         type: 'array',
         required: true,
-        description: '世界书词条列表。',
+        description: '世界书词条对象数组（必须直接传 JSON 数组，不要序列化为字符串）。',
         items: {
           type: 'object',
           additionalProperties: false,

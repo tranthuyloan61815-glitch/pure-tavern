@@ -278,6 +278,14 @@ describe('Tavern scenario-creator mode & creator tools', () => {
     expect(cardRes.name).toBe('林岚')
     expect(cardRes.greetingCount).toBe(2)
 
+    // 原地迭代时省略 name 应直接沿用既有角色名，不强制报错重传
+    const cardIterRes = JSON.parse(await tools.get('tavern_upsert_character_card')!.execute({
+      cardId: cardRes.cardId,
+      alternate_greetings: ['夜幕降临，酒吧门铃轻响。', '雨夜停电，烛火微明。'],
+    }, execCtx) as string) as { cardId: string; name: string; greetingCount: number }
+    expect(cardIterRes.name).toBe('林岚')
+    expect(cardIterRes.greetingCount).toBe(3)
+
     const wbRes = JSON.parse(await tools.get('tavern_upsert_worldbook')!.execute({
       name: '霓虹雨夜设定集',
       enabled: false,
