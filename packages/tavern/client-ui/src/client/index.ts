@@ -767,4 +767,54 @@ export function apply(ctx: ClientContext): void {
 
   ctx.on('tavern/open-mvu', openMvu)
   ctx.on('tavern/open-studio', openStudio)
+
+  // 宽屏进入游玩会话时自动展开右侧「酒馆状态 / MVU」HUD（每会话仅首次触发，尊重用户手动收起与其他已开页签）
+  const WIDE_MVU_HUD_MIN_WIDTH = 1180
+  const autoOpenedMvuSessions = new Set<SessionId>()
+  ctx.effect(() => {
+    let pendingTimer: ReturnType<typeof setTimeout> | undefined
+    const tryAutoOpenMvu = (): void => {
+      if (typeof window === 'undefined' || window.innerWidth < WIDE_MVU_HUD_MIN_WIDTH) return
+      const mountedSession = ctx.sidebarRight.mounted.getSnapshot()
+      if (mountedSession === undefined || autoOpenedMvuSessions.has(mountedSession)) return
+      const summary = ctx.sessions.list.getSnapshot().byId[mountedSession]
+      if (summary === undefined || summary.projectionValues?.agentPreset === 'scenario-creator') return
+      const openTabs = ctx.sidebarRight.tabsIn(mountedSession)
+      if (openTabs.some(tab => tab.kind !== 'guide')) {
+        autoOpenedMvuSessions.add(mountedSession)
+        return
+      }
+      const soleGuide = openTabs.length === 1 && openTabs[0]?.kind === 'guide' ? openTabs[0] : undefined
+      try {
+        ctx.sidebarRight.openTabIn(mountedSession, TAVERN_MVU_KIND, {
+          ...(soleGuide !== undefined ? { replaceTab: soleGuide.id } : {}),
+          params: { sessionId: mountedSession },
+        })
+      } catch {
+        return
+      }
+      if (ctx.sidebarRight.tabsIn(mountedSession).some(tab => tab.kind === TAVERN_MVU_KIND)) {
+        autoOpenedMvuSessions.add(mountedSession)
+      }
+    }
+    const scheduleAutoOpen = (): void => {
+      tryAutoOpenMvu()
+      if (pendingTimer !== undefined) clearTimeout(pendingTimer)
+      // RightbarSeat adopts the session store during the React commit that follows `mounted`.
+      pendingTimer = setTimeout(() => {
+        pendingTimer = undefined
+        tryAutoOpenMvu()
+      }, 0)
+    }
+    const unsubMounted = ctx.sidebarRight.mounted.subscribe(scheduleAutoOpen)
+    const unsubOpenTabs = ctx.sidebarRight.openTabs.subscribe(tryAutoOpenMvu)
+    const unsubSessions = ctx.sessions.list.subscribe(tryAutoOpenMvu)
+    scheduleAutoOpen()
+    return () => {
+      if (pendingTimer !== undefined) clearTimeout(pendingTimer)
+      unsubMounted()
+      unsubOpenTabs()
+      unsubSessions()
+    }
+  }, 'tavern-client-ui: auto-open mvu hud on wide play sessions')
 }

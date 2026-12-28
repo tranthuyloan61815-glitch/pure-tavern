@@ -224,9 +224,14 @@ describe('Pure Tavern ui-chat components & projector', () => {
       replyAsNewTurn: true,
     })
 
-    // 3. MVU 状态面板直接出现在正文流内（不再藏在工具条的 pill 按钮后面）
+    // 3. 正文流内 MVU 状态条默认折叠为单行摘要胶囊（详表置顶于右侧酒馆状态栏），点击胶囊仍可按需展开
     expect(view.getByText('状态 · 本轮结算')).toBeDefined()
     expect(view.getByText('好感度 +1')).toBeDefined()
+    const mvuSummaryPill = view.container.querySelector('[data-tavern-mvu-summary]') as HTMLButtonElement
+    expect(mvuSummaryPill.getAttribute('aria-expanded')).toBe('false')
+    expect(view.container.querySelector('[data-tavern-mvu-drawer]')).toBeNull()
+    fireEvent.click(mvuSummaryPill)
+    expect(mvuSummaryPill.getAttribute('aria-expanded')).toBe('true')
     expect(view.getByText('变量路径')).toBeDefined()
     expect(view.getByText('当前值')).toBeDefined()
     expect(view.getByText('$.affection')).toBeDefined()

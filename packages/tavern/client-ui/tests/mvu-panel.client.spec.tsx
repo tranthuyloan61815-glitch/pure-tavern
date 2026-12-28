@@ -1679,4 +1679,26 @@ describe('scene radar', () => {
     expect(view.container.textContent).not.toContain('radar failed')
     expect(view.container.textContent).not.toContain('本场景雷达')
   })
+
+  it('places live MVU variables above collapsed session settings, guides, and history search', async () => {
+    stubReload({
+      mvu: { cardName: '苏雨萌', variables: { 好感: 25 }, summary: '好感 +2' },
+    })
+    const view = renderPanel()
+    await settled(view.container)
+
+    const liveVars = view.container.querySelector('[data-testid="mvu-live-vars"]') as HTMLElement
+    const settingsFold = view.container.querySelector('[data-testid="mvu-session-settings-fold"]') as HTMLDetailsElement
+    const guidesFold = view.container.querySelector('[data-testid="mvu-guides-fold"]') as HTMLDetailsElement
+    const historyFold = view.container.querySelector('[data-testid="mvu-history-search-fold"]') as HTMLDetailsElement
+
+    expect(liveVars).not.toBeNull()
+    expect(settingsFold).not.toBeNull()
+    expect(guidesFold).not.toBeNull()
+    expect(historyFold).not.toBeNull()
+    expect(liveVars.compareDocumentPosition(settingsFold) & Node.DOCUMENT_POSITION_FOLLOWING).toBeGreaterThan(0)
+    expect(settingsFold.open).toBe(false)
+    expect(guidesFold.open).toBe(false)
+    expect(historyFold.open).toBe(false)
+  })
 })

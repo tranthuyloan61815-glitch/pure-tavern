@@ -265,7 +265,7 @@ export const TavernFloorToolbar = memo(function TavernFloorToolbar({
   return (
     <div className={css.toolbar} data-tavern-floor={floor.targetSeq}>
       {role !== 'user' && (
-        <TavernMvuStatus summary={floor.mvuSummary} variables={floor.mvuVariables} t={t} />
+        <TavernMvuStatus summary={floor.mvuSummary} variables={floor.mvuVariables} defaultCollapsed={true} t={t} />
       )}
       <div className={`${css.toolbarRow} ${align === 'end' ? css.toolbarAlignEnd : ''}`}>
         {showSwipeCluster && (

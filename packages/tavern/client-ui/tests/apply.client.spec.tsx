@@ -650,3 +650,56 @@ it('releases every registration when the row unloads', async ({ start }) => {
     .not.toContain('tavern.scenarioSettings/scenario-settings')
   remaining.dispose()
 }, COLD_BOOT_TIMEOUT_MS)
+
+it('auto-opens the MVU HUD once for wide play sessions while skipping creator and narrow viewports', async ({ start }) => {
+  stubTavernFetch()
+  const origWidth = window.innerWidth
+  Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1280 })
+  try {
+    const client = await start()
+    const playSid = 'sess-play-hud' as SessionId
+    const creatorSid = 'sess-creator-hud' as SessionId
+    const mountedStore = client.ctx.sidebarRight.mounted as SnapshotStore<SessionId | undefined>
+    const opened: SessionId[] = []
+    vi.spyOn(client.ctx.sidebarRight, 'tabsIn').mockImplementation((sid) => {
+      if (opened.includes(sid)) {
+        return [{ id: 'tab-mvu' as never, kind: 'tavern-mvu', contentId: 'sidebar://tavern-mvu', title: 'MVU' }]
+      }
+      return []
+    })
+    const openSpy = vi.spyOn(client.ctx.sidebarRight, 'openTabIn').mockImplementation((sid, kind) => {
+      if (kind === 'tavern-mvu') opened.push(sid)
+    })
+
+    publishSessions(client, {
+      [playSid]: { running: false, agentPreset: 'standard' },
+      [creatorSid]: { running: false, agentPreset: 'scenario-creator' },
+    })
+
+    // Creator session does not auto-open MVU.
+    mountedStore.set(creatorSid)
+    await settle()
+    expect(openSpy).not.toHaveBeenCalled()
+
+    // Wide Play session opens MVU once and does not re-trigger on repeat mount.
+    mountedStore.set(playSid)
+    await settle()
+    expect(openSpy).toHaveBeenCalledTimes(1)
+    expect(openSpy).toHaveBeenCalledWith(playSid, 'tavern-mvu', { params: { sessionId: playSid } })
+
+    mountedStore.set(undefined)
+    mountedStore.set(playSid)
+    await settle()
+    expect(openSpy).toHaveBeenCalledTimes(1)
+
+    // Narrow viewport skips auto-open even for a fresh Play session.
+    const narrowSid = 'sess-narrow-hud' as SessionId
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 900 })
+    publishSessions(client, { [narrowSid]: { running: false, agentPreset: 'standard' } })
+    mountedStore.set(narrowSid)
+    await settle()
+    expect(openSpy).toHaveBeenCalledTimes(1)
+  } finally {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: origWidth })
+  }
+}, COLD_BOOT_TIMEOUT_MS)
