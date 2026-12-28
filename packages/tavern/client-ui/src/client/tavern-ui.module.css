@@ -2758,7 +2758,8 @@
 }
 
 .cardTileTitle {
-  padding: 7px 8px;
+  padding: 7px 8px 0;
+  margin-bottom: 7px;
   font-size: 12px;
   line-height: 16px;
   font-weight: 600;

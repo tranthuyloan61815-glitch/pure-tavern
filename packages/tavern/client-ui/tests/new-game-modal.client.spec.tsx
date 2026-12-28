@@ -96,7 +96,7 @@ describe('TavernNewGameButton and TavernNewGameOverlay', () => {
     )
     // Most recently updated non-default scenario is preselected.
     await waitFor(() => { expect(document.body.textContent).toContain('森林小屋') })
-    fireEvent.click(Array.from(document.querySelectorAll('button')).find(b => b.textContent?.startsWith('雨夜庄园'))!)
+    fireEvent.click(Array.from(document.querySelectorAll('button')).find(b => b.textContent?.includes('雨夜庄园'))!)
     await act(async () => {
       fireEvent.click(Array.from(document.querySelectorAll('button')).find(b => b.textContent?.includes('以此剧本开始新局'))!)
       await Promise.resolve()

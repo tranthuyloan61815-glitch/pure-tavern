@@ -183,6 +183,7 @@ describe('forkAtSwipe source failures', () => {
     return {
       composeAgent: () => Promise.resolve({ agentPreset, setup: undefined }),
       presetForObservation: () => ({}),
+      trackHandle: () => undefined,
     } as never
   }
 

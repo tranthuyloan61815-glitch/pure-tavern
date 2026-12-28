@@ -281,7 +281,12 @@ export function TavernCardWorkbenchModal({
       <div className={css.quickStartLayout}>
         <div className={css.statusLine}>{t('cardWorkbench.subtitle')}</div>
 
-        <div className={css.workbenchSkillGrid} role="radiogroup" aria-label={t('cardWorkbench.title')}>
+        <div
+          className={css.workbenchSkillGrid}
+          style={{ gridTemplateColumns: 'repeat(2, minmax(0, 1fr))' }}
+          role="radiogroup"
+          aria-label={t('cardWorkbench.title')}
+        >
           {TASK_KINDS.map((kind) => {
             const selected = task === kind
             return (

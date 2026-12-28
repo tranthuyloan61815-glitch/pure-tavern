@@ -229,6 +229,7 @@ export function TavernNewGameOverlay({
   }
 
   const selectedScenario = scenarioEntries.find(s => s.workspaceId === selectedWsId)
+  const cardsById = useMemo(() => new Map(cards.map(c => [c.cardId, c])), [cards])
   const cardQuery = cardSearch.trim().toLowerCase()
   const filteredCards = cardQuery === ''
     ? cards
@@ -343,6 +344,8 @@ export function TavernNewGameOverlay({
               <div className={css.quickStartScenarioList}>
                 {scenarioEntries.map((sc) => {
                   const selected = selectedWsId === sc.workspaceId
+                  const boundCard = sc.defaultCardId !== undefined ? cardsById.get(sc.defaultCardId) : undefined
+                  const avatarCardId = boundCard?.hasAvatar === true ? boundCard.cardId : undefined
                   return (
                     <button
                       key={sc.workspaceId}
@@ -353,9 +356,9 @@ export function TavernNewGameOverlay({
                       style={{ flexDirection: 'row', alignItems: 'flex-start' }}
                       onClick={() => { setSelectedWsId(sc.workspaceId) }}
                     >
-                      {sc.defaultCardId !== undefined ? (
+                      {avatarCardId !== undefined ? (
                         <img
-                          src={tavernCardAvatarUrl(sc.defaultCardId)}
+                          src={tavernCardAvatarUrl(avatarCardId)}
                           alt=""
                           className={css.avatar}
                           onError={(e) => { e.currentTarget.style.visibility = 'hidden' }}
@@ -452,7 +455,7 @@ export function TavernNewGameOverlay({
                       <div className={css.fieldHeaderRow}>
                         <strong className={css.quickStartCardTitle}>{fullCard.name}</strong>
                         {greetings.length > 0 && (
-                          <div className={css.row}>
+                          <div className={css.row} style={{ flexWrap: 'nowrap', flexShrink: 0 }}>
                             <button
                               type="button"
                               className={css.btn}
