@@ -5,6 +5,7 @@
  * @module @deepseek-ai/dsh-tavern-domain-engine/background-helpers
  */
 
+import { createHash } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import { createSystemMessage, createUserMessage, type ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import { SessionSeq, type Session } from '@deepseek-ai/dsh-session'
@@ -13,12 +14,12 @@ import { applyCastIncrementalPatch, type TavernCastIncrementalPatch } from './ca
 import type { ResolvedConfig } from './config.ts'
 import { stripMvuProtocolBlocks } from './mvu-engine.ts'
 import {
-  findLatestAssistantFloor,
   getCachedSessionFold,
   isVisibleUserFloorSource,
   resolveFoldedFloorMessage,
   resolveSessionSettings,
 } from './prompt-assembler.ts'
+import { findLatestAssistantRevision } from './session-state.ts'
 
 /** Concatenate all text blocks of a message. */
 export function extractMessageText(blocks: readonly { readonly type: string; readonly text?: string }[]): string {
@@ -81,20 +82,20 @@ export function collectVisibleStoryFloors(
   return floors
 }
 
-/** True when the target floor and its active swipe still represent the latest assistant floor. */
+/** 仅当目标楼层、激活候选和正文修订仍与请求发起时一致时才允许落盘。 */
 export function isFloorTargetStillCurrent(
   session: Session,
   targetSeq: SessionSeq,
   swipeIndex?: number,
+  revisionSeq?: SessionSeq,
 ): boolean {
   // oxlint-disable-next-line typescript/no-deprecated -- 落盘前复核目标楼层是否已被回溯或切换版本
   const latestEvents = session.snapshotEvents()
-  const latestFloor = findLatestAssistantFloor(latestEvents)
-  // A greeting at seq 0 is a real floor, so a zero target is reachable.
-  if (targetSeq === 0) return latestFloor === null
-  if (latestFloor === null || latestFloor.targetSeq !== targetSeq) return false
+  const latestFloor = findLatestAssistantRevision(latestEvents)
+  if (latestFloor === null) return targetSeq === 0 && revisionSeq === undefined
+  if (latestFloor.targetSeq !== targetSeq) return false
   if (swipeIndex !== undefined && latestFloor.swipeIndex !== swipeIndex) return false
-  return true
+  return revisionSeq === undefined || latestFloor.revisionSeq === revisionSeq
 }
 
 /** Case/whitespace-insensitive key for cast name and alias matching. */
@@ -201,12 +202,10 @@ const GENERIC_EXTRA_NAMES = new Set([
   'crowd', 'passerby', 'bystander', 'waiter', 'guard', 'stranger', 'npc', 'unknown',
 ])
 
-function slugifyCastName(name: string): string {
-  const slug = name.toLowerCase().replace(/[^a-z0-9\u3400-\u9fff]+/g, '-').replace(/^-+|-+$/g, '')
-  if (slug !== '') return slug.slice(0, 40)
-  let hash = 0
-  for (let i = 0; i < name.length; i++) hash = (hash * 31 + name.charCodeAt(i)) >>> 0
-  return `npc-${hash.toString(36)}`
+function slugifyCastName(normalizedName: string): string {
+  const slug = normalizedName.replace(/[^a-z0-9]+/g, '-').slice(0, 24).replace(/^-+|-+$/g, '')
+  const hash = createHash('sha256').update(normalizedName).digest('hex').slice(0, 10)
+  return slug ? `npc-${slug}-${hash}` : `npc-${hash}`
 }
 
 /** Parse and validate auto-discovered recurring NPCs from a settlement payload. */
@@ -234,7 +233,7 @@ export function parseAutoDiscoveredCast(
     seen.add(key)
     const now = Date.now()
     discovered.push({
-      id: `npc:${slugifyCastName(name)}`,
+      id: slugifyCastName(key),
       sessionId: '',
       name,
       aliases: [],
@@ -286,9 +285,10 @@ export async function applyBackgroundCastUpdates(options: {
       if (matchIdx < 0) continue
       const member = latestCast[matchIdx]
       if (member === undefined) continue
-      const merged = applyCastIncrementalPatch(member, buildCastPatch(item, member, options.floorNumber))
-      latestCast[matchIdx] = merged
-      await options.assetStore.upsertCastMember(options.sessionId, merged)
+      const saved = await options.assetStore.patchCastMember(options.sessionId, member.id, current =>
+        applyCastIncrementalPatch(current, buildCastPatch(item, current, options.floorNumber)),
+      )
+      if (saved !== null) latestCast[matchIdx] = saved
     }
   }
 
@@ -323,14 +323,12 @@ async function resolveMinReasoningEffort(
 ): Promise<ReasoningEffortId | null> {
   const key = `${provider}\0${model}`
   if (minEffortCache.has(key)) return minEffortCache.get(key) ?? null
-  let minEffort: ReasoningEffortId | null = null
   const llm = ctx.get('llm')
-  if (typeof llm?.resolveModelInfo === 'function') {
-    const info = await llm.resolveModelInfo(provider, model, signal).catch(() => undefined)
-    // DSH orders `reasoning.efforts` from least to greatest effort, so the first
-    // entry is the cheapest/off option for routine background tasks.
-    minEffort = info?.reasoning?.efforts[0]?.id ?? null
-  }
+  if (typeof llm?.resolveModelInfo !== 'function') return null
+  const info = await llm.resolveModelInfo(provider, model, signal).catch(() => undefined)
+  if (!info || signal?.aborted) return null
+  // 能力查询成功但模型没有推理档位，才缓存空结果。
+  const minEffort = info.reasoning?.efforts[0]?.id ?? null
   if (minEffortCache.size >= MIN_EFFORT_CACHE_LIMIT) {
     const oldest = minEffortCache.keys().next().value
     if (oldest !== undefined) minEffortCache.delete(oldest)

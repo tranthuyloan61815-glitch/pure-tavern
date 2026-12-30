@@ -197,7 +197,8 @@ describe('parseInlineMvuCommands', () => {
 
   it('reads every call form inside a protocol block', () => {
     const ops = parseInlineMvuCommands(
-      '<UpdateVariable>_.set("a", 1); _.add("b", 2); _.assign("c", {"k":1}); _.insert("d", 3); _.remove("e"); _.unset("f")</UpdateVariable>',
+      '<UpdateVariable>_.set("a", 1); _.add("b", 2); _.assign("c", {"k":1}); '
+      + '_.insert("d", 3); _.remove("e"); _.unset("f")</UpdateVariable>',
     )
     expect(ops).toEqual([
       { op: 'set', path: 'a', value: 1 },
@@ -211,6 +212,47 @@ describe('parseInlineMvuCommands', () => {
 
   it('reads calls from bare text with no protocol block', () => {
     expect(parseInlineMvuCommands('_.set("a", 1)')).toEqual([{ op: 'set', path: 'a', value: 1 }])
+  })
+
+  it('按原文顺序执行分块的函数和 JSON 命令', () => {
+    const set = '<mvu>_.set("x", 1)</mvu>'
+    const add = '<mvu>[{"op":"add","path":"x","value":1}]</mvu>'
+    expect(applyMvuCommands({}, parseInlineMvuCommands(set + '\n' + add)).nextState).toStrictEqual({ x: 2 })
+    expect(applyMvuCommands({}, parseInlineMvuCommands(add + '\n' + set)).nextState).toStrictEqual({ x: 1 })
+  })
+
+  it('单独的 [mvu_update] 标题以下一块或文末为界', () => {
+    const text = [
+      '[mvu_update]',
+      '{"path":"x","value":1}',
+      '<mvu>_.add("x", 2)</mvu>',
+      '正文里的 _.set("x", 99) 不应执行。',
+      '[mvu_update]',
+      '[{"op":"add","path":"x","value":4}]',
+    ].join('\n')
+    expect(applyMvuCommands({}, parseInlineMvuCommands(text)).nextState).toStrictEqual({ x: 7 })
+  })
+
+  it('混用三种协议块及块内语法时按顺序执行，跳过正文与字符串中的调用', () => {
+    const text = [
+      '正文 _.set("x", 99)',
+      '<UpdateVariable>_.set("x", 1); [{"op":"add","path":"x","value":2}]</UpdateVariable>',
+      '[mvu_update]{"op":"add","path":"x","value":4} _.insert("items", {"name":"[药]"})[/mvu_update]',
+      '<mvu>{"operations":[{"path":"note","value":"_.remove(1)"}]}; _.add("x", 8)</mvu>',
+    ].join('\n')
+    const result = applyMvuCommands({ '1': true }, parseInlineMvuCommands(text))
+    expect(result.nextState).toStrictEqual({ '1': true, x: 15, items: [{ name: '[药]' }], note: '_.remove(1)' })
+    expect(result.rejected).toEqual([])
+  })
+
+  it('跳过缺少 value 的 JSON 写入，保留显式 null 和无需值的删除命令', () => {
+    const missing = parseInlineMvuCommands('<mvu>[{"op":"set","path":"x"}]</mvu>')
+    const { nextState } = applyMvuCommands({}, missing)
+    expect(nextState).toStrictEqual({})
+    expect(JSON.parse(JSON.stringify(nextState))).toStrictEqual(nextState)
+    const text = '<mvu>[{"op":"add","path":"a"},{"op":"assign","path":"b"},{"op":"insert","path":"c"},'
+      + '{"path":"d","value":null},{"op":"unset","path":"e"}]</mvu>'
+    expect(parseInlineMvuCommands(text)).toStrictEqual([{ op: 'set', path: 'd', value: null }, { op: 'remove', path: 'e' }])
   })
 
   it('reads a JSON operations array inside a block', () => {
@@ -248,7 +290,8 @@ describe('parseInlineMvuCommands', () => {
 
   it('maps each JSON op name to its command kind', () => {
     const ops = parseInlineMvuCommands(
-      '<mvu>[{"op":"add","path":"a","value":1},{"op":"assign","path":"b","value":{}},{"op":"insert","path":"c","value":1},{"op":"remove","path":"d"},{"op":"other","path":"e","value":1}]</mvu>',
+      '<mvu>[{"op":"add","path":"a","value":1},{"op":"assign","path":"b","value":{}},'
+      + '{"op":"insert","path":"c","value":1},{"op":"remove","path":"d"},{"op":"other","path":"e","value":1}]</mvu>',
     )
     expect(ops).toEqual([
       { op: 'add', path: 'a', value: 1 },
@@ -421,7 +464,17 @@ describe('applyMvuCommands', () => {
     expect(applyMvuCommands({ a: 1 }, [{ op: 'add', path: 'a', value: 2 }]).nextState).toEqual({ a: 3 })
     expect(applyMvuCommands({ a: 'x' }, [{ op: 'add', path: 'a', value: 2 }]).nextState).toEqual({ a: 2 })
     expect(applyMvuCommands({ a: 1 }, [{ op: 'add', path: 'a', value: 'y' }]).nextState).toEqual({ a: 1 })
-    expect(applyMvuCommands({}, [{ op: 'add', path: 'a', value: undefined }]).nextState).toEqual({ a: 0 })
+  })
+
+  it('直接应用缺值、显式 undefined 或继承值的写入时逐条拒绝，不创建路径', () => {
+    for (const op of ['set', 'add', 'assign', 'insert'] as const) {
+      const inherited = { op, path: 'x.y' }
+      Object.setPrototypeOf(inherited, { value: 7 })
+      const result = applyMvuCommands({ keep: 0 }, [{ op, path: 'x.y' }, { op, path: 'x.y', value: undefined }, inherited])
+      expect(result.nextState).toStrictEqual({ keep: 0 })
+      expect(result.changes).toStrictEqual([])
+      expect(result.rejected).toStrictEqual(Array.from({ length: 3 }, () => ({ op, path: 'x.y', reason: '缺少操作值' })))
+    }
   })
 
   it('assigns object keys without a prototype key', () => {

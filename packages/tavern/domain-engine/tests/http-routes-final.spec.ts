@@ -24,7 +24,7 @@ import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import TavernAssetLibrary from '@deepseek-ai/dsh-tavern-asset-library'
 import { WorkspaceId, type Workspace } from '@deepseek-ai/dsh-workspace'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import TavernDomainEngine from '../src/index.ts'
 import { MAX_TAVERN_BODY_BYTES } from '../src/http-routes.ts'
 
@@ -309,16 +309,39 @@ describe('candidate guidance', () => {
   })
 })
 
+describe('并发变量写入', () => {
+  it.each(['mvu', 'slash'])('%s 等待资产加载后合并另一请求已提交的变量', async (route) => {
+    const { call, ctx, sessionId } = await boot()
+    let gate = Promise.withResolvers<undefined>()
+    let count = 0
+    const reads = vi.spyOn(ctx.tavernAssets.store, 'listEnabledGlobalWorldEntries').mockImplementation(async () => {
+      const pending = gate.promise
+      if (++count % 2 === 0) {
+        gate.resolve(undefined)
+        gate = Promise.withResolvers<undefined>()
+      }
+      await pending
+      return []
+    })
+    const path = `/api/tavern/sessions/${sessionId}/mvu`
+    const write = (key: string, value: number) => route === 'mvu'
+      ? call('POST', path, { script: `<mvu>_.set("${key}", ${value})</mvu>` })
+      : call('POST', '/api/tavern/slash', { sessionId, command: `/setvar ${key}=${value}` })
+    const results = await Promise.all([write('a', 1), write('b', 2)])
+    reads.mockRestore()
+    expect(results.map(result => result.status)).toEqual([200, 200])
+    expect((await call('GET', path)).json['variables']).toEqual({ a: 1, b: 2 })
+  })
+})
+
 describe('export route filters', () => {
-  it('skips a user floor an in-place edit re-sourced away from the player', async () => {
+  it('正文导出保留用户编辑后的楼层，不重复输出原稿', async () => {
     const rig = await boot()
     const session = rig.ctx.sessions.get(SessionId(rig.sessionId))!
     session.append('user/message', createUserMessage({
       content: [{ type: 'text', text: '原始正文' }],
       source: { kind: 'user' },
     }), { surfaceOp: 'append' })
-    // The edit replaces that floor's message with one whose source is not the
-    // player, so the export skips it.
     session.append('tavern/message-edited', {
       targetSeq: session.snapshotEvents().at(-1)!.seq,
       editor: 'user',
@@ -342,7 +365,7 @@ describe('export route filters', () => {
     const exported = await rig.call('GET', `/api/tavern/sessions/${rig.sessionId}/export-story`)
     const markdown = exported.json['markdown'] as string
     expect(markdown).toContain('助手正文')
-    expect(markdown).not.toContain('编辑过的正文')
+    expect(markdown).toContain('编辑过的正文')
     expect(markdown).not.toContain('原始正文')
   })
 

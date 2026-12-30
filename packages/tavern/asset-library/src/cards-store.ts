@@ -60,7 +60,7 @@ export async function importCardBufferInDir(
   const { card, avatarBuffer } = parseCharacterCardBuffer(buf, filename)
   const slug = safeId(card.name.toLowerCase().replace(/\s+/g, '-'), 'card')
   const digest = createHash('sha256').update(card.cardRevisionId).digest('hex').slice(0, 6)
-  const cardId = explicitCardId ? safeId(explicitCardId, 'card') : `${slug}-${digest}`
+  const cardId = explicitCardId ? safeId(explicitCardId, 'card') : `${slug.slice(0, 89)}-${digest}`
   return withFileLock(fileLocks, join(dirs.cards, `${cardId}.json`), async () => {
     const existing = await getCardInDir(dirs, cardId)
     const now = Date.now()

@@ -50,7 +50,8 @@ function collectSessionSnapshot(ctx: Context, runCtx: ToolRunContext): {
 export function buildTavernHistoryRecallTools(ctx: Context) {
   const searchHistoryTool = defineTool({
     name: 'tavern_search_history',
-    description: 'Search earlier story floors in the current Pure Tavern session using BM25 relevance ranking (CJK + English), with optional role and floor-range filters.',
+    description: 'Search earlier story floors in the current Pure Tavern session using BM25 relevance ranking '
+      + '(CJK + English), with optional role and floor-range filters.',
     parameters: {
       query: { type: 'string', description: 'Keyword, phrase, or topic to search in earlier floors', required: true },
       limit: { type: 'number', description: 'Max matching floors to return (default 6, max 12)' },
@@ -160,7 +161,8 @@ export function buildTavernHistoryRecallTools(ctx: Context) {
 
   const queryStateHistoryTool = defineTool({
     name: 'tavern_query_state_history',
-    description: 'Inspect historical MVU variable commits in the current session, optionally filtered by a variable path (e.g. "$.hp" or "affection").',
+    description: 'Inspect historical MVU variable commits in the current session, '
+      + 'optionally filtered by a variable path (e.g. "$.hp" or "affection").',
     parameters: {
       path: { type: 'string', description: 'Optional MVU variable path or substring filter' },
       limit: { type: 'number', description: 'Max recent commits to return (default 8, max 20)' },

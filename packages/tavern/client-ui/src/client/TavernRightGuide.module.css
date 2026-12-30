@@ -51,7 +51,11 @@
 }
 
 .rightGuideCard:hover {
-  border-color: color-mix(in srgb, var(--dsh-ui-accent, var(--dsw-alias-state-business-primary)) 55%, var(--dsh-ui-border, var(--dsw-alias-border-l2)));
+  border-color: color-mix(
+    in srgb,
+    var(--dsh-ui-accent, var(--dsw-alias-state-business-primary)) 55%,
+    var(--dsh-ui-border, var(--dsw-alias-border-l2))
+  );
   background: var(--dsh-ui-surface, var(--dsw-alias-interactive-bg-hover));
   transform: translateY(-1px);
 }

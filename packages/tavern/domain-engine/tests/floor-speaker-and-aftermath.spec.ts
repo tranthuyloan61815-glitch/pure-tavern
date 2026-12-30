@@ -26,11 +26,13 @@ import TavernDomainEngine from '../src/index.ts'
 
 /** Adapter that records every outbound request and answers scripted text. */
 class RecordingAdapter extends LlmAdapter {
+  beforeReply?: () => Promise<void>
   readonly requests: GenerateOptions[] = []
   outputs: string[] = ['Okay.']
 
   override async *stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
     this.requests.push(options)
+    if (this.requests.length === 1) await this.beforeReply?.()
     const text = this.outputs.shift() ?? 'Okay.'
     yield { type: 'block-start', index: 0, blockType: 'text' }
     yield { type: 'text-delta', index: 0, text }
@@ -76,7 +78,7 @@ async function boot(): Promise<{
 }
 
 describe('group floor speaker & workspace cast seeding', () => {
-  it('emits tavern/floor-speaker in group chat mode after turn-stopping', async () => {
+  it.each([false, true])('记录本轮发言人并只清除已用的指定发言人，生成途中改选：%s', async (changeSpeaker) => {
     const { ctx, adapter } = await boot()
     const alice = await ctx.tavernAssets.store.importCardBuffer(
       Buffer.from(JSON.stringify({ name: 'Alice', description: '老板', personality: '温和', first_mes: 'Hi' })),
@@ -104,6 +106,11 @@ describe('group floor speaker & workspace cast seeding', () => {
         allowSelfResponse: false,
       },
     })
+    if (changeSpeaker) {
+      adapter.beforeReply = async () => {
+        await ctx.tavernAssets.store.updateSessionConfig(session.id, { groupConfig: { nextSpeakerCardId: alice.cardId } })
+      }
+    }
     adapter.outputs = ['Clara 拨动琴弦。', '{"posture":{"summary":"Clara 坐在台前"}}']
     const idle = new Promise<void>((resolve) => {
       const stop = ctx.on('agent/status', ({ agent: target, status }) => {
@@ -120,6 +127,7 @@ describe('group floor speaker & workspace cast seeding', () => {
     expect(speaker?.data.targetSeq).toBeDefined()
     const config = await ctx.tavernAssets.store.getSessionConfig(session.id)
     expect(config?.groupConfig?.lastSpeakerCardId).toBe(clara.cardId)
+    expect(config?.groupConfig?.nextSpeakerCardId).toBe(changeSpeaker ? alice.cardId : null)
   })
 
   it('seeds the default card into session cast on api-session/workspace-attached', async () => {

@@ -84,7 +84,9 @@ export function evaluateNarrativeDamper(
 
   const shouldInject = score >= config.damperThreshold
   const injectionText = shouldInject
-    ? `[Narrative Pacing Constraint: Write at an unhurried, tactile micro-beat pace. Do NOT speak, decide, or act on behalf of ${userName}. Pause cleanly for ${userName}'s response before advancing major plot turns.]`
+    ? '[Narrative Pacing Constraint: Write at an unhurried, tactile micro-beat pace. '
+      + `Do NOT speak, decide, or act on behalf of ${userName}. `
+      + `Pause cleanly for ${userName}'s response before advancing major plot turns.]`
     : ''
 
   return {

@@ -121,6 +121,31 @@ describe('TavernMvuExtras & TavernSandboxCard', () => {
     await waitFor(() => { expect(view.queryByText('雨夜初遇')).toBeNull() })
   })
 
+  it('书签优先滚动并高亮正文，跳过同楼层的隐藏推理行和工具栏', async () => {
+    vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(Response.json({
+      bookmarks: [{ id: 'bm', sessionId, name: '回到正文', note: '', floorNo: 2, targetSeq: 4, createdAt: 1, updatedAt: 1 }],
+    }))))
+    const view = render(
+      <>
+        <div hidden data-tavern-floor-seq="4" />
+        <div data-tavern-floor-seq="4" data-tavern-floor-body-seq="4" />
+        <div data-tavern-floor-seq="4" />
+        <TavernBookmarksSection sessionId={sessionId} latestFloorNo={5} latestTargetSeq={10} disabled={false} t={t} />
+      </>,
+    )
+    const rows = Array.from(view.container.querySelectorAll<HTMLElement>('[data-tavern-floor-seq="4"]'))
+    const scrolls = rows.map(() => vi.fn())
+    rows.forEach((row, index) => { row.scrollIntoView = scrolls[index]! })
+    const details = view.getByTestId('mvu-bookmarks-fold') as HTMLDetailsElement
+    details.open = true
+    fireEvent(details, new Event('toggle'))
+    fireEvent.click(await view.findByRole('button', { name: zh['bookmarks.jumpBtn'] }))
+    expect(scrolls[1]).toHaveBeenCalledWith({ behavior: 'smooth', block: 'center' })
+    expect(scrolls[0]).not.toHaveBeenCalled()
+    expect(scrolls[2]).not.toHaveBeenCalled()
+    expect(rows.filter(row => row.hasAttribute('data-tavern-floor-flash'))).toEqual([rows[1]])
+  })
+
   it('jumps a bookmark to its matching floor and flashes it, or reports a missing floor', async () => {
     vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response(JSON.stringify({
       bookmarks: [

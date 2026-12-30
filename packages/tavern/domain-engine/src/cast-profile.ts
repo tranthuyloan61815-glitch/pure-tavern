@@ -4,7 +4,7 @@
  * @module @deepseek-ai/dsh-tavern-domain-engine/cast-profile
  */
 
-import type { TavernAssetStore } from '@deepseek-ai/dsh-tavern-asset-library'
+import { normalizeTavernAssetId, type TavernAssetStore } from '@deepseek-ai/dsh-tavern-asset-library'
 import type {
   TavernCardRecord,
   TavernCastMember,
@@ -343,14 +343,14 @@ function firstNonEmptyLine(text: string | undefined): string {
  * Build a clean initial cast sheet from a library character card.
  * @param card - Card record whose name, description, creator notes, and personality seed the sheet.
  * @param now - Timestamp stamped on the sheet (default `Date.now()`).
- * @returns A new cast member sheet with `card:<cardId>` identity and all required fields.
+ * @returns 标识与演员表落盘结果一致的初始角色档案。
  */
 export function buildSeedCastMemberFromCard(
   card: TavernCardRecord,
   now: number = Date.now(),
 ): TavernCastMember {
   return {
-    id: `card:${card.cardId}`,
+    id: normalizeTavernAssetId(`card-${card.cardId}`),
     sessionId: '',
     name: card.name.trim() || card.cardId,
     aliases: [],

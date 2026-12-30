@@ -10,6 +10,7 @@ import type {
 } from '@deepseek-ai/dsh-tavern-domain-engine/types'
 import { tavernApi } from './api.ts'
 import type { TAVERN_UI_NS, TavernUiKey } from './locales.ts'
+import { useSettlementPolling } from './mvu-polling.ts'
 import { MvuVariableTree } from './MvuVariableTree.tsx'
 import {
   TavernBookmarksSection,
@@ -104,7 +105,10 @@ export function TavernMvuPanel({
   const [projection, setProjection] = useState<TavernSessionMvuProjection | null>(null)
   const [background, setBackground] = useState<TavernBackgroundView | null>(null)
   const [radar, setRadar] = useState<TavernSessionRadar | null>(null)
-  const [guides, setGuides] = useState<TavernSessionGuideItem[]>([])
+  const [guideSnapshot, setGuideSnapshot] = useState<{ sessionId: SessionId; items: TavernSessionGuideItem[] } | null>(null)
+  const [guideError, setGuideError] = useState<string | null>(null)
+  const guides = guideSnapshot?.sessionId === activeSessionId ? guideSnapshot.items : []
+  const guidesLoadFailed = guideError !== null
   const [guideInput, setGuideInput] = useState('')
   const [playerName, setPlayerName] = useState(t('status.defaultPlayerName'))
   const [scripts, setScripts] = useState<TavernScriptRecord[]>([])
@@ -126,9 +130,8 @@ export function TavernMvuPanel({
   const activeSessionRef = useRef(activeSessionId)
   activeSessionRef.current = activeSessionId
   const prevRunningRef = useRef(sessionRunning)
-  const settlementPollCountRef = useRef(0)
 
-  const reload = useCallback(async () => {
+  const readPanel = useCallback(async () => {
     setLoading(true)
     setErrorText(null)
     // A response for a previously active session must not land after the user
@@ -138,7 +141,7 @@ export function TavernMvuPanel({
       const [nextMvu, nextBg, nextGuides, nextName, nextRadar] = await Promise.all([
         tavernApi.getMvu(activeSessionId),
         tavernApi.getBackground(activeSessionId).catch(() => null),
-        tavernApi.getGuides(activeSessionId).catch(() => []),
+        tavernApi.getGuides(activeSessionId).catch((error: unknown) => error instanceof Error ? error.message : String(error)),
         tavernApi.getPlayerName(activeSessionId).catch(() => t('status.defaultPlayerName')),
         tavernApi.getSessionRadar(activeSessionId).catch(() => null),
       ])
@@ -149,8 +152,14 @@ export function TavernMvuPanel({
         : []
       if (requestId !== reloadSeq.current) return
       setProjection(nextMvu)
-      setBackground(nextBg !== null && typeof nextBg === 'object' && 'settings' in nextBg ? nextBg : null)
-      setGuides(Array.isArray(nextGuides) ? nextGuides : [])
+      const acceptedBg = nextBg !== null && typeof nextBg === 'object' && 'settings' in nextBg ? nextBg : null
+      setBackground(acceptedBg)
+      if (Array.isArray(nextGuides)) {
+        setGuideSnapshot({ sessionId: activeSessionId, items: nextGuides })
+        setGuideError(null)
+      } else {
+        setGuideError(typeof nextGuides === 'string' && nextGuides ? nextGuides : t('status.guideTitle'))
+      }
       setPlayerName(typeof nextName === 'string' && nextName ? nextName : t('status.defaultPlayerName'))
       setScripts(Array.isArray(nextScripts) ? nextScripts : [])
       const validRadar = nextRadar !== null
@@ -160,13 +169,24 @@ export function TavernMvuPanel({
         && Array.isArray(nextRadar.activeCast)
         && Array.isArray(nextRadar.activatedSkills)
       setRadar(validRadar ? nextRadar : null)
+      return acceptedBg?.statuses
     } catch (error: unknown) {
       if (requestId !== reloadSeq.current) return
-      setErrorText(error instanceof Error ? error.message : String(error))
+      const message = error instanceof Error ? error.message : String(error)
+      setGuideError(message)
+      setErrorText(message)
+      return undefined
     } finally {
       if (requestId === reloadSeq.current) setLoading(false)
     }
   }, [activeSessionId, t])
+  const reload = useSettlementPolling(readPanel)
+
+  useEffect(() => {
+    setGuideSnapshot(null)
+    setGuideInput('')
+    setGuideError(null)
+  }, [activeSessionId])
 
   useEffect(() => {
     // Session-scoped UI state must not survive a session switch: every field
@@ -182,7 +202,6 @@ export function TavernMvuPanel({
     setHistoryQuery('')
     setSelectedDebugFloor('')
     prevRunningRef.current = sessionRunning
-    settlementPollCountRef.current = 0
     void reload()
     return () => { reloadSeq.current += 1 }
   }, [reload])
@@ -191,25 +210,8 @@ export function TavernMvuPanel({
   useEffect(() => {
     const wasRunning = prevRunningRef.current
     prevRunningRef.current = sessionRunning
-    if (wasRunning && !sessionRunning) {
-      settlementPollCountRef.current = 0
-      void reload()
-    }
+    if (wasRunning && !sessionRunning) void reload()
   }, [reload, sessionRunning])
-
-  const settlementPhase = background?.statuses.settlement?.status
-  useEffect(() => {
-    if (settlementPhase !== 'running') {
-      settlementPollCountRef.current = 0
-      return
-    }
-    if (settlementPollCountRef.current >= 15) return
-    const timer = setTimeout(() => {
-      settlementPollCountRef.current += 1
-      void reload()
-    }, 1500)
-    return () => { clearTimeout(timer) }
-  }, [reload, settlementPhase, background?.statuses.settlement?.updatedAt])
 
   const loadAuthorsNote = async () => {
     if (anLoaded) return
@@ -308,34 +310,32 @@ export function TavernMvuPanel({
     if (failure !== null) setErrorText(failure)
   }
 
-  const addGuide = async () => {
-    const text = guideInput.trim()
-    if (!text) return
+  // 写入会替换完整列表，只有本会话最近一次读取成功后才可提交。
+  const guidesDisabled = loading || guidesLoadFailed || guideSnapshot?.sessionId !== activeSessionId
+  const commitGuides = async (next: readonly TavernSessionGuideItem[], adding = false): Promise<void> => {
+    if (guidesDisabled) return
+    const requestId = reloadSeq.current
     setLoading(true)
     setErrorText(null)
     try {
-      const next = [
-        ...guides,
-        { id: `guide-${Date.now()}`, text, enabled: true, createdAt: Date.now() },
-      ]
       const saved = await tavernApi.saveGuides(activeSessionId, next)
-      setGuides(saved)
-      setGuideInput('')
+      if (requestId !== reloadSeq.current) return
+      setGuideSnapshot({ sessionId: activeSessionId, items: saved })
+      if (adding) setGuideInput('')
     } catch (error: unknown) {
-      setErrorText(error instanceof Error ? error.message : String(error))
+      if (requestId !== reloadSeq.current) return
+      await reload()
+      if (activeSessionRef.current === activeSessionId) setErrorText(error instanceof Error ? error.message : String(error))
     } finally {
-      setLoading(false)
+      if (requestId === reloadSeq.current) setLoading(false)
     }
   }
 
-  /** Write a guide list and adopt the stored answer. */
-  const commitGuides = async (next: readonly TavernSessionGuideItem[]): Promise<void> => {
-    try {
-      setGuides(await tavernApi.saveGuides(activeSessionId, next))
-    } catch (error: unknown) {
-      await reload()
-      setErrorText(error instanceof Error ? error.message : String(error))
-    }
+  const addGuide = async () => {
+    const text = guideInput.trim()
+    if (!text) return
+    const createdAt = Date.now()
+    await commitGuides([...guides, { id: `guide-${createdAt}`, text, enabled: true, createdAt }], true)
   }
 
   const toggleGuide = async (id: string) => {
@@ -638,6 +638,13 @@ export function TavernMvuPanel({
             {guides.length > 0 ? `${t('status.guideTitle')} (${String(guides.length)})` : t('status.guideTitle')}
           </summary>
           <div className={css.subSection}>
+            {guidesLoadFailed && (
+              <div className={css.errorLine} role="alert">
+                {guideError} <button type="button" className={css.btn} disabled={loading} onClick={() => { void reload() }}>
+                  {t('mvu.refresh')}
+                </button>
+              </div>
+            )}
             <div className={css.row}>
               <input
                 type="text"
@@ -647,20 +654,22 @@ export function TavernMvuPanel({
                 aria-label={t('status.guidePlaceholder')}
                 placeholder={t('status.guidePlaceholder')}
               />
-              <button type="button" className={`${css.btn} ${css.btnPrimary}`} disabled={loading} onClick={() => { void addGuide() }}>
+              <button type="button" className={`${css.btn} ${css.btnPrimary}`}
+                disabled={guidesDisabled} onClick={() => { void addGuide() }}>
                 {t('status.guideAdd')}
               </button>
             </div>
             {guides.map(g => (
               <div key={g.id} className={css.cardRow}>
                 <label className={css.toggleRow} style={{ flex: 1 }}>
-                  <input type="checkbox" checked={g.enabled} onChange={() => { void toggleGuide(g.id) }} />
+                  <input type="checkbox" disabled={guidesDisabled} checked={g.enabled} onChange={() => { void toggleGuide(g.id) }} />
                   <span className={css.cardPreview} style={{ opacity: g.enabled ? 1 : 0.5 }}>{g.text}</span>
                 </label>
                 <button
                   type="button"
                   className={`${css.btn} ${css.btnDanger}`}
                   aria-label={t('status.remove')}
+                  disabled={guidesDisabled}
                   onClick={() => { void removeGuide(g.id) }}
                 >
                   {t('common.removeGlyph')}

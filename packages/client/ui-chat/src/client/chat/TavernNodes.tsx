@@ -96,7 +96,10 @@ export const TavernFloorToolbar = memo(function TavernFloorToolbar({
     () => runningSource.getSnapshot(),
   )
   const [busy, setBusy] = useState(false)
-  const [editing, setEditing] = useState(false)
+  const [editTarget, setEditTarget] = useState<{ sessionId: SessionId; targetSeq: number; swipeIndex: number } | null>(null)
+  const editing = editTarget !== null && editTarget.sessionId === host.sessionId
+    && editTarget.targetSeq === floor.targetSeq && editTarget.swipeIndex === floor.activeSwipe
+  if (editTarget !== null && !editing) setEditTarget(null)
   const [draft, setDraft] = useState(text)
   const [rewriting, setRewriting] = useState(false)
   const [guidanceDraft, setGuidanceDraft] = useState('')
@@ -166,7 +169,7 @@ export const TavernFloorToolbar = memo(function TavernFloorToolbar({
 
   const openRewriteGuidance = useCallback(() => {
     setGuidanceDraft(lastRewriteGuidanceBySession.get(host.sessionId) ?? '')
-    setEditing(false)
+    setEditTarget(null)
     setConfirmRollback(false)
     setErrorText(null)
     setRewriting(prev => !prev)
@@ -198,36 +201,37 @@ export const TavernFloorToolbar = memo(function TavernFloorToolbar({
 
   const openEditor = useCallback(() => {
     setDraft(text)
+    setRewriting(false)
     setConfirmRollback(false)
     setErrorText(null)
-    setEditing(true)
-  }, [text])
+    setEditTarget({ sessionId: host.sessionId, targetSeq: floor.targetSeq, swipeIndex: floor.activeSwipe })
+  }, [floor.activeSwipe, floor.targetSeq, host.sessionId, text])
 
   const saveEdit = useCallback(async () => {
-    if (actions === undefined || busy || sessionRunning) return
+    if (!editing || actions === undefined || busy || sessionRunning) return
     setBusy(true)
     setErrorText(null)
     try {
       const result = await actions.editMessage({
-        sessionId: host.sessionId,
-        targetSeq: floor.targetSeq,
+        sessionId: editTarget.sessionId,
+        targetSeq: editTarget.targetSeq,
         text: draft,
         editor: role === 'user' ? 'user' : 'assistant',
-        ...(role === 'user' ? { preserveAttachments: true } : { swipeIndex: floor.activeSwipe }),
+        ...(role === 'user' ? { preserveAttachments: true } : { swipeIndex: editTarget.swipeIndex }),
       })
       if (!result.ok) {
         // Remote failure carriers may omit `error` at runtime despite the static result type.
         // oxlint-disable-next-line typescript/no-unnecessary-condition
         setErrorText(result.error?.message ?? t('tavern.actionFailed'))
       } else {
-        setEditing(false)
+        setEditTarget(null)
       }
     } catch (error: unknown) {
       setErrorText(error instanceof Error ? error.message : String(error))
     } finally {
       setBusy(false)
     }
-  }, [actions, busy, draft, floor.activeSwipe, floor.targetSeq, host.sessionId, role, sessionRunning, t])
+  }, [actions, busy, draft, editing, editTarget, role, sessionRunning, t])
 
   const onEditorKeyDown = useCallback((event: KeyboardEvent<HTMLTextAreaElement>) => {
     if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
@@ -235,7 +239,7 @@ export const TavernFloorToolbar = memo(function TavernFloorToolbar({
       void saveEdit()
     } else if (event.key === 'Escape') {
       event.preventDefault()
-      setEditing(false)
+      setEditTarget(null)
     }
   }, [saveEdit])
 
@@ -271,7 +275,8 @@ export const TavernFloorToolbar = memo(function TavernFloorToolbar({
     setDiffLoading(true)
     setErrorText(null)
     try {
-      const url = `./api/tavern/sessions/${encodeURIComponent(host.sessionId)}/swipes/${String(floor.targetSeq)}/diff?a=${String(a)}&b=${String(b)}`
+      const base = `./api/tavern/sessions/${encodeURIComponent(host.sessionId)}/swipes/${String(floor.targetSeq)}`
+      const url = `${base}/diff?a=${String(a)}&b=${String(b)}`
       const res = await fetch(url)
       if (!res.ok) throw new Error(`HTTP ${String(res.status)}`)
       const json = await res.json() as {
@@ -322,7 +327,7 @@ export const TavernFloorToolbar = memo(function TavernFloorToolbar({
             <button
               type="button"
               className={css.btn}
-              disabled={disabled || floor.activeSwipe <= 0}
+              disabled={disabled || editing || floor.activeSwipe <= 0}
               onClick={handlePrevSwipe}
               title={t('tavern.swipePrev')}
             >
@@ -334,7 +339,7 @@ export const TavernFloorToolbar = memo(function TavernFloorToolbar({
             <button
               type="button"
               className={css.btn}
-              disabled={disabled || !canMoveNext}
+              disabled={disabled || editing || !canMoveNext}
               onClick={handleNextSwipe}
               title={floor.activeSwipe + 1 < floor.totalSwipes ? t('tavern.swipeNext') : t('tavern.regenerate')}
             >
@@ -348,7 +353,7 @@ export const TavernFloorToolbar = memo(function TavernFloorToolbar({
             <button
               type="button"
               className={css.btn}
-              disabled={disabled}
+              disabled={disabled || editing}
               onClick={handleRegenerate}
             >
               {t('tavern.regenerate')}
@@ -356,7 +361,7 @@ export const TavernFloorToolbar = memo(function TavernFloorToolbar({
             <button
               type="button"
               className={css.btn}
-              disabled={disabled}
+              disabled={disabled || editing}
               onClick={openRewriteGuidance}
             >
               {t('tavern.rewriteWithGuidance')}
@@ -375,7 +380,7 @@ export const TavernFloorToolbar = memo(function TavernFloorToolbar({
         <button
           type="button"
           className={css.btn}
-          disabled={disabled}
+          disabled={disabled || editing}
           onClick={openEditor}
         >
           {t('tavern.edit')}
@@ -459,7 +464,7 @@ export const TavernFloorToolbar = memo(function TavernFloorToolbar({
               type="button"
               className={css.btn}
               disabled={busy}
-              onClick={() => { setEditing(false) }}
+              onClick={() => { setEditTarget(null) }}
             >
               {t('tavern.cancel')}
             </button>
@@ -586,7 +591,11 @@ export const TavernCardAvatar = memo(function TavernCardAvatar({
   const cls = size === 'md' ? css.avatarMd : css.avatarSm
   if (failedCardId === cardId || cardId.trim() === '') {
     return (
-      <span className={`${css.avatarFallback} ${cls}`} data-avatar-initial={Array.from(cardName.trim())[0]?.toUpperCase() ?? ''} aria-hidden="true" />
+      <span
+        className={`${css.avatarFallback} ${cls}`}
+        data-avatar-initial={Array.from(cardName.trim())[0]?.toUpperCase() ?? ''}
+        aria-hidden="true"
+      />
     )
   }
   return (

@@ -17,6 +17,7 @@ import {
   TavernQuickStartOverlay,
 } from '../src/client/TavernQuickStartModal.tsx'
 import { zh } from '../src/client/locales.ts'
+import { tavernApi } from '../src/client/api.ts'
 
 afterEach(() => {
   cleanup()
@@ -152,6 +153,38 @@ describe('card selection', () => {
       fireEvent.click(buttonWith('Bob'))
     })
     await waitFor(() => { expect(fetchMock.mock.calls.some(c => String(c[0]).includes('c2'))).toBe(true) })
+  })
+
+  it.each(['加载中', '加载失败'])('切换角色后，新卡%s时不能预览或绑定旧卡', async (state) => {
+    const next = Promise.withResolvers<TavernCardRecord>()
+    const first = record({ cardId: 'a', name: '旧角色' })
+    const second = record({ cardId: 'b', name: '新角色', greetings: ['新卡开场', '新卡备选'] })
+    const getCard = vi.spyOn(tavernApi, 'getCard').mockResolvedValueOnce(first).mockReturnValueOnce(next.promise)
+    const bindCard = vi.fn(async () => ok({}))
+    renderModal({ cards: [summary(first), summary(second)], tavern: { bindCard } })
+    await screen.findByText('开场一')
+    fireEvent.click(screen.getByLabelText(zh['quickstart.nextGreeting']))
+    expect(screen.getByText('开场二')).toBeDefined()
+    fireEvent.click(screen.getByText('新角色'))
+    expect(getCard).toHaveBeenLastCalledWith('b')
+    if (state === '加载失败') {
+      await act(async () => { next.reject(new Error('新卡读取失败')) })
+      expect(screen.getByText('新卡读取失败')).toBeDefined()
+    }
+
+    const submit = buttonWith(zh['quickstart.startPlay'])
+    expect(submit.disabled).toBe(true)
+    fireEvent.click(submit)
+    expect(bindCard).not.toHaveBeenCalled()
+    expect(screen.queryByText('开场二')).toBeNull()
+    expect(screen.queryByLabelText(zh['quickstart.nextGreeting'])).toBeNull()
+
+    if (state === '加载中') {
+      await act(async () => { next.resolve(second) })
+      expect(screen.getByText('新卡开场')).toBeDefined()
+      await act(async () => { fireEvent.click(submit) })
+      expect(bindCard).toHaveBeenCalledWith(expect.objectContaining({ cardId: 'b', initialGreetingIndex: 0 }))
+    }
   })
 
   it('drops a load rejection that a later selection superseded', async () => {

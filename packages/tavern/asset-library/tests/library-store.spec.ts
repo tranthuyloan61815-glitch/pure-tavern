@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { TavernAssetStore } from '../src/library-store.ts'
+import { withFileLock } from '../src/store-io.ts'
 
 const tempDirs: string[] = []
 afterEach(async () => {
@@ -27,7 +28,87 @@ async function boot(): Promise<TavernAssetStore> {
   return store
 }
 
+describe('资产标识与文件锁', () => {
+  it('仅大小写不同的路径按调用顺序完成写入', async () => {
+    const locks = new Map<string, Promise<unknown>>()
+    const order: number[] = []
+    const gate = Promise.withResolvers<undefined>()
+    const first = withFileLock(locks, 'Foo.json', async () => {
+      await gate.promise
+      order.push(1)
+    })
+    const second = withFileLock(locks, 'foo.json', async () => { order.push(2) })
+    gate.resolve(undefined)
+    await Promise.all([first, second])
+    expect(order).toEqual([1, 2])
+    expect(locks.size).toBe(0)
+  })
+
+  it('规范标识可以回写，且不丢失原始外部标识', async () => {
+    const store = await boot()
+    const book = await store.upsertWorldBook({ id: 'A/B', name: '初版' })
+    const edited = await store.upsertWorldBook({ id: book.id, name: '修订版' })
+    expect(edited).toMatchObject({ id: 'A-B', sourceId: 'A/B', name: '修订版' })
+    await expect(store.upsertWorldBook({ id: 'A B', name: '其他来源' })).rejects.toThrow(/already owned by/)
+    expect(await store.listWorldBooks()).toEqual([edited])
+  })
+
+  it('不同名字归一化到同一文件名时保留所有资产，重复写同名资产仍使用原标识', async () => {
+    const store = await boot()
+    const save = async (name: string) => Promise.all([
+      store.upsertWorldBook({ name }),
+      store.upsertPreset({ name }),
+      store.upsertRegexRule({ scriptName: name, findRegex: 'a' }),
+      store.upsertTheme({ name }),
+      store.upsertQuickReply({ label: name, message: name }),
+    ])
+    const first = await save('A/B')
+    const second = await save('A-B')
+    const again = await save('A-B')
+    for (const [i, asset] of second.entries()) {
+      expect(asset.id).not.toBe(first[i]?.id)
+      expect(again[i]?.id).toBe(asset.id)
+    }
+    expect((await store.listWorldBooks()).map(book => book.name).sort()).toEqual(['A-B', 'A/B'])
+  })
+
+  it('自动命名不能覆盖已有的不同外部来源，长名称冲突后仍能读取', async () => {
+    const store = await boot()
+    const name = 'a'.repeat(96)
+    const original = await store.upsertWorldBook({ id: name + '/old', name })
+    const added = await store.upsertWorldBook({ name })
+    expect(added.id).not.toBe(original.id)
+    expect(added.id.length).toBeLessThanOrEqual(96)
+    expect(await store.listWorldBooks()).toContainEqual(original)
+  })
+
+  it('未指定文件标识的同名世界书按外部来源区分', async () => {
+    const store = await boot()
+    const first = await store.upsertWorldBook({ name: 'Lore', sourceId: 'source/1' })
+    const second = await store.upsertWorldBook({ name: 'Lore', sourceId: 'source/2' })
+    expect(second.id).not.toBe(first.id)
+    const updated = await store.upsertWorldBook({ name: 'Lore', sourceId: 'source/2', enabled: false })
+    expect(updated).toMatchObject({ id: second.id, sourceId: 'source/2', enabled: false })
+    expect(await store.listWorldBooks()).toContainEqual(first)
+  })
+})
+
 describe('cards', () => {
+  it('为长卡名保留摘要空间，按返回标识可读取原卡', async () => {
+    const store = await boot()
+    const buf = Buffer.from(JSON.stringify({ name: 'x'.repeat(120), first_mes: '开场' }))
+    const card = await store.importCardBuffer(buf)
+    expect(card.cardId.length).toBeLessThanOrEqual(96)
+    expect(await store.getCard(card.cardId)).toEqual(card)
+  })
+
+  it('导入时兼容选项对象和已有的字符串标识', async () => {
+    const store = await boot()
+    const buf = Buffer.from(JSON.stringify({ name: 'Aria' }))
+    expect((await store.importCardBuffer(buf, 'a.json', { cardId: 'new-card' })).cardId).toBe('new-card')
+    expect((await store.importCardBuffer(buf, 'a.json', 'old-card')).cardId).toBe('old-card')
+  })
+
   it('reads a card by id, its avatar, and reports a missing one', async () => {
     const store = await boot()
     const card = await store.importCardBuffer(

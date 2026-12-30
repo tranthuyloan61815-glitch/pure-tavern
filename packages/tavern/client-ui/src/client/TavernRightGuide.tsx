@@ -58,7 +58,8 @@ const TAVERN_TOOLS: readonly GuideToolSpec[] = [
     subTab: 'cards',
     titleKey: 'rightGuide.toolCardsTitle',
     descKey: 'rightGuide.toolCardsDesc',
-    iconPath: 'M3.5 2.5h9a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1ZM6 7a2 2 0 1 0 4 0 2 2 0 0 0-4 0ZM4.8 11.8c.7-1.4 1.8-2 3.2-2s2.5.6 3.2 2',
+    iconPath: 'M3.5 2.5h9a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1Z'
+      + 'M6 7a2 2 0 1 0 4 0 2 2 0 0 0-4 0ZM4.8 11.8c.7-1.4 1.8-2 3.2-2s2.5.6 3.2 2',
   },
   {
     id: 'world',
@@ -66,7 +67,8 @@ const TAVERN_TOOLS: readonly GuideToolSpec[] = [
     subTab: 'world',
     titleKey: 'rightGuide.toolWorldTitle',
     descKey: 'rightGuide.toolWorldDesc',
-    iconPath: 'M3 3.2A1.2 1.2 0 0 1 4.2 2h7.6A1.2 1.2 0 0 1 13 3.2v9.6a1.2 1.2 0 0 1-1.2 1.2H4.2A1.2 1.2 0 0 1 3 12.8V3.2ZM5.5 5.2h5M5.5 8h5M5.5 10.8h3.2',
+    iconPath: 'M3 3.2A1.2 1.2 0 0 1 4.2 2h7.6A1.2 1.2 0 0 1 13 3.2v9.6a1.2 1.2 0 0 1-1.2 1.2H4.2A1.2 1.2 0 0 1 3 12.8V3.2Z'
+      + 'M5.5 5.2h5M5.5 8h5M5.5 10.8h3.2',
   },
   {
     id: 'story',
@@ -90,7 +92,8 @@ const TAVERN_TOOLS: readonly GuideToolSpec[] = [
     subTab: 'profile',
     titleKey: 'rightGuide.toolThemeTitle',
     descKey: 'rightGuide.toolThemeDesc',
-    iconPath: 'M8 2.2a5.8 5.8 0 1 0 0 11.6c1 0 1.6-.6 1.6-1.3 0-.4-.1-.7-.3-1-.2-.3-.3-.6-.3-.9 0-.7.5-1.2 1.2-1.2h1.3A2.3 2.3 0 0 0 13.8 7c0-2.7-2.6-4.8-5.8-4.8Z',
+    iconPath: 'M8 2.2a5.8 5.8 0 1 0 0 11.6c1 0 1.6-.6 1.6-1.3 0-.4-.1-.7-.3-1-.2-.3-.3-.6-.3-.9 0-.7.5-1.2 1.2-1.2'
+      + 'h1.3A2.3 2.3 0 0 0 13.8 7c0-2.7-2.6-4.8-5.8-4.8Z',
   },
 ]
 

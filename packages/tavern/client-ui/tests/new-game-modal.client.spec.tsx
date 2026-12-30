@@ -4,12 +4,13 @@
  * (scenario default-card run vs explicit character-card run).
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { allowAllAccess, bindSnapshotSelector, contextMenuHook, makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { TavernCardRecord, TavernCardSummary, TavernScenarioProfile } from '@deepseek-ai/dsh-tavern-asset-library/types'
 import { TavernNewGameButton, TavernNewGameOverlay } from '../src/client/TavernNewGameModal.tsx'
 import { zh } from '../src/client/locales.ts'
+import { tavernApi } from '../src/client/api.ts'
 
 afterEach(() => {
   cleanup()
@@ -133,6 +134,51 @@ describe('TavernNewGameButton and TavernNewGameOverlay', () => {
       await Promise.resolve()
     })
     expect(onStartCard).toHaveBeenCalledWith(expect.objectContaining({ cardId: 'c1' }), 1, '阿星')
+  })
+
+  it.each(['加载中', '加载失败'])('切换角色后，新卡%s时不能预览旧卡或用旧卡开局', async (state) => {
+    const next = Promise.withResolvers<TavernCardRecord>()
+    const first = fullCard({ cardId: 'a', name: '旧角色' })
+    const second = fullCard({ cardId: 'b', name: '新角色', greetings: ['新卡开场', '新卡备选'] })
+    const getCard = vi.spyOn(tavernApi, 'getCard').mockResolvedValueOnce(first).mockReturnValueOnce(next.promise)
+    const onStartCard = vi.fn(async () => {})
+    render(
+      <TavernNewGameOverlay
+        useOpen={bindSnapshotSelector(createSnapshotStore(true))}
+        useScenarios={bindSnapshotSelector(createSnapshotStore([]))}
+        useCards={bindSnapshotSelector(createSnapshotStore([summary(first), summary(second)]))}
+        sessions={{ tavern: { bindCard: vi.fn() } as never }}
+        onClose={vi.fn()}
+        onStartScenario={vi.fn(async () => {})}
+        onStartCard={onStartCard}
+        onOpenLibrary={vi.fn()}
+        onCardsChanged={vi.fn(async () => {})}
+        t={t}
+      />,
+    )
+    await screen.findByText('开场一')
+    fireEvent.click(screen.getByLabelText(zh['quickstart.nextGreeting']))
+    expect(screen.getByText('开场二')).toBeDefined()
+    fireEvent.click(screen.getByRole('button', { name: '新角色' }))
+    expect(getCard).toHaveBeenLastCalledWith('b')
+    if (state === '加载失败') {
+      await act(async () => { next.reject(new Error('新卡读取失败')) })
+      expect(screen.getByText('新卡读取失败')).toBeDefined()
+    }
+
+    const submit = screen.getByRole('button', { name: zh['newGame.startCard'] })
+    expect(submit).toHaveProperty('disabled', true)
+    fireEvent.click(submit)
+    expect(onStartCard).not.toHaveBeenCalled()
+    expect(screen.queryByText('开场二')).toBeNull()
+    expect(screen.queryByLabelText(zh['quickstart.nextGreeting'])).toBeNull()
+
+    if (state === '加载中') {
+      await act(async () => { next.resolve(second) })
+      expect(screen.getByText('新卡开场')).toBeDefined()
+      await act(async () => { fireEvent.click(submit) })
+      expect(onStartCard).toHaveBeenCalledWith(second, 0, zh['status.defaultPlayerName'])
+    }
   })
 
   it('evaluates conditional greeting templates in the preview without altering the stored card', async () => {

@@ -176,6 +176,7 @@ function renderPanel(options: {
   return render(
     <TavernStudioPanel
       {...standardSession}
+      onOpenSession={vi.fn()}
       useTabInfo={() => info}
       sessionId={options.sessionId ?? ('sess-studio' as SessionId)}
       sessions={{}}
@@ -239,6 +240,7 @@ describe('navigation params', () => {
     const view = render(
       <TavernStudioPanel
         {...standardSession}
+        onOpenSession={vi.fn()}
         useTabInfo={() => first}
         sessionId={'sess-studio' as SessionId}
         sessions={{}}
@@ -252,6 +254,7 @@ describe('navigation params', () => {
       view.rerender(
         <TavernStudioPanel
           {...standardSession}
+          onOpenSession={vi.fn()}
           useTabInfo={() => second}
           sessionId={'sess-studio' as SessionId}
           sessions={{}}
@@ -340,6 +343,7 @@ describe('scoped lazy reload', () => {
     const renderWithSession = (session: SessionId) => (
       <TavernStudioPanel
         {...standardSession}
+        onOpenSession={vi.fn()}
         useTabInfo={() => info}
         sessionId={session}
         sessions={{}}
@@ -372,6 +376,7 @@ describe('reload guard', () => {
     const view = render(
       <TavernStudioPanel
         {...standardSession}
+        onOpenSession={vi.fn()}
         useTabInfo={() => info}
         sessionId={'sess-a' as SessionId}
         sessions={{}}
@@ -383,6 +388,7 @@ describe('reload guard', () => {
       view.rerender(
         <TavernStudioPanel
           {...standardSession}
+          onOpenSession={vi.fn()}
           useTabInfo={() => info}
           sessionId={'sess-b' as SessionId}
           sessions={{}}
@@ -417,6 +423,7 @@ describe('reload guard', () => {
     const view = render(
       <TavernStudioPanel
         {...standardSession}
+        onOpenSession={vi.fn()}
         useTabInfo={() => info}
         sessionId={'sess-a' as SessionId}
         sessions={{}}
@@ -427,6 +434,7 @@ describe('reload guard', () => {
       view.rerender(
         <TavernStudioPanel
           {...standardSession}
+          onOpenSession={vi.fn()}
           useTabInfo={() => info}
           sessionId={'sess-b' as SessionId}
           sessions={{}}

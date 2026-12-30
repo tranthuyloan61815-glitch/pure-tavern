@@ -10,7 +10,10 @@ export interface AssistantNodeInjected extends PresentationInjected {
   /** Resolve against the live Session directory. @param path - Recorded path. @returns Host path. */
   resolveFilePath: (path: string) => string
   /** Resolve closing-Turn mentions with the supplied ordinary file gesture callback. */
-  fileMentions: (owner: TurnTailOwnerProps, getFileTriggerProps: NonNullable<Parameters<ChatFileMentions['forClosing']>[2]>) => ReturnType<ChatFileMentions['forClosing']>
+  fileMentions: (
+    owner: TurnTailOwnerProps,
+    getFileTriggerProps: NonNullable<Parameters<ChatFileMentions['forClosing']>[2]>,
+  ) => ReturnType<ChatFileMentions['forClosing']>
 }
 
 type AssistantNodeViewProps = ChatNodeViewProps<'assistant-step'> & InjectFace<AssistantNodeInjected>
@@ -69,12 +72,14 @@ export const AssistantNodeView = memo(function AssistantNodeView({
       t={t}
     />
   )
+  if (groupPart === 'reasoning') return markdown
   const floorSeq = data.tavernFloor?.targetSeq ?? data.finalNode?.seq
   const speaker = data.tavernFloor?.speaker
   if (speaker === undefined && floorSeq === undefined) return markdown
   return (
     <div
       data-tavern-floor-seq={floorSeq}
+      data-tavern-floor-body-seq={floorSeq}
       className={speaker !== undefined ? tavernCss.assistantFloorWrap : undefined}
     >
       {speaker !== undefined && (

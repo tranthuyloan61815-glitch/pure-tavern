@@ -65,18 +65,21 @@ Roleplay sessions run under the `standard` preset or no preset and receive only 
 | [`src/macro-registry.ts`](src/macro-registry.ts) | One handler per macro, variable-shorthand expressions, dice, and comparison |
 | [`src/st-template.ts`](src/st-template.ts) | Sandboxed display-layer ST template engine (`{{#when}}`, `{{#each}}`, deterministic dice, prototype-pollution guards) |
 | [`src/sandbox-eval.ts`](src/sandbox-eval.ts) | Read-only macro / ST template / regex / HTML sanitization sandbox evaluator |
-| [`src/sanitizer.ts`](src/sanitizer.ts) | HTML/CSS sanitization, CSS scoping, and dark/light contrast fallback for rich card panels |
+| [`src/sanitizer.ts`](src/sanitizer.ts) | Separates Markdown from card HTML, sanitizes the HTML, and extracts style blocks |
+| [`src/sanitizer-css.ts`](src/sanitizer-css.ts) | Filters CSS declarations, scopes selectors, and supplies contrasting text colors |
 | [`src/history-bm25.ts`](src/history-bm25.ts) | Zero-dependency CJK+Latin BM25 history search with per-session cache slots |
 | [`src/group-chat.ts`](src/group-chat.ts) | Multi-character group room speaker director (round-robin, natural weighted, manual, random) |
 | [`src/swipe-diff.ts`](src/swipe-diff.ts) | Browser-safe sentence/line swipe diff engine |
 | [`src/cast-profile.ts`](src/cast-profile.ts) | Incremental NPC cast profiles, relationship stages, and in-scene selection |
 | [`src/writing-skills.ts`](src/writing-skills.ts) | Per-scene writing skills (6 built-ins + custom) dynamic matching |
-| [`src/scenario-bundle.ts`](src/scenario-bundle.ts) | Portable `.tavern-scenario.json` scenario bundle and full library backup/restore |
+| [`src/scenario-bundle.ts`](src/scenario-bundle.ts) | Validates and imports scenario bundles and global library backups |
+| [`src/scenario-bundle-format.ts`](src/scenario-bundle-format.ts) | Defines and exports `.tavern-scenario.json` and library backups |
 | [`src/story-exporter.ts`](src/story-exporter.ts) | Clean Markdown / TXT story exporter |
 | [`src/theme-presets.ts`](src/theme-presets.ts) | Curated visual theme presets and custom CSS sanitizer |
 | [`src/background-runner.ts`](src/background-runner.ts) | Single-pass aftermath (MVU/posture/cast/candidates), auto-seeded cast discovery, early chapter summaries, and configurable World Info prescreening |
 | [`src/background-helpers.ts`](src/background-helpers.ts) | Background LLM minimum-reasoning resolution, cast update/discovery helpers, and cached transcript extraction (extracted from `background-runner.ts`) |
-| [`src/http-routes.ts`](src/http-routes.ts) | Owner-authenticated `/api/tavern/*` router delegating to `src/routes/{shared,assets,scenarios,sessions,session-config,actions}.ts` |
+| [`src/http-routes.ts`](src/http-routes.ts) | Checks owner access and sends `/api/tavern/*` requests to [route handlers](src/routes/) |
+| [`src/routes/preset-input.ts`](src/routes/preset-input.ts) | Reads preset prompts, sampling parameters, and World Info settings |
 | [`src/creator-tools.ts`](src/creator-tools.ts) | Scenario & card authoring tool set (with `src/creator-tools-helpers.ts`) |
 | [`src/history-recall-tools.ts`](src/history-recall-tools.ts) | Read-only history floor and state recall tool set |
 | [`src/preset-ids.ts`](src/preset-ids.ts) | Shared `scenario-creator` Agent Preset id |
@@ -85,9 +88,19 @@ Roleplay sessions run under the `standard` preset or no preset and receive only 
 
 `assembleTavernMessages` builds three regions in order. The stable prefix carries the frozen player profile and `before_char` World Info. The history is the folded surface transcript with MVU protocol blocks stripped from assistant turns and macro and regex rewriting applied. The tail increment carries guides, posture, the scenario block, memories, cast, MVU variables, and the narrative damper. Story instructions that come after the history (post-history preset slots, card post-history instructions, the narrative damper, and regenerate or continue notes) are delivered as trailing `user`-role turns, never as system messages after the conversation: strict gateways such as WorkBuddy/Tencent accept only one leading system message and turn any later system instruction into an upstream content refusal. For the same reason an `at_depth` World Info entry keeps its requested depth, but an entry authored with `role: 'system'` is delivered as a `user`-role instruction instead of injecting another system message into the middle of the history.
 
-`buildSlicedTranscript` handles the three settlement kinds: a swipe takes events before the target floor, a continue takes events through it, and an ordinary step takes the whole folded surface. Each branch resolves floors through `resolveFoldedFloorMessage`, which prefers a projected message over the raw event. When the result would contain only system messages, assembly appends a user trigger so the provider never receives a message-less request.
+`buildSlicedTranscript` applies edits and swipe changes before slicing history. A rewrite uses earlier floors and, with guidance, the draft.
+
+A continuation includes the current draft. Ordinary steps use all visible floors.
+
+Assembly drops empty leading system messages, merges the rest of the prefix, and adds a user trigger if only system messages remain.
+
+Story export, summaries, and history search retain edited player floors. Only active greeting edits change initial variables.
 
 ### Background settlement
+
+Settlement and candidates require the same active floor, swipe, and revision. A manual variable update skips only the duplicate MVU write.
+
+Concurrent chapter summaries share a request per session. The next chapter starts after the last floor included in the prompt.
 
 `waitForSettlement(sessionId, 8000)` is awaited before every prompt assembly, so the next request sees the previous turn's variables. Every background write re-reads the log and compares the target floor and swipe index through `isFloorTargetStillCurrent`, so a floor that was rolled back or switched mid-flight is never overwritten. `prescreenWorldInfo` asks the background model to narrow a World Info set larger than twelve enabled non-constant entries and degrades to the full set on a four-second timeout.
 

@@ -41,10 +41,11 @@ export function buildForkSeed(events: readonly SessionEvent[], boundary: Session
 }
 
 /**
- * 基于既有事件前缀及激活 Swipe 选择构造纯酒馆分支种子。
- * 若传入 `swipeSelection`，在继承截断与开回合闭合之后追记一条由子分支持有的 `tavern/swipe-selected` 事件，
- * 同时保留 `turn-stopping` 或后台结算追加在 `boundary` 之后、但归属于 `targetSeq <= boundary` 的同楼层
- * `tavern/floor-speaker` 与 `tavern/state-committed` 投影，使分叉子会话完整保留发言人与 MVU 状态。
+ * 在原始事件前缀之后补回各楼层对应候选的最新编辑、发言人、变量与姿态。
+ * @param events - 父会话的完整有序日志。
+ * @param boundary - 子会话继承的最后一条事件序号。
+ * @param swipeSelection - 指定楼层的候选，其他楼层使用截断时的激活候选。
+ * @returns 包含继承标记、闭合事件与子会话独立投影的分支种子。
  */
 export function buildSwipeForkSeed(
   events: readonly SessionEvent[],
@@ -52,67 +53,44 @@ export function buildSwipeForkSeed(
   swipeSelection?: TavernSwipeForkSelection,
 ): SessionEvent[] {
   const seed = buildForkSeed(events, boundary)
-  const extra: SessionEvent[] = []
-  let nextSeqNum = (seed.at(-1)?.seq ?? -1) + 1
   const time = seed.at(-1)?.time ?? Date.now()
-
   if (swipeSelection !== undefined) {
-    extra.push({
+    seed.push({
       type: 'tavern/swipe-selected',
-      seq: SessionSeq(nextSeqNum++),
+      seq: SessionSeq(seed.length),
       time,
-      data: {
-        targetSeq: swipeSelection.targetSeq,
-        swipeIndex: swipeSelection.swipeIndex,
-        message: swipeSelection.message,
-      },
+      data: { ...swipeSelection },
     })
   }
 
-  const trailingSpeakers = new Map<number, SessionEvent<'tavern/floor-speaker'>>()
-  const trailingCommits = new Map<number, SessionEvent<'tavern/state-committed'>>()
-  for (let i = boundary + 1; i < events.length; i++) {
-    const ev = events[i]
-    if (ev === undefined) continue
-    if (ev.type === 'tavern/floor-speaker' && ev.data.targetSeq <= boundary) {
-      if (
-        swipeSelection !== undefined
-        && ev.data.targetSeq === swipeSelection.targetSeq
-        && ev.data.swipeIndex !== undefined
-        && ev.data.swipeIndex !== swipeSelection.swipeIndex
-      ) {
-        continue
-      }
-      trailingSpeakers.set(ev.data.targetSeq, ev)
-    } else if (ev.type === 'tavern/state-committed' && ev.data.targetSeq <= boundary) {
-      if (
-        swipeSelection !== undefined
-        && ev.data.targetSeq === swipeSelection.targetSeq
-        && ev.data.swipeIndex !== undefined
-        && ev.data.swipeIndex !== swipeSelection.swipeIndex
-      ) {
-        continue
-      }
-      trailingCommits.set(ev.data.targetSeq, ev)
+  const atBoundary = new Map<SessionSeqType, number>()
+  const laterSwipes = new Map<SessionSeqType, number>()
+  const overlays = new Map<string, SessionEvent>()
+  for (const event of events) {
+    if (event.type === 'tavern/greeting' && event.seq <= boundary) {
+      atBoundary.set(event.seq, event.data.greetingIndex)
+    } else if (event.type === 'tavern/swipe-selected' || (event.type === 'tavern/swipe-added' && event.data.activate)) {
+      const active = event.seq <= boundary ? atBoundary : laterSwipes
+      if (event.data.targetSeq <= boundary) active.set(event.data.targetSeq, event.data.swipeIndex)
     }
+    if (event.seq <= boundary) continue
+    if (event.type !== 'tavern/message-edited' && event.type !== 'tavern/floor-speaker'
+      && event.type !== 'tavern/state-committed' && event.type !== 'tavern/posture-updated') continue
+    const { targetSeq } = event.data
+    if (targetSeq > boundary) continue
+    const initial = atBoundary.get(targetSeq) ?? 0
+    const selected = swipeSelection?.targetSeq === targetSeq ? swipeSelection.swipeIndex : initial
+    // 姿态等未记录候选索引的事件归属写入时的父会话候选，不能跟随后续选择漂移。
+    const recorded = 'swipeIndex' in event.data ? event.data.swipeIndex : undefined
+    const swipe = recorded ?? laterSwipes.get(targetSeq) ?? initial
+    if (swipe !== selected) continue
+    // 按最后一次写入的先后顺序回放，避免旧楼层的较新快照被覆盖。
+    const key = `${event.type}:${targetSeq}`
+    overlays.delete(key)
+    overlays.set(key, event)
   }
-
-  for (const ev of trailingSpeakers.values()) {
-    extra.push({
-      type: 'tavern/floor-speaker',
-      seq: SessionSeq(nextSeqNum++),
-      time,
-      data: { ...ev.data },
-    })
+  for (const event of overlays.values()) {
+    seed.push({ ...event, seq: SessionSeq(seed.length), time })
   }
-  for (const ev of trailingCommits.values()) {
-    extra.push({
-      type: 'tavern/state-committed',
-      seq: SessionSeq(nextSeqNum++),
-      time,
-      data: { ...ev.data },
-    })
-  }
-
-  return extra.length === 0 ? seed : seed.concat(extra)
+  return seed
 }

@@ -31,12 +31,12 @@ import { classifyAssistantFloorResponse } from './response-classifier.ts'
 import {
   computeNextMvuCommit,
   findActiveCardBinding,
-  findLatestAssistantFloor,
   resolveScenarioForSession,
   resolveSessionGuides,
   resolveSessionTavernAssets,
   resolveSessionUserName,
 } from './prompt-assembler.ts'
+import { findLatestAssistantRevision } from './session-state.ts'
 import type {
   TavernCandidateItem,
   TavernChapterSummaryResult,
@@ -46,6 +46,7 @@ import type {
 export class TavernBackgroundRunner {
   private readonly chains = new Map<string, Promise<void>>()
   private readonly settlementPromises = new Map<string, Promise<void>>()
+  private readonly chapterSummaries = new Map<string, { task: Promise<TavernChapterSummaryResult>; request: { force: boolean } }>()
   private readonly controllers = new Set<AbortController>()
   private stopped = false
 
@@ -69,6 +70,7 @@ export class TavernBackgroundRunner {
     this.controllers.clear()
     this.chains.clear()
     this.settlementPromises.clear()
+    this.chapterSummaries.clear()
   }
 
   /** Run one background model call under a controller tracked for {@link stop}. */
@@ -180,7 +182,7 @@ export class TavernBackgroundRunner {
     await this.enqueue(session.id, async () => {
       // oxlint-disable-next-line typescript/no-deprecated -- 读取最新楼层、绑卡与 Guide
       const events = session.snapshotEvents()
-      const latestFloor = findLatestAssistantFloor(events)
+      const latestFloor = findLatestAssistantRevision(events)
       const targetSeq = latestFloor?.targetSeq ?? events.at(-1)?.seq ?? SessionSeq(0)
       const bound = findActiveCardBinding(events)
       const scenario = await resolveScenarioForSession(this.ctx.get('workspaceRegistry')?.list(), session, this.assetStore)
@@ -238,7 +240,7 @@ export class TavernBackgroundRunner {
         if (candidates.length === 0) {
           throw new Error('后台未能解析出有效候选项 JSON')
         }
-        if (!isFloorTargetStillCurrent(session, targetSeq)) {
+        if (!isFloorTargetStillCurrent(session, targetSeq, latestFloor?.swipeIndex, latestFloor?.revisionSeq)) {
           session.append('tavern/background-status', {
             targetSeq,
             task: 'candidates',
@@ -306,7 +308,7 @@ export class TavernBackgroundRunner {
     const task = this.enqueue(session.id, async () => {
       // oxlint-disable-next-line typescript/no-deprecated -- 读取最新楼层及世界书规则
       const events = session.snapshotEvents()
-      const floor = findLatestAssistantFloor(events)
+      const floor = findLatestAssistantRevision(events)
       const targetSeq = explicitTargetSeq ?? floor?.targetSeq
       if (targetSeq === undefined || floor === null || !floor.text.trim()) return
       const swipeIndex = explicitSwipeIndex ?? floor.swipeIndex
@@ -387,7 +389,8 @@ export class TavernBackgroundRunner {
         if (settleClass.kind === 'upstream_blocked') {
           throw new Error(`UPSTREAM_CONTENT_BLOCKED: 上游模型渠道拦截了后台结算请求（${settleClass.reason ?? 'POLICY'}）`)
         }
-        if (!isFloorTargetStillCurrent(session, targetSeq, swipeIndex)) {
+        const isCurrent = () => isFloorTargetStillCurrent(session, targetSeq, swipeIndex, floor.revisionSeq)
+        if (!isCurrent()) {
           appendStatus('settlement', 'done')
           if (includeCandidates) appendStatus('candidates', 'done')
           return
@@ -438,12 +441,9 @@ export class TavernBackgroundRunner {
                 && e.data.targetSeq === targetSeq
                 && e.data.swipeIndex === swipeIndex,
             )
-            if (committedMeanwhile) {
-              appendStatus('settlement', 'done')
-              if (includeCandidates) appendStatus('candidates', 'done')
-              return
-            }
-            const commit = computeNextMvuCommit(freshEvents, assets.mergedWorldEntries, targetSeq, swipeIndex, cmds)
+            const commit = committedMeanwhile
+              ? null
+              : computeNextMvuCommit(freshEvents, assets.mergedWorldEntries, targetSeq, swipeIndex, cmds)
             if (commit !== null) {
               session.append('tavern/state-committed', {
                 targetSeq,
@@ -481,6 +481,11 @@ export class TavernBackgroundRunner {
             allowDiscover,
             maxAutoDiscovered: this.config.castMaxAutoDiscovered,
           })
+          if (!isCurrent()) {
+            appendStatus('settlement', 'done')
+            if (includeCandidates) appendStatus('candidates', 'done')
+            return
+          }
         }
 
         if (includeCandidates) {
@@ -529,11 +534,26 @@ export class TavernBackgroundRunner {
    * @param options - `force` bypasses the chapter interval; defaults to `true`.
    * @returns The saved memory (or `null` when no summary was produced) and floor counts.
    */
-  async summarizeChapterNow(
+  summarizeChapterNow(
     session: Session,
     options: { readonly force?: boolean } = {},
   ): Promise<TavernChapterSummaryResult> {
+    const pending = this.chapterSummaries.get(session.id)
     const force = options.force ?? true
+    if (pending) {
+      // 自动任务还在读取摘要进度时，手动请求可以让同一任务跳过楼层间隔检查。
+      if (force) pending.request.force = true
+      return pending.task
+    }
+    const request = { force }
+    const task = this.writeChapterSummary(session, request).finally(() => {
+      if (this.chapterSummaries.get(session.id)?.task === task) this.chapterSummaries.delete(session.id)
+    })
+    this.chapterSummaries.set(session.id, { task, request })
+    return task
+  }
+
+  private async writeChapterSummary(session: Session, request: { force: boolean }): Promise<TavernChapterSummaryResult> {
     const floors = collectVisibleStoryFloors(session)
     const totalFloors = floors.length
     const existingMemories = await this.assetStore.listMemories(session.id)
@@ -542,7 +562,7 @@ export class TavernBackgroundRunner {
       .reduce((max, m) => Math.max(max, m.floorEnd ?? 0), 0)
     const idle = (): TavernChapterSummaryResult => ({ memory: null, totalFloors, lastSummarizedFloor })
     if (totalFloors === 0 || totalFloors <= lastSummarizedFloor) return idle()
-    if (!force) {
+    if (!request.force) {
       const threshold = lastSummarizedFloor === 0 && this.config.firstChapterSummaryFloors > 0
         ? this.config.firstChapterSummaryFloors
         : this.config.chapterSummaryInterval
@@ -551,11 +571,17 @@ export class TavernBackgroundRunner {
 
     const floorStart = lastSummarizedFloor + 1
     const maxChapterChars = Math.max(4000, this.config.settlementFloorChars * 3)
-    const chapterText = floors
-      .slice(floorStart - 1, totalFloors)
-      .map(f => f.text)
-      .join('\n\n')
-      .slice(0, maxChapterChars)
+    let chapterText = ''
+    let floorEnd = lastSummarizedFloor
+    for (let i = lastSummarizedFloor; i < totalFloors; i++) {
+      const floor = floors[i]
+      if (!floor) break
+      const separator = chapterText ? '\n\n' : ''
+      if (chapterText && chapterText.length + separator.length + floor.text.length > maxChapterChars) break
+      // 首楼独自超限时仅截取这一楼，避免后续摘要永远停在同一位置。
+      chapterText += separator + floor.text.slice(0, maxChapterChars)
+      floorEnd = i + 1
+    }
     const sysPrompt = [
       '你是纯酒馆章节摘要助手。根据给出的剧情片段撰写一段简洁的中文章节摘要，突出关键事件、人物关系变化与悬念。',
       '只输出合法 JSON：{"title":"章节标题","content":"章节摘要"}，不要输出多余解释或 Markdown 前后缀。',
@@ -563,7 +589,7 @@ export class TavernBackgroundRunner {
     const raw = await this.callBackgroundLlm(
       session,
       sysPrompt,
-      `第 ${String(floorStart)} 至第 ${String(totalFloors)} 楼剧情:\n${chapterText}`,
+      `第 ${String(floorStart)} 至第 ${String(floorEnd)} 楼剧情:\n${chapterText}`,
     )
     if (classifyAssistantFloorResponse(raw).kind === 'upstream_blocked') return idle()
     const parsed = parseJsonObjectLoose(raw)
@@ -582,10 +608,10 @@ export class TavernBackgroundRunner {
       title,
       content,
       floorStart,
-      floorEnd: totalFloors,
+      floorEnd,
       pinned: false,
     })
-    return { memory: saved, totalFloors, lastSummarizedFloor: totalFloors }
+    return { memory: saved, totalFloors, lastSummarizedFloor: floorEnd }
   }
 
   /** Summarize when the configured threshold is reached without failing automatic settlement. */

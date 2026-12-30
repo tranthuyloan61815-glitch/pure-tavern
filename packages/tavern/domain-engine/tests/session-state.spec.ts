@@ -2,9 +2,11 @@
  * Focused tests for the extracted pure session-state resolvers and their
  * backwards-compatible re-exports from `prompt-assembler.ts`.
  */
-import { createAssistantMessage } from '@deepseek-ai/dsh-llm'
-import { SessionSeq, type SessionEvent } from '@deepseek-ai/dsh-session'
+import { createAssistantMessage, createSystemMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
+import { Session, SessionId, SessionSeq, type SessionEvent } from '@deepseek-ai/dsh-session'
 import { describe, expect, it } from 'vitest'
+import { collectVisibleStoryFloors } from '../src/background-helpers.ts'
+import { buildSlicedTranscript, ensureSingleLeadingSystem } from '../src/prompt-helpers.ts'
 import * as assembler from '../src/prompt-assembler.ts'
 import * as sessionState from '../src/session-state.ts'
 import type { TavernWorldInfoEntry } from '../src/types.ts'
@@ -49,6 +51,53 @@ function initVarEntry(id: string, content: string): TavernWorldInfoEntry {
     probability: 100,
   }
 }
+
+describe('正文与提示词的当前楼层', () => {
+  it('用户编辑后章节摘要仍能读到修改后的正文', () => {
+    const session = Session.create(SessionId('edited-user-floor'))
+    const user = session.append('user/message', createUserMessage({
+      source: { kind: 'user' }, content: [{ type: 'text', text: '原文' }],
+    }), { surfaceOp: 'append' })
+    session.append('tavern/message-edited', {
+      targetSeq: user.seq, editor: 'user',
+      message: createUserMessage({
+        source: { kind: 'tavern-edit', editor: 'user', baseKind: 'user' }, content: [{ type: 'text', text: '修改后' }],
+      }),
+    })
+    expect(collectVisibleStoryFloors(session)).toEqual([{ seq: user.seq, text: '修改后' }])
+  })
+
+  it.each(['swipe', 'continue'] as const)('%s 使用当前候选的最新编辑，排除后续楼层', (kind) => {
+    const targetSeq = SessionSeq(0)
+    const edited = assistantMsg('编辑后的候选')
+    const events = [
+      surfaceEv(0, 'assistant/message', { turn: 1, step: 1, message: assistantMsg('原稿'), stream: [] }),
+      ev(1, 'tavern/swipe-added', { targetSeq, swipeIndex: 1, message: assistantMsg('重写'), activate: true, turn: 1, step: 1 }),
+      ev(2, 'tavern/message-edited', { targetSeq, swipeIndex: 1, editor: 'user', message: edited }),
+      surfaceEv(3, 'assistant/message', { turn: 2, step: 1, message: assistantMsg('未来楼层'), stream: [] }),
+    ]
+    if (kind === 'swipe') {
+      const result = buildSlicedTranscript(events, { kind, targetSeq, swipeIndex: 2, guidance: '精简' })
+      expect(result.regenerationNote).toContain('编辑后的候选')
+      expect(result.messages).toEqual([])
+    } else {
+      const result = buildSlicedTranscript(events, { kind, targetSeq, swipeIndex: 1 })
+      expect(result.continueTarget).toEqual(edited)
+      expect(result.messages).toEqual([edited])
+    }
+  })
+
+  it('过滤空白系统消息，开头至多保留一条有效指令', () => {
+    const user = createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: '正文' }] })
+    const empty = createSystemMessage('  ')
+    const prompt = createSystemMessage('有效指令')
+    const merged = ensureSingleLeadingSystem([empty, prompt, user])
+    expect(merged.map(message => message.role)).toEqual(['system', 'user'])
+    expect(merged[0]?.content).toEqual(prompt.content)
+    expect(ensureSingleLeadingSystem([empty, user])).toEqual([user])
+    expect(ensureSingleLeadingSystem([empty, empty])).toEqual([])
+  })
+})
 
 describe('scanSessionAssemblyState', () => {
   it('returns every default on an empty event log', () => {
@@ -168,6 +217,18 @@ describe('deriveSessionMvuProjection', () => {
     expect(projection.summary).toBe('')
     expect(projection.targetSeq).toBeUndefined()
     expect(projection.swipeIndex).toBeUndefined()
+  })
+
+  it('编辑未激活的开场白不会污染当前开场白变量', () => {
+    const events = [
+      surfaceEv(0, 'tavern/greeting', {
+        cardId: 'c', cardName: 'C', greetingIndex: 1, greetingTotal: 2, message: assistantMsg('<initvar>{"hp":10}</initvar>'),
+      }),
+      ev(1, 'tavern/message-edited', {
+        targetSeq: 0, swipeIndex: 0, editor: 'user', message: assistantMsg('<initvar>{"hp":1}</initvar>'),
+      }),
+    ]
+    expect(sessionState.deriveSessionMvuProjection(events, []).variables).toEqual({ hp: 10 })
   })
 
   it('uses the active greeting swipe when reading greeting <initvar>', () => {

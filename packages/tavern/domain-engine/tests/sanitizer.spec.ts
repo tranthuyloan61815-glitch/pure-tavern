@@ -210,6 +210,13 @@ describe('sanitizeTavernHtml: links and images', () => {
 })
 
 describe('sanitizeTavernHtml: inline style', () => {
+  it('行内样式和限定范围的样式表对深色背景使用相同的文字颜色回退规则', () => {
+    const style = 'background: rgba(0, 0, 0, 0.5)'
+    const expected = style + '; color: #f0ece6'
+    expect(sanitizeTavernHtml(`<div style="${style}">夜</div>`)).toBe(`<div style="${expected}">夜</div>`)
+    expect(sanitizeTavernCss(`.night { ${style} }`, '.card')).toBe(`.card .night { ${expected}; }`)
+  })
+
   it('keeps an allowed declaration and drops a disallowed one', () => {
     expect(sanitizeTavernHtml('<div style="color: gold">t</div>')).toBe('<div style="color: gold">t</div>')
     expect(sanitizeTavernHtml('<div style="position: fixed">t</div>')).toBe('<div>t</div>')

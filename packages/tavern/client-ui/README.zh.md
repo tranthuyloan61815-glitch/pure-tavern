@@ -52,6 +52,12 @@ kind: "package-reference"
 
 ### 编辑资产与会话状态
 
+从开局栏或工作室导入经典聊天记录后，浏览器会打开服务端返回的会话。
+
+持续指引读取失败时，状态面板保留本会话上次成功读取的列表。
+
+点击**刷新状态**重试。列表加载成功后，即可继续添加、切换或删除指引。
+
 `TavernStudioPanel` 承载五个页签：角色卡、预设、世界书与正则、剧本与演员表、人设与主题。预设可新建、编辑与删除，表单覆盖主提示词与越狱提示词、惩罚项、停止词和世界书深度。世界书可展开后编辑或删除单条词条，正则规则可编辑投放位置与阶段开关。剧目标题可改可删，记忆可连同类型与置顶标记编辑，NPC 档案展示全部九个字段并支持删除。主题可编辑与删除，删除当前激活主题时同时清除它写入文档的变量与样式表。角色卡可在原位编辑：内联编辑器覆盖名称、作者、标签、开场白（每行一条）、描述、性格、场景、系统提示词、历史后指令、对话示例与作者备注，通过 `PATCH /api/tavern/cards/:id` 保存。`TavernMvuPanel` 编辑玩家称呼、行为开关、注入模式及其四个开关、后台结算模型（模型目录可用时从中选择）、持续指引与 MVU 变量，并把故事导出为 Markdown。
 
 补充的工作室与状态工具：角色卡支持从零新建（`POST /api/tavern/cards`）、关键词搜索与标签筛选、更换 PNG 头像（`POST /api/tavern/cards/:id/avatar`，JPEG/WebP 在浏览器内转码为 PNG）、导出 V2 JSON（`GET /api/tavern/cards/:id/export`）以及宽屏双列编辑弹窗。预设与世界书支持 JSON 导入导出（SillyTavern 数字 `position` `0`–`6` 与数字 `role` `0`–`2` 会被正确映射；导入同名世界书会先弹确认框，取消则另存为新副本而非静默覆盖原书）。预设页提供可视化提示词块编排器，剧本支持分幕正文编辑与逐幕定位游标。外观工坊保存 `--tavern-*` 变量（强调色、对白高亮色、正文字体、`--tavern-bubble-radius` 气泡圆角、背景图/模糊/透明度）并调用 `ctx.theme.setTheme` 按主题 `mode` 同步切换明暗底色。`TavernMvuPanel` 新增剧情楼层检索（`GET /api/tavern/sessions/:id/history-search`）、仅对明确百分比类变量名显示的 0–100 进度条、出站提示词完整正文透视（弹窗请求 `previewLimit=0` 拉全量；摘要接口默认每条最多预览 20000 字）。会话 settings `PATCH`/`PUT` 遇到非法字段值现在返回 HTTP 400 而非静默忽略。会话结束后的资产列表刷新只在 `scenario-creator` 会话完成时触发；聊天流角色卡横幅与开场白楼层显示头像。
@@ -78,16 +84,26 @@ kind: "package-reference"
 | [`src/client/TavernScenarioModal.tsx`](src/client/TavernScenarioModal.tsx) | 剧本创建与编辑对话框 |
 | [`src/client/TavernQuickStartModal.tsx`](src/client/TavernQuickStartModal.tsx) | 角色卡、开场白与玩家称呼的快速开始 |
 | [`src/client/TavernMvuPanel.tsx`](src/client/TavernMvuPanel.tsx) | 实时 MVU 状态 HUD（含 `MvuVariableTree.tsx`、`TavernSceneRadar.tsx`、`TavernScriptProgressCard.tsx`、`TavernMvuExtras.tsx`） |
+| [`src/client/mvu-polling.ts`](src/client/mvu-polling.ts) | 后台结算或候选项生成仍在运行时，轮询刷新 MVU 状态面板 |
 | [`src/client/TavernMvuDevTools.tsx`](src/client/TavernMvuDevTools.tsx) | 开发者提示词预览弹窗、手动 MVU 脚本与 STscript 执行器（自 `TavernMvuPanel.tsx` 拆出） |
 | [`src/client/TavernRightGuide.tsx`](src/client/TavernRightGuide.tsx) | 右侧栏「+」纯酒馆 6 项高频工具箱与快捷操作 |
 | [`src/client/TavernSessionHeaderActions.tsx`](src/client/TavernSessionHeaderActions.tsx) | 对话顶栏「酒馆状态」与「导出」快捷操作 |
 | [`src/client/TavernDockControls.tsx`](src/client/TavernDockControls.tsx) | Hero 选项、行动候选项胶囊、快捷回复与行内重写栏 |
 | [`src/client/TavernStudioPanel.tsx`](src/client/TavernStudioPanel.tsx) | 工作室页签宿主与 `TavernSandboxCard.tsx` 只读沙盒 |
 | [`src/client/studio/`](src/client/studio) | 五个工作室页签、Prompt 透视、分场景写作技巧、`CardEmbeddedBookSection.tsx`（角色卡内置世界书编辑与提升为全局书）及 `ThemeVisualWorkshop.tsx`（后端策展主题预设、小说阅读模式与本地化氛围预设） |
+| [`src/client/studio/StoryScriptsSection.tsx`](src/client/studio/StoryScriptsSection.tsx) | 剧本导入、分幕编辑与游标操作 |
 
 ### 数据流
 
-多个 `createSnapshotStore` 句柄存活在 `apply` 中，并通过注入的 `hooks` 舱室到达组件。dock 在轮次前后轮询 `GET /api/tavern/sessions/:id/background` 以捕获候选项；右侧 `TavernMvuPanel` 在会话从运行转为空闲时自动刷新，并在后台结算处于 `running` 状态时以有界轮询跟进直至落定。MVU 时间轴/回滚、命名存档点与 Token 预算/自动回忆均在折叠区展开时按需懒加载，避免冷启动多发请求。
+`apply` 通过注入的 `hooks` 将 `createSnapshotStore` 句柄传给组件。
+
+输入栏在轮次前后轮询 `GET /api/tavern/sessions/:id/background`，获取行动候选项。
+
+会话从运行转为空闲时，`TavernMvuPanel` 自动刷新。每次刷新在首次读取后最多再读取 15 次，每次间隔 1.5 秒。
+
+再次刷新会取代上一轮轮询。切换会话或卸载面板后，原有轮询停止。
+
+MVU 时间轴与回滚、命名存档点、上下文预算与自动回忆只在展开相应区域时加载。
 
 ### 本地化
 
@@ -109,6 +125,6 @@ kind: "package-reference"
 这些限制描述当前的浏览器行为，不是任务积压。
 
 - **品牌 slot 会输给官方 profile**——三个品牌注册使用 `priority: 50`，而 slot 遮蔽渲染最低优先级。随附的 web-app 组合包禁用了 `ui-brand-official`，因此酒馆标记目前可见，但启用官方 profile 会静默替换它们。
-- **候选项轮询间隔固定在源码中**——1.5 秒间隔、二十次上限与三次额外轮询都是常量，不是配置。
+- **输入栏轮询参数固定**：每次间隔 1.5 秒，首次读取后最多再查 20 次，其中包括轮次结束后即使没有任务运行也会执行的最多 3 次轮询。
 - **自定义主题 CSS 未沙箱注入**——`applyTavernThemeToDocument` 把主题的 `customCss` 写入页面中的一个 `<style>` 元素。它应用的变量名记录在文档根元素上，因此切换主题会移除上一个主题的自定义属性，但 CSS 本身仍在页面自身的源中运行。
 - **`--tavern-surface` 在样式表中没有消费方**——酒馆样式表读取 `--tavern-accent` 与 `--tavern-card-border`，而主题的 `--tavern-surface` 只被写到文档根元素。主题记录没有配套的前景色，把种子里的深色表面色铺在外壳浅色模式的文字后面会让文字不可读；该令牌继续存储，但当前未使用。

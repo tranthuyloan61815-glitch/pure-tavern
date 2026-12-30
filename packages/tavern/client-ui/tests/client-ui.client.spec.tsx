@@ -188,6 +188,7 @@ describe('Pure Tavern client-ui components', () => {
     const heroView = render(
       <TavernHeroOptions
         {...standardSession}
+        onOpenSession={vi.fn()}
         sessionId={'sess-1' as SessionId}
         sessions={sessionBinding}
         useQuickReplies={bindSnapshotSelector(quickReplies)}
@@ -206,6 +207,7 @@ describe('Pure Tavern client-ui components', () => {
     const dockView = render(
       <TavernComposerDock
         {...standardSession}
+        onOpenSession={vi.fn()}
         sessionId={'sess-1' as SessionId}
         sessions={sessionBinding}
         useQuickReplies={bindSnapshotSelector(quickReplies)}
@@ -244,7 +246,9 @@ describe('Pure Tavern client-ui components', () => {
       if (url.includes('/scripts')) return new Response(JSON.stringify({ scripts: [] }), { status: 200 })
       if (url.includes('/memories')) return new Response(JSON.stringify({ memories: [] }), { status: 200 })
       if (url.includes('/cast')) return new Response(JSON.stringify({ members: [] }), { status: 200 })
-      if (url.includes('/user-profile')) return new Response(JSON.stringify({ profile: { draftText: '', confirmedText: '', defaultEnabled: true, updatedAt: 1 } }), { status: 200 })
+      if (url.includes('/user-profile')) {
+        return Response.json({ profile: { draftText: '', confirmedText: '', defaultEnabled: true, updatedAt: 1 } })
+      }
       if (url.includes('/themes')) return new Response(JSON.stringify({ themes: [] }), { status: 200 })
       if (url.includes('/quick-replies')) return new Response(JSON.stringify({ items: [] }), { status: 200 })
       return new Response('{}', { status: 200 })
@@ -271,6 +275,7 @@ describe('Pure Tavern client-ui components', () => {
     const view = render(
       <TavernStudioPanel
         {...standardSession}
+        onOpenSession={vi.fn()}
         useTabInfo={() => studioTabInfo}
         sessionId={'sess-studio' as SessionId}
         sessions={{}}
@@ -285,6 +290,7 @@ describe('Pure Tavern client-ui components', () => {
     view.rerender(
       <TavernStudioPanel
         {...standardSession}
+        onOpenSession={vi.fn()}
         useTabInfo={() => studioTabInfo}
         sessionId={'sess-studio' as SessionId}
         sessions={{}}
@@ -334,6 +340,7 @@ describe('Pure Tavern client-ui components', () => {
     const creatorHero = render(
       <TavernHeroOptions
         {...standardSession}
+        onOpenSession={vi.fn()}
         useSessions={creatorSessions}
         sessionId={'sess-creator' as SessionId}
         sessions={{ binding: () => ({ session: { prompt: promptSpy } }) }}
@@ -353,6 +360,7 @@ describe('Pure Tavern client-ui components', () => {
     const creatorDock = render(
       <TavernComposerDock
         {...standardSession}
+        onOpenSession={vi.fn()}
         useSessions={creatorSessions}
         sessionId={'sess-creator' as SessionId}
         sessions={{ binding: () => ({ session: { prompt: promptSpy } }) }}

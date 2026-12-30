@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import LlmRuntime, {
   LlmAdapter,
+  ReasoningEffortId,
   createAssistantMessage,
   createUserMessage,
   type GenerateOptions,
@@ -17,12 +18,15 @@ import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import TavernAssetLibrary from '@deepseek-ai/dsh-tavern-asset-library'
 import type { TavernCastMember } from '@deepseek-ai/dsh-tavern-asset-library/types'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { applyBackgroundCastUpdates, clearBackgroundEffortCache } from '../src/background-helpers.ts'
 import { TavernBackgroundRunner } from '../src/background-runner.ts'
 import { DEFAULT_TAVERN_CONFIG, type ResolvedConfig } from '../src/config.ts'
 
 /** An adapter whose reply text the test controls and whose calls are recorded. */
 class ScriptedAdapter extends LlmAdapter {
+  beforeReply?: () => void
+  readonly requests: GenerateOptions[] = []
   replies: string[] = []
   /** Every prompt sent through the adapter, in call order. */
   prompts: { system: string; user: string }[] = []
@@ -32,6 +36,8 @@ class ScriptedAdapter extends LlmAdapter {
       .map(block => block.type === 'text' && typeof block.text === 'string' ? block.text : '')
       .join(''))
     this.prompts.push({ system: texts[0] ?? '', user: texts[1] ?? '' })
+    this.requests.push(options)
+    this.beforeReply?.()
     const reply = this.replies.shift() ?? '{"posture":{"summary":"Aria 站着"}}'
     yield { type: 'block-start', index: 0, blockType: 'text' }
     yield { type: 'text-delta', index: 0, text: reply }
@@ -139,6 +145,156 @@ function appendTurn(rig: Rig, storyText: string): void {
     stream: [],
   }, { surfaceOp: 'append' })
 }
+
+describe('后台并发保护', () => {
+  it('编辑非激活候选不会让当前候选的后台结果失效', async () => {
+    const rig = await boot()
+    seedTurn(rig)
+    const { session, runner, adapter } = rig
+    const floor = session.snapshotEvents().findLast(event => event.type === 'assistant/message')
+    if (!floor) throw new Error('缺少助手楼层')
+    const message = createAssistantMessage({
+      content: [{ type: 'text', text: '旁支' }], source: { provider: 'mock', model: 'mock' },
+    })
+    session.append('tavern/swipe-added', { targetSeq: floor.seq, swipeIndex: 1, activate: false, turn: 1, step: 1, message })
+    adapter.beforeReply = () => {
+      session.append('tavern/message-edited', { targetSeq: floor.seq, swipeIndex: 1, editor: 'user', message })
+    }
+    await runner.runSettlement(session)
+    expect(session.snapshotEvents().some(event => event.type === 'tavern/posture-updated')).toBe(true)
+  })
+
+  it.each(['结算', '候选', '切换'])('%s 期间正文被编辑或候选切换，忽略旧结果', async (action) => {
+    const rig = await boot()
+    seedTurn(rig)
+    const { session, runner, adapter } = rig
+    const floor = session.snapshotEvents().findLast(event => event.type === 'assistant/message')
+    if (!floor) throw new Error('缺少助手楼层')
+    adapter.beforeReply = () => {
+      const message = createAssistantMessage({
+        content: [{ type: 'text', text: '用户修订' }], source: { provider: 'mock', model: 'mock' },
+      })
+      if (action === '切换') {
+        session.append('tavern/swipe-selected', { targetSeq: floor.seq, swipeIndex: 1, message })
+      } else {
+        session.append('tavern/message-edited', { targetSeq: floor.seq, swipeIndex: 0, editor: 'user', message })
+      }
+    }
+    adapter.replies = [JSON.stringify({
+      posture: { summary: '过期姿态' }, candidates: [{ kind: 'action', text: '旧候选' }], mvuScript: '<mvu>_.set("hp",1)</mvu>',
+    })]
+    if (action === '结算') await runner.runSettlement(session, floor.seq, 0, { includeCandidates: true })
+    else expect(await runner.generateCandidates(session)).toEqual([])
+    const types = session.snapshotEvents().map(event => event.type)
+    expect(types).not.toContain('tavern/posture-updated')
+    expect(types).not.toContain('tavern/state-committed')
+    expect(types).not.toContain('tavern/candidates-ready')
+  })
+
+  it('前台抢先结算变量时，后台仍更新角色、行动候选和章节摘要', async () => {
+    const rig = await boot({ firstChapterSummaryFloors: 2, chapterSummaryInterval: 2 })
+    seedTurn(rig)
+    const { session, ctx, runner, adapter } = rig
+    const floor = session.snapshotEvents().findLast(event => event.type === 'assistant/message')
+    if (!floor) throw new Error('缺少助手楼层')
+    await ctx.tavernAssets.store.upsertCastMember(session.id, baseCast())
+    adapter.beforeReply = () => {
+      if (adapter.prompts.length === 1) {
+        session.append('tavern/state-committed', { targetSeq: floor.seq, swipeIndex: 0, variables: { hp: 10 } })
+      }
+    }
+    adapter.replies = [JSON.stringify({
+      mvuScript: '<mvu>_.set("hp",1)</mvu>', castUpdates: [{ name: 'Aria', relationshipStage: '盟友' }],
+      candidates: [{ kind: 'action', text: '前进' }],
+    }), '{"title":"第一章","content":"相遇"}']
+    await runner.runSettlement(session, floor.seq, 0, { includeCandidates: true })
+    const events = session.snapshotEvents()
+    expect(events.filter(event => event.type === 'tavern/state-committed').map(event => event.data.variables)).toEqual([{ hp: 10 }])
+    expect(events.some(event => event.type === 'tavern/candidates-ready')).toBe(true)
+    expect((await ctx.tavernAssets.store.listCast(session.id))[0]?.relationshipStage).toBe('盟友')
+    expect((await ctx.tavernAssets.store.listMemories(session.id))[0]?.title).toBe('第一章')
+  })
+
+  it('工作室在角色匹配后修改档案，场记只合并增量字段', async () => {
+    const { session, ctx } = await boot()
+    const store = ctx.tavernAssets.store
+    const original = await store.upsertCastMember(session.id, baseCast())
+    const list = store.listCast.bind(store)
+    vi.spyOn(store, 'listCast').mockImplementationOnce(async (id) => {
+      const previous = await list(id)
+      await store.upsertCastMember(id, { ...original, roleSummary: '手写角色', personality: '活泼' })
+      return previous
+    })
+    await applyBackgroundCastUpdates({
+      assetStore: store, sessionId: session.id, existingCast: [original], rawCastUpdates: [{ name: 'Aria', relationshipStage: '盟友' }],
+      rawNewCast: [], floorNumber: 1, userName: '玩家', allowDiscover: false, maxAutoDiscovered: 0,
+    })
+    expect((await list(session.id))[0]).toMatchObject({ roleSummary: '手写角色', personality: '活泼', relationshipStage: '盟友' })
+  })
+})
+
+describe('后台摘要和推理档位', () => {
+  it('未达到自动摘要阈值时，同步到达的手动请求仍能强制生成', async () => {
+    const rig = await boot({ firstChapterSummaryFloors: 8 })
+    seedTurn(rig)
+    rig.adapter.replies = ['{"title":"序章","content":"初遇"}']
+    const [auto, manual] = await Promise.all([
+      rig.runner.summarizeChapterNow(rig.session, { force: false }),
+      rig.runner.summarizeChapterNow(rig.session),
+    ])
+    expect(manual.memory?.title).toBe('序章')
+    expect(auto.memory?.id).toBe(manual.memory?.id)
+    expect(rig.adapter.prompts).toHaveLength(1)
+  })
+
+  it('自动与手动摘要并发时复用一次生成，完成后可处理下一章', async () => {
+    const rig = await boot({ firstChapterSummaryFloors: 2 })
+    seedTurn(rig)
+    const { session, runner, adapter, ctx } = rig
+    adapter.replies = Array.from({ length: 3 }, () => '{"title":"新章","content":"新故事"}')
+    const [auto, manual] = await Promise.all([
+      runner.summarizeChapterNow(session, { force: false }),
+      runner.summarizeChapterNow(session),
+    ])
+    expect(adapter.prompts).toHaveLength(1)
+    expect(manual.memory?.id).toBe(auto.memory?.id)
+    expect(await ctx.tavernAssets.store.listMemories(session.id)).toHaveLength(1)
+    appendTurn(rig, '下一章')
+    expect((await runner.summarizeChapterNow(session)).memory?.floorStart).toBe(3)
+  })
+
+  it('预算只容纳部分完整楼层时，下一章从未纳入的楼层接续', async () => {
+    const rig = await boot({ settlementFloorChars: 1000 })
+    seedTurn(rig, '甲'.repeat(3000))
+    appendTurn(rig, '乙'.repeat(2000))
+    const { session, runner, adapter } = rig
+    adapter.replies = ['{"title":"一","content":"甲"}', '{"title":"二","content":"乙"}']
+    const first = await runner.summarizeChapterNow(session)
+    expect(first).toMatchObject({ totalFloors: 4, lastSummarizedFloor: 3, memory: { floorStart: 1, floorEnd: 3 } })
+    expect(adapter.prompts[0]?.user).not.toContain('乙')
+    const second = await runner.summarizeChapterNow(session)
+    expect(second.memory).toMatchObject({ floorStart: 4, floorEnd: 4 })
+    expect(adapter.prompts[1]?.user).toContain('乙'.repeat(2000))
+  })
+
+  it('模型能力查询短暂失败后会重试，只缓存成功结果', async ({ onTestFinished }) => {
+    clearBackgroundEffortCache()
+    onTestFinished(clearBackgroundEffortCache)
+    const rig = await boot()
+    seedTurn(rig)
+    const { session, runner, adapter, ctx } = rig
+    const info = {
+      provider: 'mock', id: 'mock', name: 'mock',
+      reasoning: { efforts: [{ id: ReasoningEffortId('off'), name: '关闭' }] },
+    }
+    const lookup = vi.fn().mockRejectedValueOnce(new Error('临时失败')).mockResolvedValue(info)
+    Object.assign(ctx.llm, { resolveModelInfo: lookup })
+    Object.assign(adapter, { resolveModel: async () => info })
+    for (let i = 0; i < 3; i++) await runner.runSettlement(session)
+    expect(lookup).toHaveBeenCalledTimes(2)
+    expect(adapter.requests.map(request => request.reasoningEffort)).toEqual([undefined, 'off', 'off'])
+  })
+})
 
 describe('automatic incremental cast settlement', () => {
   it('merges castUpdates by name and alias, appending milestones and revealing secrets without extra LLM calls', async () => {

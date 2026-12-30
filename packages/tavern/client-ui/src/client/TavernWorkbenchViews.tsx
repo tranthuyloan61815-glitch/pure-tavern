@@ -740,7 +740,8 @@ export function TavernCreatorStudioView({
         prompt = `请调用 tavern_list_assets 读取${cardRef}，${extra !== '' ? `按以下要求进行定向修订：「${extra}」` : '先总结它的现有结构并询问我想修改哪些字段'}，保留未提及字段不变。`
         break
       case 'mvu':
-        prompt = `请对${cardRef}执行「老卡转 MVU」：保留原卡不动，生成独立 MVU 副本，补全 [initvar] 初始变量、[mvu_update] 更新规则与 <UpdateVariable> 隐藏清洗正则${extra !== '' ? `；附加需求：${extra}` : ''}。`
+        prompt = `请对${cardRef}执行「老卡转 MVU」：保留原卡不动，生成独立 MVU 副本，补全 [initvar] 初始变量、[mvu_update] 更新规则与 <UpdateVariable> 隐藏清洗正则${
+          extra !== '' ? `；附加需求：${extra}` : ''}。`
         break
       case 'extract':
         prompt = extra !== ''
@@ -748,7 +749,8 @@ export function TavernCreatorStudioView({
           : '我想从一段小说或剧本中抽取角色卡与世界书，请指引我粘贴正文片段或导入剧本文件。'
         break
       case 'debug':
-        prompt = `请调用 tavern_inspect_session_diagnostics 检查${sessionRef}的最近正则、MVU 状态与后台运行日志${extra !== '' ? `，重点排查：「${extra}」` : '，帮我定位掉格式、变量未更新或触发失败的原因并给出修复方案'}。`
+        prompt = `请调用 tavern_inspect_session_diagnostics 检查${sessionRef}的最近正则、MVU 状态与后台运行日志${
+          extra !== '' ? `，重点排查：「${extra}」` : '，帮我定位掉格式、变量未更新或触发失败的原因并给出修复方案'}。`
         break
     }
     onStartStudioWithPrompt(prompt)

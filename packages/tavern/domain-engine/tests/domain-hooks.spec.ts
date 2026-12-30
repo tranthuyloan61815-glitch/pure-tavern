@@ -45,7 +45,12 @@ class RecordingAdapter extends LlmAdapter {
 const tempDirs: string[] = []
 const contexts: Context[] = []
 afterEach(async () => {
-  for (const ctx of contexts.splice(0)) await ctx.fiber.dispose()
+  for (const ctx of contexts.splice(0)) {
+    // 前台空闲时演员表仍可能正在写入，先等结算结束再释放服务与临时目录。
+    const runner = ctx.get('tavern')?.backgroundRunner
+    if (runner) await Promise.all(ctx.sessions.list().map(session => runner.waitForSettlement(session.id)))
+    await ctx.fiber.dispose()
+  }
   await Promise.all(tempDirs.splice(0).map(dir => rm(dir, { recursive: true, force: true })))
 })
 
@@ -358,16 +363,16 @@ describe('agent/turn-stopping', () => {
     expect(rig.events('tavern/state-committed')).toEqual([])
   })
 
-  it('advances the story-script cursor on a forward floor', async () => {
+  it('新增助手楼层推进剧本，原地续写第零个候选不再推进', async () => {
     const rig = await boot()
     const card = await rig.ctx.tavernAssets.store.importCardBuffer(Buffer.from(JSON.stringify({
       name: 'Aria', description: '设定', first_mes: '开场',
     })))
     const script = await rig.ctx.tavernAssets.store.importScript({
-      title: '长篇', rawText: `${'字'.repeat(600)}\n\n${'字'.repeat(600)}\n\n${'字'.repeat(600)}`,
+      title: '长篇', rawText: Array.from({ length: 6 }, () => '字'.repeat(900)).join('\n\n'),
       boundCardId: card.cardId,
     })
-    expect(script.chunkCount).toBeGreaterThan(1)
+    expect(script.chunkCount).toBeGreaterThan(2)
 
     const session = rig.ctx.sessions.get(SessionId(rig.sessionId))!
     session.append('tavern/card-bound', {
@@ -379,6 +384,17 @@ describe('agent/turn-stopping', () => {
 
     const moved = await rig.ctx.tavernAssets.store.getScript(script.id)
     expect(moved?.cursorIndex).toBe(1)
+    await rig.ctx.tavern.backgroundRunner.waitForSettlement(session.id)
+    const floor = session.snapshotEvents().findLast(e => e.type === 'assistant/message')
+    const agent = rig.ctx.agents.get(session.id)
+    if (!floor || !agent) throw new Error('缺少可续写楼层')
+    rig.adapter.outputs = ['续写内容']
+    agent.followup(createUserMessage({
+      content: [], source: { kind: 'tavern-trigger', mode: 'continue', targetSeq: floor.seq, swipeIndex: 0 },
+    }))
+    await agent.whenIdle()
+    expect(session.snapshotEvents().some(e => e.type === 'tavern/message-edited' && e.data.targetSeq === floor.seq)).toBe(true)
+    expect((await rig.ctx.tavernAssets.store.getScript(script.id))?.cursorIndex).toBe(1)
   })
 
   it('triggers the background settlement and candidates', async () => {

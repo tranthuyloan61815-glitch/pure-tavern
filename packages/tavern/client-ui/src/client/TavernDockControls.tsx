@@ -16,6 +16,7 @@ const lastDockRewriteGuidance = new Map<SessionId, string>()
 /** Hero 开局条和输入框 Dock 的共用宿主能力。 */
 export interface TavernDockInjected {
   readonly sessionId: SessionId
+  readonly onOpenSession: (sessionId: SessionId) => void
   readonly sessions: {
     readonly binding: (id: SessionId) => { readonly session: Pick<ISession, 'prompt'> } | undefined
     readonly tavern?: ISessions['tavern'] | undefined
@@ -37,6 +38,7 @@ export interface TavernDockInjected {
 export function TavernHeroOptions({
   sessionId,
   sessions,
+  onOpenSession,
   useSessions,
   useScenarios,
   openStudio,
@@ -76,6 +78,7 @@ export function TavernHeroOptions({
       if (messages.length === 0) throw new Error(t('hero.chatExportEmpty'))
       const res = await sessions.tavern.importClassicChat({ sessionId, format: fmt, messages })
       if (!res.ok) setErrorMsg(res.error.message)
+      else if (res.value.sessionId) onOpenSession(res.value.sessionId)
     } catch (error: unknown) {
       setErrorMsg(error instanceof Error ? error.message : String(error))
     }
@@ -134,7 +137,8 @@ export function TavernHeroOptions({
           <svg width={14} height={14} viewBox="0 0 16 16" fill="none" aria-hidden="true">
             <rect x="2.5" y="2" width="11" height="12" rx="2.2" stroke="currentColor" strokeWidth="1.4" />
             <circle cx="8" cy="6.2" r="1.8" stroke="currentColor" strokeWidth="1.3" />
-            <path d="M5 11.4C5.7 9.9 6.7 9.3 8 9.3C9.3 9.3 10.3 9.9 11 11.4" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+            <path d="M5 11.4C5.7 9.9 6.7 9.3 8 9.3C9.3 9.3 10.3 9.9 11 11.4"
+              stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
           </svg>
           {t('hero.pickCard')}
         </button>
@@ -145,7 +149,8 @@ export function TavernHeroOptions({
             onClick={() => { openCreateScenario() }}
           >
             <svg width={14} height={14} viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <path d="M8 2.4L9.3 6.2L13.1 7.5L9.3 8.8L8 12.6L6.7 8.8L2.9 7.5L6.7 6.2L8 2.4Z" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
+              <path d="M8 2.4L9.3 6.2L13.1 7.5L9.3 8.8L8 12.6L6.7 8.8L2.9 7.5L6.7 6.2L8 2.4Z"
+                stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
             </svg>
             {t('hero.createScenario')}
           </button>
@@ -156,8 +161,10 @@ export function TavernHeroOptions({
           onClick={() => { fileRef.current?.click() }}
         >
           <svg width={14} height={14} viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <path d="M8 2.5V9.5M8 2.5L5.4 5.1M8 2.5L10.6 5.1" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" />
-            <path d="M3 10.5V12C3 12.6 3.5 13 4.1 13H11.9C12.5 13 13 12.6 13 12V10.5" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
+            <path d="M8 2.5V9.5M8 2.5L5.4 5.1M8 2.5L10.6 5.1"
+              stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" />
+            <path d="M3 10.5V12C3 12.6 3.5 13 4.1 13H11.9C12.5 13 13 12.6 13 12V10.5"
+              stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
           </svg>
           {t('hero.importChat')}
         </button>

@@ -119,6 +119,48 @@ describe('Pure Tavern core session events and projections', () => {
     expect(commits[0]?.data).toMatchObject({ targetSeq: floor1.seq, variables: { trust: 42 } })
   })
 
+  it.each([false, true])('分叉只继承各楼层目标候选的编辑、发言人、变量和姿态，显式指定：%s', (explicit) => {
+    const session = Session.create(SessionId('tavern-fork-swipe'))
+    const reply = (text: string) => createAssistantMessage({
+      content: [{ type: 'text', text }], source: { provider: 'mock', model: 'mock' },
+    })
+    const floor = (turn: number) => session.append('assistant/message', {
+      turn, step: 1, message: reply('原文'), stream: [],
+    }, { surfaceOp: 'append' }).seq
+    const first = floor(1)
+    session.append('tavern/swipe-added', {
+      targetSeq: first, swipeIndex: 1, activate: true, turn: 1, step: 1, message: reply('候选一'),
+    })
+    session.append('tavern/swipe-added', {
+      targetSeq: first, swipeIndex: 2, activate: false, turn: 1, step: 1, message: reply('候选二'),
+    })
+    const boundary = floor(2)
+    const selected = explicit ? 1 : 0
+    const overlay = (targetSeq: SessionSeq, swipeIndex: number, text: string) => {
+      session.append('tavern/swipe-selected', { targetSeq, swipeIndex, message: reply(text) })
+      session.append('tavern/message-edited', { targetSeq, swipeIndex, editor: 'user', message: reply(text) })
+      session.append('tavern/floor-speaker', { targetSeq, swipeIndex, cardId: text, cardName: text })
+      session.append('tavern/state-committed', { targetSeq, swipeIndex, variables: { text } })
+      session.append('tavern/posture-updated', { targetSeq, summary: text, characters: [], updatedAt: 1 })
+    }
+    overlay(first, 1, '第一层')
+    overlay(boundary, selected, '第二层')
+    overlay(first, 0, '忽略旧分支')
+    overlay(boundary, 1 - selected, '忽略新分支')
+    overlay(floor(3), 0, '忽略后续楼层')
+    const selection = explicit ? { targetSeq: boundary, swipeIndex: selected, message: reply('指定候选') } : undefined
+    const seed = buildSwipeForkSeed(session.snapshotEvents(), boundary, selection)
+    const expected = ['第一层', '第二层']
+    expect(seed.filter(e => e.type === 'tavern/floor-speaker').map(e => e.data.cardName)).toEqual(expected)
+    expect(seed.filter(e => e.type === 'tavern/state-committed').map(e => e.data.variables)).toEqual(expected.map(text => ({ text })))
+    expect(seed.filter(e => e.type === 'tavern/posture-updated').map(e => e.data.summary)).toEqual(expected)
+    expect(seed.filter(e => e.type === 'tavern/message-edited')).toHaveLength(2)
+    const folded = foldSurface(seed, [...tavernMessageProjections])
+    expect(folded.nodes).toEqual([first, boundary])
+    expect(folded.nodes.map(seq => folded.projectedMessages.get(seq)?.content)).toEqual(expected.map(text => [{ type: 'text', text }]))
+    expect(seed.every((event, index) => event.seq === index)).toBe(true)
+  })
+
   it('supports greeting surface nodes, swipe additions/switching, and in-place edits without external projection registration', () => {
     const session = Session.create(SessionId('tavern-core-1'))
     session.append('tavern/card-bound', {

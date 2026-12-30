@@ -56,16 +56,14 @@ export function TavernQuickStartModal({
   }, [open, cards, selectedCardId])
 
   useEffect(() => {
-    if (!open || !selectedCardId) {
-      setFullCard(null)
-      return
-    }
+    setFullCard(null)
+    setGreetingIndex(0)
+    if (!open || !selectedCardId) return
     let cancelled = false
     void tavernApi.getCard(selectedCardId)
       .then((card) => {
         if (cancelled) return
         setFullCard(card)
-        setGreetingIndex(0)
       })
       .catch((error: unknown) => {
         if (!cancelled) setErrorText(error instanceof Error ? error.message : String(error))
@@ -93,21 +91,23 @@ export function TavernQuickStartModal({
     }
   }
 
+  const activeCard = fullCard !== null && fullCard.cardId === selectedCardId ? fullCard : null
+
   const handleStart = async () => {
     const api = sessions.tavern
     // The button that calls this is disabled on the same condition, and React
     // does not dispatch a click to a disabled button.
     /* v8 ignore next -- the trigger button disables when this guard would return */
-    if (api === undefined || fullCard === null) return
+    if (api === undefined || activeCard === null) return
     setBusy(true)
     setErrorText(null)
     try {
       const res = await api.bindCard({
         sessionId,
-        cardId: fullCard.cardId,
-        cardName: fullCard.name,
-        cardRevisionId: fullCard.cardRevisionId,
-        greetings: fullCard.greetings,
+        cardId: activeCard.cardId,
+        cardName: activeCard.name,
+        cardRevisionId: activeCard.cardRevisionId,
+        greetings: activeCard.greetings,
         initialGreetingIndex: greetingIndex,
         ...(userName.trim() ? { userName: userName.trim() } : {}),
         rebindGreeting: true,
@@ -121,13 +121,13 @@ export function TavernQuickStartModal({
     }
   }
 
-  const greetings = fullCard?.greetings ?? []
+  const greetings = activeCard?.greetings ?? []
   const clampedGreetingIdx = greetings.length === 0 ? 0 : Math.min(greetingIndex, greetings.length - 1)
   const rawPreviewGreeting = greetings[clampedGreetingIdx] ?? ''
-  const previewGreeting = fullCard === null
+  const previewGreeting = activeCard === null
     ? ''
     : stripTavernPreviewMarkup(renderTavernDisplayTemplate(rawPreviewGreeting, {
-      charName: fullCard.name,
+      charName: activeCard.name,
       userName: userName.trim() || t('status.defaultPlayerName'),
     }))
 
@@ -137,7 +137,7 @@ export function TavernQuickStartModal({
       <Button
         type="button"
         variant="primary"
-        disabled={busy || fullCard === null || sessions.tavern === undefined}
+        disabled={busy || activeCard === null || sessions.tavern === undefined}
         onClick={() => { void handleStart() }}
       >
         {t('quickstart.startPlay')}
@@ -217,10 +217,10 @@ export function TavernQuickStartModal({
               </div>
 
               <div className={css.quickStartPreview}>
-                {fullCard !== null && (
+                {activeCard !== null && (
                   <>
                     <div className={css.fieldHeaderRow}>
-                      <strong className={css.quickStartCardTitle}>{fullCard.name}</strong>
+                      <strong className={css.quickStartCardTitle}>{activeCard.name}</strong>
                       {greetings.length > 0 && (
                         <div className={css.row}>
                           <button

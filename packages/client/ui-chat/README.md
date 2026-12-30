@@ -117,6 +117,12 @@ The Settings rows below Work details offer an [independent collapse-timing prefe
 <a id="grouped-rendering"></a>
 ## Grouped rendering
 
+In Pure Tavern, imported player messages keep user bubbles and tools. Bookmarks skip collapsed reasoning and jump to the reply body.
+
+Switching Sessions, floors, or swipes cancels inline edits. Changing cards preserves the edited greeting until you select one again.
+
+Each swipe has its own MVU variables and summary. Unsettled swipes inherit only floor state recorded without a swipe index.
+
 Chat registers its process Group Definition through `uiConversation.groups`. React renders the mixed `node`/`group` root sequence through stable Group and Node seats; group headers subscribe to data separately from member arrays. Settled group titles remain independent of the live-detail preference; only running titles update when that preference changes. [Process-group business rules](src/client/conversation-nodes/README.md#process-grouping) define segmentation and activity summaries.
 
 `groupPart` selects reasoning or response in the Assistant renderer without copying Node payloads. A Tool node owns its preparing, dispatched, and result stages under one callId. Each part has a distinct DOM anchor for reading-position restoration; Turn navigation addresses the original Node key and lands on its first visible part. Group sources, member parents, and keys survive display-mode changes and newly loaded prefixes that extend an intact group. The source Node Store remains the only Node-data owner, and a replaced Builder rebinds keyed subscriptions without remounting seats. Mode changes retain size observers and reuse the Turn-state selector.

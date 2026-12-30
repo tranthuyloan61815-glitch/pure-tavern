@@ -33,6 +33,34 @@ export type GlobalAssetsDirs = {
   readonly quickReplies: string
 }
 
+type GlobalAsset = TavernPreset | TavernWorldInfoBook | TavernRegexRule | TavernThemeRecord | TavernQuickReply
+
+/** 在目录锁内分配标识。同名自动写入沿用原记录，显式标识只能更新自己的记录。 */
+async function resolveGlobalAsset<T extends GlobalAsset>(
+  dir: string,
+  input: Partial<T>,
+  name: string,
+  prefix: string,
+  kind: string,
+): Promise<{ id: string; sourceId: string; existing: T | null }> {
+  if (input.id !== undefined) {
+    const id = safeId(input.id, prefix)
+    const existing = await assertStemFree<T>(dir, id, input.id, kind)
+    return { id, sourceId: existing?.sourceId ?? input.id, existing }
+  }
+  const stem = prefix === 'rx' || prefix === 'qr' ? name : name.toLowerCase().replace(/\s+/g, '-')
+  const base = safeId(stem, prefix)
+  for (let index = 1; ; index++) {
+    const suffix = index === 1 ? '' : `-${index}`
+    const id = base.slice(0, 96 - suffix.length) + suffix
+    const existing = await readJsonSafe<T>(join(dir, `${id}.json`))
+    const sourceId = input.sourceId ?? id
+    if (existing === null) return { id, sourceId, existing }
+    const oldName = 'name' in existing ? existing.name : 'scriptName' in existing ? existing.scriptName : existing.label
+    if (oldName === name && (existing.sourceId ?? existing.id) === sourceId) return { id, sourceId, existing }
+  }
+}
+
 /** Build the built-in default SillyTavern preset used on clean workspaces. */
 export function createBuiltinDefaultPreset(now: number = Date.now()): TavernPreset {
   return {
@@ -215,9 +243,9 @@ export async function upsertPresetInDir(
 ): Promise<TavernPreset> {
   return withFileLock(fileLocks, dirs.presets, async () => {
     const now = Date.now()
-    const id = safeId(input.id ?? input.name.toLowerCase().replace(/\s+/g, '-'), 'preset')
-    await assertStemFree(dirs.presets, id, input.id ?? id, 'preset')
-    const existing = await readJsonSafe<TavernPreset>(join(dirs.presets, `${id}.json`))
+    const { id, sourceId, existing } = await resolveGlobalAsset<TavernPreset>(
+      dirs.presets, input, input.name, 'preset', 'preset',
+    )
     if (input.isDefault) {
       const others = await listPresetsInDir(dirs, listJsonDir)
       for (const other of others) {
@@ -234,7 +262,7 @@ export async function upsertPresetInDir(
       ...base,
       ...input,
       id,
-      sourceId: input.id ?? id,
+      sourceId,
       sampling: { ...base.sampling, ...input.sampling },
       promptOrder: input.promptOrder ?? base.promptOrder,
       prompts: input.prompts ?? base.prompts,
@@ -341,12 +369,12 @@ export async function upsertWorldBookInDir(
 ): Promise<TavernWorldInfoBook> {
   return withFileLock(fileLocks, dirs.worldbooks, async () => {
     const now = Date.now()
-    const id = safeId(input.id ?? input.name.toLowerCase().replace(/\s+/g, '-'), 'wi')
-    await assertStemFree(dirs.worldbooks, id, input.id ?? id, 'world book')
-    const existing = await readJsonSafe<TavernWorldInfoBook>(join(dirs.worldbooks, `${id}.json`))
+    const { id, sourceId, existing } = await resolveGlobalAsset<TavernWorldInfoBook>(
+      dirs.worldbooks, input, input.name, 'wi', 'world book',
+    )
     const next: TavernWorldInfoBook = {
       id,
-      sourceId: input.id ?? id,
+      sourceId,
       name: input.name,
       ...(input.description ?? existing?.description ? { description: input.description ?? existing?.description } : {}),
       enabled: input.enabled ?? existing?.enabled ?? true,
@@ -421,12 +449,12 @@ export async function upsertRegexRuleInDir(
   rule: Partial<TavernRegexRule> & Pick<TavernRegexRule, 'scriptName' | 'findRegex'>,
 ): Promise<TavernRegexRule> {
   return withFileLock(fileLocks, dirs.regex, async () => {
-    const id = safeId(rule.id ?? rule.scriptName, 'rx')
-    await assertStemFree(dirs.regex, id, rule.id ?? id, 'regex rule')
-    const existing = await readJsonSafe<TavernRegexRule>(join(dirs.regex, `${id}.json`))
+    const { id, sourceId, existing } = await resolveGlobalAsset<TavernRegexRule>(
+      dirs.regex, rule, rule.scriptName, 'rx', 'regex rule',
+    )
     const next: TavernRegexRule = {
       id,
-      sourceId: rule.id ?? id,
+      sourceId,
       scriptName: rule.scriptName,
       findRegex: rule.findRegex,
       replaceString: rule.replaceString ?? existing?.replaceString ?? '',
@@ -502,9 +530,9 @@ export async function upsertThemeInDir(
 ): Promise<TavernThemeRecord> {
   return withFileLock(fileLocks, dirs.themes, async () => {
     const now = Date.now()
-    const id = safeId(theme.id ?? theme.name.toLowerCase().replace(/\s+/g, '-'), 'theme')
-    await assertStemFree(dirs.themes, id, theme.id ?? id, 'theme')
-    const existing = await readJsonSafe<TavernThemeRecord>(join(dirs.themes, `${id}.json`))
+    const { id, sourceId, existing } = await resolveGlobalAsset<TavernThemeRecord>(
+      dirs.themes, theme, theme.name, 'theme', 'theme',
+    )
     if (theme.active) {
       for (const other of await listThemesInDir(dirs, listJsonDir)) {
         if (other.id !== id && other.active) {
@@ -517,7 +545,7 @@ export async function upsertThemeInDir(
     }
     const next: TavernThemeRecord = {
       id,
-      sourceId: theme.id ?? id,
+      sourceId,
       name: theme.name,
       active: theme.active ?? existing?.active ?? false,
       mode: theme.mode ?? existing?.mode ?? 'dark',
@@ -584,12 +612,12 @@ export async function upsertQuickReplyInDir(
   qr: Partial<TavernQuickReply> & Pick<TavernQuickReply, 'label' | 'message'>,
 ): Promise<TavernQuickReply> {
   return withFileLock(fileLocks, dirs.quickReplies, async () => {
-    const id = safeId(qr.id ?? qr.label, 'qr')
-    await assertStemFree(dirs.quickReplies, id, qr.id ?? id, 'quick reply')
-    const existing = await readJsonSafe<TavernQuickReply>(join(dirs.quickReplies, `${id}.json`))
+    const { id, sourceId, existing } = await resolveGlobalAsset<TavernQuickReply>(
+      dirs.quickReplies, qr, qr.label, 'qr', 'quick reply',
+    )
     const next: TavernQuickReply = {
       id,
-      sourceId: qr.id ?? id,
+      sourceId,
       label: qr.label,
       message: qr.message,
       executeOnClick: qr.executeOnClick ?? existing?.executeOnClick ?? true,

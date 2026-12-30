@@ -144,7 +144,8 @@ function extractPngCharaText(buf: Uint8Array): string {
       if (zero > 0 && zero + 2 < chunk.length && chunk[zero + 1] === 0) {
         const keyword = Buffer.from(chunk.subarray(0, zero)).toString('latin1').toLowerCase()
         if (keyword === 'chara' || keyword === 'ccv3') {
-          candidates.set(keyword, Buffer.from(safeInflate(chunk.subarray(zero + 2), MAX_CARD_JSON_BYTES, false, 'PNG zTXt chunk')).toString('utf8'))
+          const inflated = safeInflate(chunk.subarray(zero + 2), MAX_CARD_JSON_BYTES, false, 'PNG zTXt chunk')
+          candidates.set(keyword, Buffer.from(inflated).toString('utf8'))
         }
       }
     } else if (type === 'iTXt') {

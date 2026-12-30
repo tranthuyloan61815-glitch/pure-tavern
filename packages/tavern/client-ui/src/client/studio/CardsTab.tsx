@@ -10,6 +10,7 @@ import { CardEmbeddedBookSection } from './CardEmbeddedBookSection.tsx'
 
 export interface CardsTabProps {
   readonly sessionId: SessionId
+  readonly onOpenSession: (sessionId: SessionId) => void
   readonly sessions: { readonly tavern?: ISessions['tavern'] | undefined }
   readonly cards: readonly TavernCardSummary[]
   readonly t: TranslateNS<typeof TAVERN_UI_NS>
@@ -118,7 +119,7 @@ async function toPngBytes(file: File): Promise<Uint8Array> {
 /** 角色卡图库、新建、头像更换、PNG/JSON/CHARX 导入导出、搜索筛选与会话绑定页签。 */
 export function CardsTab({
   sessionId, sessions, cards, t, onReload, onStatus, onError,
-  focusCardId, onQuoteResource, autoRefreshToken,
+  focusCardId, onQuoteResource, autoRefreshToken, onOpenSession,
 }: CardsTabProps): ReactNode {
   const cardInputRef = useRef<HTMLInputElement | null>(null)
   const chatInputRef = useRef<HTMLInputElement | null>(null)
@@ -357,6 +358,7 @@ export function CardsTab({
       })
       if (!res.ok) throw new Error(res.error.message)
       onStatus(t('studio.chatImported', { count: String(res.value.importedCount) }))
+      if (res.value.sessionId) onOpenSession(res.value.sessionId)
     } catch (error: unknown) {
       onError(error instanceof Error ? error.message : String(error))
     } finally {

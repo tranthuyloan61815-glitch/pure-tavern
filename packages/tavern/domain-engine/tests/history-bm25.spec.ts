@@ -152,6 +152,38 @@ describe('TavernHistoryBm25Index', () => {
 })
 
 describe('getOrBuildBm25Index', () => {
+  it('回滚后以相同序号重写楼层时，显式槽位只保留新剧情', () => {
+    const original = { seq: 7, floor: 1, role: 'assistant', text: 'alpha secret' } as const
+    const before = getOrBuildBm25Index('sess:7:1', [original], 'route:sess')
+    const rewritten = { ...original, text: 'bravo rewritten' }
+    const after = getOrBuildBm25Index('sess:7:1', [rewritten], 'route:sess')
+    expect(after.search({ query: 'alpha' })).toEqual([])
+    expect(after.search({ query: 'bravo' })).toMatchObject([{ floor: 1, snippet: 'bravo rewritten' }])
+    expect(getOrBuildBm25Index('sess:7:1', [{ ...rewritten }], 'route:sess')).toBe(after)
+    expect(getOrBuildBm25Index('sess:7:1', [original], 'route:sess')).not.toBe(before)
+  })
+
+  it('自动推导槽位时也能识别中间楼层的等长改写和角色变化', () => {
+    const docs = [doc(1, '序章'), doc(2, '旧城'), doc(3, '午后'), doc(4, '归途'), doc(5, '终章')]
+    const key = 'auto:sess:10:5'
+    getOrBuildBm25Index(key, docs)
+    docs[1] = doc(2, '新镇')
+    const rewritten = getOrBuildBm25Index(key, docs)
+    expect(rewritten.search({ query: '旧城' })).toEqual([])
+    expect(rewritten.search({ query: '新镇' })).toMatchObject([{ floor: 2 }])
+    docs[1] = doc(2, '新镇', 'user')
+    expect(getOrBuildBm25Index(key, docs).search({ query: '新镇', role: 'user' })).toMatchObject([{ floor: 2 }])
+  })
+
+  it('显式槽位可以替换不同键的旧索引，并隔离其他槽位', () => {
+    const docs = [doc(1, '旧城')]
+    const old = getOrBuildBm25Index('old', docs, 'route:sess')
+    const other = getOrBuildBm25Index('old', docs, 'auto:sess')
+    getOrBuildBm25Index('new', [doc(1, '新城')], 'route:sess')
+    expect(getOrBuildBm25Index('old', docs, 'route:sess')).not.toBe(old)
+    expect(getOrBuildBm25Index('old', docs, 'auto:sess')).toBe(other)
+  })
+
   it('reuses the cached index for the same key and rebuilds after clearing', () => {
     const docs = [doc(1, '血月升起')]
     const first = getOrBuildBm25Index('sess:1:2', docs)

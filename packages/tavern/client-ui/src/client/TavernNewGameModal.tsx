@@ -178,16 +178,14 @@ export function TavernNewGameOverlay({
   }, [open, cards])
 
   useEffect(() => {
-    if (!open || !selectedCardId) {
-      setFullCard(null)
-      return
-    }
+    setFullCard(null)
+    setGreetingIndex(0)
+    if (!open || !selectedCardId) return
     let cancelled = false
     void tavernApi.getCard(selectedCardId)
       .then((card) => {
         if (cancelled) return
         setFullCard(card)
-        setGreetingIndex(0)
       })
       .catch((error: unknown) => {
         if (!cancelled) setErrorText(error instanceof Error ? error.message : String(error))
@@ -229,19 +227,20 @@ export function TavernNewGameOverlay({
   }
 
   const selectedScenario = scenarioEntries.find(s => s.workspaceId === selectedWsId)
+  const activeCard = fullCard !== null && fullCard.cardId === selectedCardId ? fullCard : null
   const cardsById = useMemo(() => new Map(cards.map(c => [c.cardId, c])), [cards])
   const cardQuery = cardSearch.trim().toLowerCase()
   const filteredCards = cardQuery === ''
     ? cards
     : cards.filter(card => [card.name, card.creator, ...card.tags]
       .some(value => value.toLowerCase().includes(cardQuery)))
-  const greetings = fullCard?.greetings ?? []
+  const greetings = activeCard?.greetings ?? []
   const clampedGreetingIdx = greetings.length === 0 ? 0 : Math.min(greetingIndex, greetings.length - 1)
   const rawPreviewGreeting = greetings[clampedGreetingIdx] ?? ''
-  const previewGreeting = fullCard === null
+  const previewGreeting = activeCard === null
     ? ''
     : stripTavernPreviewMarkup(renderTavernDisplayTemplate(rawPreviewGreeting, {
-      charName: fullCard.name,
+      charName: activeCard.name,
       userName: userName.trim() || t('status.defaultPlayerName'),
     }))
 
@@ -265,10 +264,10 @@ export function TavernNewGameOverlay({
           <Button
             type="button"
             variant="primary"
-            disabled={busy || fullCard === null || sessions.tavern === undefined}
+            disabled={busy || activeCard === null || sessions.tavern === undefined}
             onClick={() => {
-              if (fullCard !== null) {
-                void runStart(() => onStartCard(fullCard, clampedGreetingIdx, userName.trim() || t('status.defaultPlayerName')))
+              if (activeCard !== null) {
+                void runStart(() => onStartCard(activeCard, clampedGreetingIdx, userName.trim() || t('status.defaultPlayerName')))
               }
             }}
           >
@@ -450,10 +449,10 @@ export function TavernNewGameOverlay({
                   )}
                 </div>
                 <div className={css.quickStartPreview}>
-                  {fullCard !== null && (
+                  {activeCard !== null && (
                     <>
                       <div className={css.fieldHeaderRow}>
-                        <strong className={css.quickStartCardTitle}>{fullCard.name}</strong>
+                        <strong className={css.quickStartCardTitle}>{activeCard.name}</strong>
                         {greetings.length > 0 && (
                           <div className={css.row} style={{ flexWrap: 'nowrap', flexShrink: 0 }}>
                             <button

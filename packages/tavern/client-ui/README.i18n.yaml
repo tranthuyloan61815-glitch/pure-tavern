@@ -18,26 +18,26 @@
   en: 9af82e01529bef5a
   zh: b5f63bae8c89af37
 /deepseek-ai-dsh-tavern-client-ui/use-this-package/occupied-slots:
-  en: 700c0d252905f3ee
-  zh: 9992f807b827084a
+  en: 08f721ac0f58531b
+  zh: 31dfc8ba3d516e21
 /deepseek-ai-dsh-tavern-client-ui/use-this-package/start-a-session:
   en: 330a7dde8a8bb1fd
   zh: ab3214dd01a9a087
 /deepseek-ai-dsh-tavern-client-ui/use-this-package/edit-assets-and-session-state:
-  en: 68cc97b2d01f66d5
-  zh: 6f83a24f09dc83f6
+  en: fa079a196805e8da
+  zh: 965bcc3af7c3f457
 /deepseek-ai-dsh-tavern-client-ui/understand-the-implementation:
   en: ee4615a04fa6503d
   zh: ee2c5fb2204a43cf
 /deepseek-ai-dsh-tavern-client-ui/understand-the-implementation/source-map:
-  en: 3d19c1a9666639a6
-  zh: 9e46aeb5a3356567
+  en: 86ca33e1d6b46cda
+  zh: b8a1806d499c3b5d
 /deepseek-ai-dsh-tavern-client-ui/understand-the-implementation/data-flow:
-  en: 6160912b16d99878
-  zh: e1002483ff534a51
+  en: 2406ceb589d0cedc
+  zh: 876bba77a13bf208
 /deepseek-ai-dsh-tavern-client-ui/understand-the-implementation/localization:
-  en: 5429408159c71d59
-  zh: 4b35943846b12ed0
+  en: cfdd8006774e1a40
+  zh: 879d9d6c36fcad4e
 /deepseek-ai-dsh-tavern-client-ui/model-experience:
   en: 20b4df713d9eabaa
   zh: fb79fea7cf28eebd
@@ -45,5 +45,5 @@
   en: e06cc1b305b45089
   zh: 3c6fc28d90717409
 /deepseek-ai-dsh-tavern-client-ui/known-limitations-and-deferred-work:
-  en: 7cea199b7cac5cbe
-  zh: ee66f3fb019bbc56
+  en: 7590ba176a8cd4d3
+  zh: ddad4a33c394bccb

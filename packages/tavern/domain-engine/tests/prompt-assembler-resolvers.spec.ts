@@ -275,7 +275,7 @@ describe('findLatestAssistantFloor', () => {
     })
 
     const edited = ev(3, 'tavern/message-edited', {
-      targetSeq: 1, swipeIndex: 0, message: assistantMsg('修订'),
+      targetSeq: 1, swipeIndex: 2, message: assistantMsg('修订'),
     })
     expect(findLatestAssistantFloor([greeting, edited])?.text).toBe('修订')
 

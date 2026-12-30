@@ -170,6 +170,15 @@ describe('SessionController pure-tavern commands e2e', () => {
       [{ type: 'text', text: 'Alt swipe: Elena pours mulled wine. Then she smiles warmly.' }],
     ])
 
+    // 重生成及编辑发生在原楼层后，仍能从该楼层分叉到编辑过的候选。
+    await commands.editMessage({ sessionId: sid, targetSeq: assistFloor.seq, swipeIndex: 1, text: '修订后的热酒' })
+    const revised = await commands.forkAtSwipe({
+      sessionId: sid,
+      atSeq: assistFloor.seq,
+      swipeSelection: { targetSeq: assistFloor.seq, swipeIndex: 1 },
+    })
+    expect(ctx.sessions.get(revised.sessionId)?.deriveMessages().at(-1)?.content).toEqual([{ type: 'text', text: '修订后的热酒' }])
+
     // 无损导入经典记录并创建带多候选 Swipe 的会话
     const imported = await commands.importClassicChat({
       cwd: join(root, 'work'),
@@ -377,6 +386,36 @@ describe('SessionController pure-tavern commands e2e', () => {
     expect(session.deriveMessages()[0]!.content).toEqual([{ type: 'text', text: 'B greeting 1' }])
     await commands.selectSwipe({ sessionId: sid, targetSeq: second.greetingSeq!, swipeIndex: 0 })
     expect(session.deriveMessages()[0]!.content).toEqual([{ type: 'text', text: 'B greeting 0' }])
+  })
+
+  it('换到开场白更少的卡后不能切回原卡的初始候选', async () => {
+    const { sessionId } = await commands.create({ cwd: join(root, 'work') })
+    const first = await commands.bindCard({
+      sessionId, cardId: 'a', cardName: '甲', greetings: ['甲一', '甲二'], initialGreetingIndex: 1,
+    })
+    await commands.bindCard({ sessionId, cardId: 'b', cardName: '乙', greetings: ['乙一'], rebindGreeting: true })
+    const targetSeq = first.greetingSeq
+    if (targetSeq === undefined) throw new Error('缺少开场白')
+    await expect(commands.selectSwipe({ sessionId, targetSeq, swipeIndex: 1 })).rejects.toThrow(/does not exist/)
+    expect(ctx.sessions.get(sessionId)?.deriveMessages()[0]?.content).toEqual([{ type: 'text', text: '乙一' }])
+  })
+
+  it('换卡重生成从新卡开场白数量起算，忽略旧卡生成的候选', async () => {
+    const { sessionId } = await commands.create({ cwd: join(root, 'work') })
+    const first = await commands.bindCard({ sessionId, cardId: 'a', cardName: '甲', greetings: ['甲一', '甲二'] })
+    const targetSeq = first.greetingSeq
+    if (targetSeq === undefined) throw new Error('缺少开场白')
+    await commands.regenerateSwipe({ sessionId, targetSeq })
+    await ctx.agents.get(sessionId)?.whenIdle()
+    await commands.bindCard({ sessionId, cardId: 'c', cardName: '丙', greetings: ['一', '二', '三', '四'], rebindGreeting: true })
+    const larger = await commands.regenerateSwipe({ sessionId, targetSeq })
+    await ctx.agents.get(sessionId)?.whenIdle()
+    expect(larger.swipeIndex).toBe(4)
+    await commands.bindCard({ sessionId, cardId: 'b', cardName: '乙', greetings: ['乙一'], rebindGreeting: true })
+    const smaller = await commands.regenerateSwipe({ sessionId, targetSeq })
+    await ctx.agents.get(sessionId)?.whenIdle()
+    expect(smaller.swipeIndex).toBe(1)
+    expect(agentErrors).toEqual([])
   })
 
   it('rejects a command whose target floor or swipe does not exist', async () => {

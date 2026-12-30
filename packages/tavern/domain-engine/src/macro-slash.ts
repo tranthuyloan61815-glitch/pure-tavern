@@ -732,7 +732,8 @@ export function executeSlashCommand(
       const res = rollDiceExpr(arg || '1d20')
       const critTag = res.crit === 'critical_success' ? ' [CRITICAL]' : res.crit === 'critical_fail' ? ' [FUMBLE]' : ''
       pipe = String(res.total)
-      outputs.push(`🎲 ${res.expr} = [${res.rolls.join(', ')}]${res.mod !== 0 ? (res.mod > 0 ? ` + ${res.mod}` : ` - ${Math.abs(res.mod)}`) : ''} -> **${res.total}**${critTag}`)
+      const modifier = res.mod === 0 ? '' : ` ${res.mod > 0 ? '+' : '-'} ${Math.abs(res.mod)}`
+      outputs.push(`🎲 ${res.expr} = [${res.rolls.join(', ')}]${modifier} -> **${res.total}**${critTag}`)
     } else if (cmd === 'setvar') {
       const kv = /^([^\s=]+)\s*=\s*([\s\S]+)$/u.exec(arg)
       if (kv !== null) {

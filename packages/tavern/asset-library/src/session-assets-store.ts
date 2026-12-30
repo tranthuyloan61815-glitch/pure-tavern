@@ -41,6 +41,8 @@ export type BookmarkInput =
 
 /** Patch payload for updating per-session configuration (`null` clears optional sections). */
 export interface SessionConfigPatch {
+  /** 仅当锁内读到的下一位发言人仍是本次已使用的角色时才清除指定。 */
+  readonly consumeNextSpeakerCardId?: string
   readonly authorsNote?: { readonly [K in keyof TavernAuthorsNote]?: TavernAuthorsNote[K] | undefined } | null | undefined
   readonly contextBudget?: { readonly [K in keyof TavernContextBudget]?: TavernContextBudget[K] | undefined } | null | undefined
   readonly groupConfig?: { readonly [K in keyof TavernGroupConfig]?: TavernGroupConfig[K] | undefined } | null | undefined
@@ -191,6 +193,34 @@ export async function upsertCastMemberInDir(
       sessionId,
       updatedAt: now,
     }
+    await atomicWriteFile(filePath, JSON.stringify(replaceOrAppend(all, idx, next), null, 2))
+    return next
+  })
+}
+
+/**
+ * 在演员表写锁内合并已有角色的增量修改。
+ * @param dirs - 会话资产目录。
+ * @param fileLocks - 存储实例的文件锁。
+ * @param sessionId - 会话标识。
+ * @param memberId - 已保存的角色标识。
+ * @param updater - 基于锁内最新档案同步计算新值。
+ * @returns 更新后的档案，角色已删除时返回 null。
+ */
+export async function patchCastMemberInDir(
+  dirs: SessionAssetDirs,
+  fileLocks: FileLocks,
+  sessionId: string,
+  memberId: string,
+  updater: (current: TavernCastMember) => TavernCastMember,
+): Promise<TavernCastMember | null> {
+  const filePath = join(dirs.cast, `${safeId(sessionId)}.json`)
+  return withFileLock(fileLocks, filePath, async () => {
+    const all = await listCastInDir(dirs, sessionId)
+    const idx = all.findIndex(member => member.id === memberId)
+    const current = all[idx]
+    if (current === undefined) return null
+    const next = { ...updater(current), id: current.id, sessionId, updatedAt: Date.now() }
     await atomicWriteFile(filePath, JSON.stringify(replaceOrAppend(all, idx, next), null, 2))
     return next
   })
@@ -519,9 +549,10 @@ export async function updateSessionConfigInDir(
           talkativenessByCardId[k.trim()] = Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0.5
         }
       }
-      const nextSpeaker = patch.groupConfig.nextSpeakerCardId !== undefined
+      let nextSpeaker = patch.groupConfig.nextSpeakerCardId !== undefined
         ? patch.groupConfig.nextSpeakerCardId
         : baseGroup.nextSpeakerCardId
+      if (patch.consumeNextSpeakerCardId !== undefined && nextSpeaker === patch.consumeNextSpeakerCardId) nextSpeaker = null
       const lastSpeaker = patch.groupConfig.lastSpeakerCardId !== undefined
         ? patch.groupConfig.lastSpeakerCardId
         : baseGroup.lastSpeakerCardId

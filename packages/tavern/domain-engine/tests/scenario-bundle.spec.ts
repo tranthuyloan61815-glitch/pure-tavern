@@ -171,6 +171,34 @@ async function seedScenario(store: TavernAssetStore) {
 }
 
 describe('scenario bundles', () => {
+  it('重复导入剧本时保留同内容角色卡的本地修改', async () => {
+    const store = await makeStore()
+    const { scenario } = await seedScenario(store)
+    const bundle = await buildScenarioBundle(store, scenario)
+    const data = { ...cardData(), name: 'Aria' }
+    const buf = Buffer.from(JSON.stringify({ spec: 'chara_card_v2', spec_version: '2.0', data }))
+    const local = await store.importCardBuffer(buf, 'Aria.json')
+    await store.updateCard(local.cardId, { description: '本地修改' })
+    const incoming = { ...bundle, card: { name: data.name, data } }
+    const first = await importScenarioBundleAssets(store, incoming, 'ws1')
+    const second = await importScenarioBundleAssets(store, incoming, 'ws2')
+    expect((await store.getCard(local.cardId))?.data.description).toBe('本地修改')
+    expect(new Set([local.cardId, first.defaultCardId, second.defaultCardId]).size).toBe(3)
+  })
+
+  it('拒绝末字节错误的 PNG 签名，校验失败不写入任何卡片和世界书', async () => {
+    const source = await makeStore()
+    const { scenario } = await seedScenario(source)
+    const bundle = await buildScenarioBundle(source, scenario)
+    const invalid = Buffer.from(PNG_AVATAR)
+    invalid[7] = 0
+    const card = { name: cardData().name, data: cardData(), avatarBase64: invalid.toString('base64') }
+    const target = await makeStore()
+    await expect(importScenarioBundleAssets(target, { ...bundle, card }, 'ws')).rejects.toThrow(/PNG/)
+    expect(await target.listCards()).toEqual([])
+    expect(await target.listWorldBooks()).toEqual([])
+  })
+
   it('round-trips every linked asset, avatar, worldbook entry, script chunks/cursor, and scenario skill', async () => {
     const source = await makeStore()
     const seeded = await seedScenario(source)
@@ -268,6 +296,15 @@ describe('scenario bundles', () => {
 })
 
 describe('global library backup', () => {
+  it('恢复已确认档案时同时保留尚未确认的独立草稿', async () => {
+    const source = await makeStore()
+    await source.updateUserProfile({ draftText: '已确认', confirm: true })
+    await source.updateUserProfile({ draftText: '新草稿' })
+    const target = await makeStore()
+    await importLibraryBackup(target, await exportLibraryBackup(source))
+    expect(await target.getUserProfile()).toMatchObject({ confirmedText: '已确认', draftText: '新草稿', version: 1 })
+  })
+
   it('round-trips all library categories into a fresh store without deleting existing assets', async () => {
     const source = await makeStore()
     await source.upsertPreset({

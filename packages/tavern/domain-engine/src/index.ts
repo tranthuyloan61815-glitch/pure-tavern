@@ -41,6 +41,7 @@ import {
   resolveSessionTavernAssets,
 } from './prompt-assembler.ts'
 import { TavernBackgroundRunner } from './background-runner.ts'
+import { findLatestAssistantRevision } from './session-state.ts'
 import { ensureCardsSeededInCast } from './cast-profile.ts'
 import { ConfigSchema, type Config } from './config.ts'
 import { ROLEPLAY_AGENT_PRESET_ID, SCENARIO_CREATOR_PRESET_ID } from './preset-ids.ts'
@@ -238,7 +239,7 @@ export class TavernDomainService extends Service {
       if (resolveSessionAgentPreset(ctx, agent.session) === SCENARIO_CREATOR_PRESET_ID) return
       // oxlint-disable-next-line typescript/no-deprecated -- 回合结束前结算 MVU 内联变量命令并触发后台任务
       const events = agent.session.snapshotEvents()
-      const floor = findLatestAssistantFloor(events)
+      const floor = findLatestAssistantRevision(events)
       // The loop dispatches this hook after appending the turn's assistant floor,
       // so a turn that reached it always has one with text.
       /* v8 ignore next -- a turn that stops always appended its floor */
@@ -291,10 +292,10 @@ export class TavernDomainService extends Service {
         }
       }
 
-      // 若本局绑定了长篇剧本且为正向新楼层完成，自动将剧本游标推进一步。
-      // A swipe turn leaves a floor whose swipe index is not zero, so only the
-      // forward version advances the cursor.
-      if (floor.swipeIndex === 0) {
+      // 仅本回合新增的助手楼层消耗剧本段落，原地续写也可能使用第零个候选。
+      const origin = events[floor.targetSeq]
+      if (origin?.type === 'assistant/message' && origin.surfaceOp === 'append'
+        && origin.data.turn === turn && floor.revisionSeq === origin.seq) {
         const activeScript = scenario?.scriptId
           ? await ctx.tavernAssets.store.getScript(scenario.scriptId)
           : bound?.data.cardId
@@ -319,8 +320,8 @@ export class TavernDomainService extends Service {
         await ctx.tavernAssets.store.updateSessionConfig(agent.session.id, {
           groupConfig: {
             lastSpeakerCardId: pendingSpeaker.speakerCardId,
-            ...(pendingSpeaker.usedManualOverride ? { nextSpeakerCardId: null } : {}),
           },
+          ...(pendingSpeaker.usedManualOverride ? { consumeNextSpeakerCardId: pendingSpeaker.speakerCardId } : {}),
         })
       }
 

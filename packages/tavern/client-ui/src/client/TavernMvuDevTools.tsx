@@ -62,14 +62,17 @@ export const TavernMvuDevTools = memo(function TavernMvuDevTools({
   const [scriptInput, setScriptInput] = useState('')
   const [localLoading, setLocalLoading] = useState(false)
   const activeSessionRef = useRef(sessionId)
+  const previewReqSeqRef = useRef(0)
   activeSessionRef.current = sessionId
   const busy = disabled || localLoading
 
   useEffect(() => {
     setPromptPreview(null)
     setPromptModalOpen(false)
+    setPromptFullLoading(false)
     setSlashOutput(null)
     setPreviewDraft('')
+    return () => { previewReqSeqRef.current += 1 }
   }, [sessionId])
 
   useEffect(() => {
@@ -117,19 +120,22 @@ export const TavernMvuDevTools = memo(function TavernMvuDevTools({
     }
   }
 
-  const loadFullPromptPreview = async (): Promise<void> => {
-    const targetSession = sessionId
-    setPromptFullLoading(true)
+  const loadPromptPreview = async (mode: 'summary' | 'full'): Promise<void> => {
+    const requestSeq = ++previewReqSeqRef.current
+    const isCurrent = () => activeSessionRef.current === sessionId && previewReqSeqRef.current === requestSeq
+    if (mode === 'full') setPromptFullLoading(true)
     try {
-      const next = await tavernApi.getPromptPreview(targetSession, previewDraft, 0)
-      if (activeSessionRef.current !== targetSession) return
+      const next = mode === 'full'
+        ? await tavernApi.getPromptPreview(sessionId, previewDraft, 0)
+        : await tavernApi.getPromptPreview(sessionId, previewDraft)
+      if (!isCurrent()) return
       setPromptPreview(next)
-      setPromptModalOpen(true)
+      if (mode === 'full') setPromptModalOpen(true)
     } catch (error: unknown) {
-      if (activeSessionRef.current !== targetSession) return
+      if (!isCurrent()) return
       onError(error instanceof Error ? error.message : String(error))
     } finally {
-      if (activeSessionRef.current === targetSession) setPromptFullLoading(false)
+      if (mode === 'full' && isCurrent()) setPromptFullLoading(false)
     }
   }
 
@@ -151,19 +157,8 @@ export const TavernMvuDevTools = memo(function TavernMvuDevTools({
             <button
               type="button"
               className={css.btn}
-              disabled={busy}
-              onClick={() => {
-                const targetSession = sessionId
-                void tavernApi.getPromptPreview(targetSession, previewDraft)
-                  .then((next) => {
-                    if (activeSessionRef.current !== targetSession) return
-                    setPromptPreview(next)
-                  })
-                  .catch((e: unknown) => {
-                    if (activeSessionRef.current !== targetSession) return
-                    onError(e instanceof Error ? e.message : String(e))
-                  })
-              }}
+              disabled={busy || promptFullLoading || promptModalOpen}
+              onClick={() => { void loadPromptPreview('summary') }}
             >
               {t('status.promptPreviewBtn')}
             </button>
@@ -177,7 +172,7 @@ export const TavernMvuDevTools = memo(function TavernMvuDevTools({
                   type="button"
                   className={css.btn}
                   disabled={promptFullLoading}
-                  onClick={() => { void loadFullPromptPreview() }}
+                  onClick={() => { void loadPromptPreview('full') }}
                 >
                   {t('status.promptInspectFull')}
                 </button>

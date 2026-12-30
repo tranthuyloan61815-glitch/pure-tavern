@@ -39,7 +39,9 @@ kind: "package-reference"
 
 ### 导入角色卡
 
-`parseCharacterCardBuffer(buf, filename)` 接受 PNG、JSON 与 CHARX 字节，返回规范化的 `TavernParsedCard`，对 CHARX 还返回解出的头像 PNG。`store.importCardBuffer(buf, filename, explicitCardId?)` 把它持久化。未显式给 id 的角色卡命名为 `<slug>-<revision digest>`；显式 id 会取代该推导。
+`parseCharacterCardBuffer(buf, filename)` 解析 PNG、JSON 与 CHARX 字节，返回规范化的 `TavernParsedCard`，对 CHARX 还返回解出的头像 PNG。
+
+`store.importCardBuffer(buf, filename, { cardId })` 指定存储标识，也兼容第三个参数直接传字符串。省略标识时，名称前缀最多占 89 个字符，加上连字符与 6 位摘要后不超过 96 个字符。
 
 ```text
 const { card, avatarBuffer } = parseCharacterCardBuffer(buf, 'vesper.charx')
@@ -49,6 +51,10 @@ const record = await ctx.tavernAssets.store.importCardBuffer(buf, 'vesper.charx'
 `cardRevisionId` 是对规范化后的 `spec`、`specVersion`、`data` 与头像字节取的 SHA-256 前缀，因此同一个文件总是产生同一个 revision，而重新导出的角色卡会产生另一个。
 
 ### 读写资产
+
+世界书、预设、正则、主题和快捷回复未指定标识时，名称不同但文件名相同的记录会自动加序号区分。编辑时可以直接使用返回的 `id`；不同外部标识映射到同一文件时会拒绝覆盖。
+
+`patchCastMember` 在演员表文件锁内合并修改；若角色已删除则返回 `null`。
 
 store 为每种资产提供一次读与一次写，全部异步且限定在目录范围内：
 

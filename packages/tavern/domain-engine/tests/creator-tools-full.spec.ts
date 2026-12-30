@@ -164,7 +164,7 @@ describe('tavern_list_assets', () => {
     ])
     expect(Array.isArray(summary['cards'])).toBe(true)
     // The builtin preset is seeded on startup.
-    expect((summary['presets'] as unknown[]).length).toBeGreaterThan(0)
+    expect(summary['presets']).toEqual(expect.arrayContaining([expect.anything()]))
   })
 
   it('requires an id for every non-summary detail kind', async () => {

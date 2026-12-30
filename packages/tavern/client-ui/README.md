@@ -52,10 +52,17 @@ The two right-hand tabs register a keyed title slot alongside each tab, and the 
 
 ### Edit assets and session state
 
+When you import a classic chat from the start screen or Studio, the browser opens the session returned by the server.
+
+If ongoing guides fail to load, the status panel keeps the last list it loaded for this session.
+
+Select **Refresh** to retry. You can add, toggle, or delete guides again once the list loads.
+
 `TavernStudioPanel` hosts five tabs: cards, presets, World Info and regex, story and cast, and profile and theme. Presets can be created, edited, and deleted; the preset form covers the main and jailbreak prompts, penalties, stop strings, and World Info depth. World Info books can be expanded to edit or delete individual entries, and regex rules can be edited with placement and stage flags. Story scripts can be renamed and deleted, memories can be edited with their kind and pin flag, and cast members expose all nine fields with delete support. Themes can be edited and deleted; deleting the active theme also clears the variables and stylesheet it applied. Cards can be edited in place: the inline editor covers name, creator, tags, greetings (one per line), description, personality, scenario, system prompt, post-history instructions, message examples and creator notes, and saves through `PATCH /api/tavern/cards/:id`. `TavernMvuPanel` edits the player name, the behavior toggles, the injection mode and its four switches, the background settlement model (picked from the session model directory when available), ongoing guides, and MVU variables, and it exports the story as Markdown.
 
 Additional studio and status tools: cards can be created from scratch (`POST /api/tavern/cards`), searched and tag-filtered, given a new PNG avatar (`POST /api/tavern/cards/:id/avatar`; JPEG/WebP uploads are converted in the browser), exported as V2 JSON (`GET /api/tavern/cards/:id/export`), and edited in a wide two-column modal. Presets and World Info books import and export JSON (SillyTavern numeric `position` codes `0`–`6` and numeric roles `0`–`2` are mapped; importing over an existing book's name asks before overwriting and otherwise saves a fresh copy). The preset tab also provides a visual prompt-block manager. Script chunks can be edited and cursors jumped per chunk. The Visual Theme Workshop saves `--tavern-*` variables (accent, quote color, narrative font, `--tavern-bubble-radius`, backdrop image/blur/opacity) and calls `ctx.theme.setTheme` with the theme's `mode` so light/dark base palettes switch together. `TavernMvuPanel` adds story-floor search (`GET /api/tavern/sessions/:id/history-search`), meter bars restricted to 0–100 gauge-named variables, and full outbound prompt inspection (`previewLimit=0`, whereas the summary endpoint defaults to 20,000 characters per message). Session settings `PATCH`/`PUT` now returns HTTP 400 for invalid field values instead of ignoring them. Client metadata refresh on session completion only runs for `scenario-creator` sessions, and chat banner/greeting nodes display card avatars.
 
+<a id="understand-the-implementation"></a>
 ## Understand the implementation
 
 ### Source map
@@ -77,21 +84,32 @@ Additional studio and status tools: cards can be created from scratch (`POST /ap
 | [`src/client/TavernScenarioModal.tsx`](src/client/TavernScenarioModal.tsx) | Scenario create and edit dialogs |
 | [`src/client/TavernQuickStartModal.tsx`](src/client/TavernQuickStartModal.tsx) | Card, greeting, and player-name quick start |
 | [`src/client/TavernMvuPanel.tsx`](src/client/TavernMvuPanel.tsx) | Live MVU Status HUD (`MvuVariableTree`, `TavernSceneRadar`, `TavernScriptProgressCard`, `TavernMvuExtras`) |
+| [`src/client/mvu-polling.ts`](src/client/mvu-polling.ts) | Polls the MVU panel while settlement or candidate generation is running |
 | [`src/client/TavernMvuDevTools.tsx`](src/client/TavernMvuDevTools.tsx) | Developer prompt preview modal, manual MVU script and STscript runner (extracted from `TavernMvuPanel.tsx`) |
 | [`src/client/TavernRightGuide.tsx`](src/client/TavernRightGuide.tsx) | Pure Tavern right-sidebar 6-tool hub and quick actions |
 | [`src/client/TavernSessionHeaderActions.tsx`](src/client/TavernSessionHeaderActions.tsx) | Conversation header status & export buttons |
 | [`src/client/TavernDockControls.tsx`](src/client/TavernDockControls.tsx) | Hero options, action candidates, quick replies, and inline rewrite |
 | [`src/client/TavernStudioPanel.tsx`](src/client/TavernStudioPanel.tsx) | Studio tab host and `TavernSandboxCard` read-only evaluator |
 | [`src/client/studio/`](src/client/studio) | Five studio tabs, Prompt Inspector, Writing Skills, `CardEmbeddedBookSection.tsx` (embedded character book editor & promote-to-global), and `ThemeVisualWorkshop.tsx` (curated backend theme presets, Novel Reader Mode, localized atmosphere presets) |
+| [`src/client/studio/StoryScriptsSection.tsx`](src/client/studio/StoryScriptsSection.tsx) | Script import, chunk editor and cursor jumps |
 
 ### Data flow
 
-`createSnapshotStore` handles live in `apply` and reach components through the inject `hooks` compartment. The dock polls `GET /api/tavern/sessions/:id/background` around turn boundaries to pick up candidates. `TavernMvuPanel` automatically refreshes whenever a session transitions from running to idle and runs a bounded refresh while background MVU settlement is `running`. MVU timeline/revert, named bookmarks, and context budget/auto-recall load lazily when their collapsible sections are opened.
+`apply` passes `createSnapshotStore` handles to components through the injected `hooks`.
+
+The dock polls `GET /api/tavern/sessions/:id/background` for action candidates around turn boundaries.
+
+`TavernMvuPanel` refreshes when a session goes idle. It waits 1.5 seconds between reads and makes at most 15 follow-up reads per refresh.
+
+A new refresh replaces the previous poll. Switching sessions or unmounting the panel stops further polls.
+
+The MVU timeline and rollback, named bookmarks, context budget and auto-recall load only when you expand their sections.
 
 ### Localization
 
 `locales.ts` re-exports eight dedicated locale dictionaries under `locales/{zh,en,ja,es,fr,de,ru,pt}.ts`. Chinese (`zh.ts`) is the key source of truth; the other seven locales are strictly typed against it and verified by `pnpm run check:i18n` for single-brace ICU placeholder parity.
 
+<a id="model-experience"></a>
 ## Model Experience
 
 None, as the panels render and edit roleplay assets and session state in the browser and register no prompt, tool, or session event; the domain engine owns every model-visible use of what they edit.
@@ -107,6 +125,6 @@ None; the panels never assemble or send provider requests.
 These limits describe current browser behavior, not a task backlog.
 
 - **The brand slots lose to an official profile** — the three brand registrations use `priority: 50`, and slot shadowing renders the lowest priority. The shipped web-app bundle disables `ui-brand-official`, so the tavern marks show today, but enabling the official profile silently replaces them.
-- **The candidate polling interval is fixed in source** — the 1.5 s interval, the twenty-attempt cap, and the three extra polls are constants, not configuration.
+- **Dock polling is fixed** — 1.5 seconds between reads, up to 20 follow-ups, including up to three after a turn even if no task is running.
 - **Custom theme CSS is injected unsandboxed** — `applyTavernThemeToDocument` writes a theme's `customCss` into a `<style>` element in the page. The variable names it applied are recorded on the document root so switching themes removes the previous theme's custom properties, but the CSS itself runs in the page's own origin.
 - **`--tavern-surface` has no consumer in the stylesheet** — the tavern stylesheet reads `--tavern-accent` and `--tavern-card-border`, but a theme's `--tavern-surface` value is only applied to the document root. The theme record has no companion foreground colour, so painting the seeded dark surface behind the shell's light-mode labels would make them unreadable; the token stays stored but unused.

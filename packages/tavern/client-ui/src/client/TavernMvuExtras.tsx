@@ -246,7 +246,8 @@ export const TavernBookmarksSection = memo(function TavernBookmarksSection({
   }
 
   const handleJump = (targetSeq: number): void => {
-    const el = document.querySelector(`[data-tavern-floor-seq="${String(targetSeq)}"]`)
+    const el = document.querySelector(`[data-tavern-floor-body-seq="${String(targetSeq)}"]`)
+      ?? document.querySelector(`[data-tavern-floor-seq="${String(targetSeq)}"]`)
     if (el === null) {
       setNotice(t('bookmarks.floorNotVisible'))
       return

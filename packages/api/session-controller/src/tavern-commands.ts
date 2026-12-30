@@ -90,6 +90,23 @@ function requireSurfaceEvent(session: Session, targetSeqNum: number): SessionEve
   return event
 }
 
+/** 只有紧随绑卡写入的同卡开场白选择才重置候选集合，单独绑卡不影响已有开场白。 */
+function latestGreetingRebind(events: readonly SessionEvent[], targetSeq: SessionSeqType) {
+  for (let i = events.length - 1; i > 0; i--) {
+    const selection = events[i]
+    const binding = events[i - 1]
+    if (binding === undefined || binding.seq <= targetSeq) break
+    if (binding.type !== 'tavern/card-bound' || binding.data.greetings.length === 0) continue
+    if (selection?.type !== 'tavern/swipe-selected' || selection.data.targetSeq !== targetSeq) continue
+    const source = selection.data.message.source
+    if (source.kind === 'tavern-greeting' && source.cardId === binding.data.cardId
+      && selection.data.swipeIndex === binding.data.initialGreetingIndex) {
+      return { binding, selection }
+    }
+  }
+  return undefined
+}
+
 /**
  * 从会话事件前缀中精确还原目标开场白或助手楼层指定 Swipe 索引的不可变消息。
  * 同时供 `selectSwipe` 与 `forkAtSwipe` 复用，避免重复推演逻辑。
@@ -105,26 +122,10 @@ export function resolveSwipeCandidateMessage(
 
   let baseMessage: AssistantMessage | undefined
   let baseSeq = targetSeq
+  let activeSwipe = 0
   if (target.type === 'tavern/greeting') {
-    // A rebind publishes a greeting-bearing `tavern/card-bound` followed by a
-    // `tavern/swipe-selected` on the existing greeting floor. That selection
-    // starts a fresh candidate set; earlier swipes and edits belong to the old card.
-    const rebind = [...events]
-      .reverse()
-      .find((event): event is SessionEvent<'tavern/card-bound'> =>
-        event.type === 'tavern/card-bound'
-        && event.seq > targetSeq
-        && event.data.greetings.length > 0
-        && events.some(later => later.type === 'tavern/swipe-selected'
-          && later.data.targetSeq === targetSeq
-          && later.seq > event.seq))
-    const rebindSelection = rebind === undefined ? undefined : events.find(
-      (event): event is SessionEvent<'tavern/swipe-selected'> =>
-        event.type === 'tavern/swipe-selected'
-        && event.data.targetSeq === targetSeq
-        && event.seq > rebind.seq,
-    )
-    const bound = rebind ?? [...events]
+    const rebind = latestGreetingRebind(events, targetSeq)
+    const bound = rebind?.binding ?? [...events]
       .reverse()
       .find((event): event is SessionEvent<'tavern/card-bound'> =>
         event.type === 'tavern/card-bound' && event.seq <= targetSeq && event.data.cardId === target.data.cardId)
@@ -140,48 +141,46 @@ export function resolveSwipeCandidateMessage(
         /* v8 ignore next -- the guard above keeps the index inside the array */
         content: textBlocks(bound.data.greetings[swipeIndex] ?? ''),
       })
-    } else if (swipeIndex === target.data.greetingIndex) {
+    } else if (rebind === undefined && swipeIndex === target.data.greetingIndex) {
       baseMessage = target.data.message
     }
-    if (rebindSelection !== undefined) baseSeq = rebindSelection.seq
+    activeSwipe = rebind?.selection.data.swipeIndex ?? target.data.greetingIndex
+    baseSeq = rebind?.selection.seq ?? targetSeq
   } else if (target.type === 'assistant/message') {
     if (swipeIndex === 0) baseMessage = target.data.message
   } else {
     return undefined
   }
 
-  // 检查针对该楼层的 tavern/swipe-added（含追加分支）与显式激活的候选分支
+  // 按写入顺序解析，缺省索引的编辑只作用于当时激活的候选。
   for (const event of events) {
     if (event.seq <= baseSeq) continue
-    if ((event.type === 'tavern/swipe-added' || event.type === 'tavern/swipe-selected')
+    if (event.type === 'tavern/swipe-added' || event.type === 'tavern/swipe-selected') {
+      if (event.data.targetSeq !== targetSeq) continue
+      if (event.type === 'tavern/swipe-selected' || event.data.activate) activeSwipe = event.data.swipeIndex
+      if (event.data.swipeIndex === swipeIndex) baseMessage = event.data.message
+    } else if (event.type === 'tavern/message-edited'
+      && baseMessage !== undefined
       && event.data.targetSeq === targetSeq
-      && event.data.swipeIndex === swipeIndex) {
-      baseMessage = event.data.message
-    }
-  }
-  if (baseMessage === undefined) return undefined
-
-  // 叠加针对特定 (targetSeq, swipeIndex) 的最新编辑投影
-  for (const event of events) {
-    if (event.seq <= baseSeq) continue
-    if (event.type === 'tavern/message-edited'
-      && event.data.targetSeq === targetSeq
-      && (event.data.swipeIndex === undefined || event.data.swipeIndex === swipeIndex)
+      && (event.data.swipeIndex ?? activeSwipe) === swipeIndex
       && event.data.message.role === 'assistant') {
       baseMessage = event.data.message
     }
   }
-  return freezeMessage(baseMessage)
+  return baseMessage === undefined ? undefined : freezeMessage(baseMessage)
 }
 
 /** 计算既有开场白或助手楼层下一次生成应使用的下一个 Swipe 索引。 */
 function nextAvailableSwipeIndex(events: readonly SessionEvent[], target: SessionEvent): number {
   let maxIndex = 0
+  let baseSeq = target.seq
   if (target.type === 'tavern/greeting') {
-    maxIndex = Math.max(0, target.data.greetingTotal - 1)
+    const rebind = latestGreetingRebind(events, target.seq)
+    baseSeq = rebind?.selection.seq ?? target.seq
+    maxIndex = Math.max(0, (rebind?.binding.data.greetings.length ?? target.data.greetingTotal) - 1)
   }
   for (const event of events) {
-    if (event.type === 'tavern/swipe-added' && event.data.targetSeq === target.seq) {
+    if (event.seq > baseSeq && event.type === 'tavern/swipe-added' && event.data.targetSeq === target.seq) {
       maxIndex = Math.max(maxIndex, event.data.swipeIndex)
     }
   }
@@ -542,7 +541,7 @@ export async function executeForkAtSwipe(
       )
     }
     const candidate = resolveSwipeCandidateMessage(
-      source.events.slice(0, boundary + 1),
+      source.events,
       targetSeq,
       request.swipeSelection.swipeIndex,
     )

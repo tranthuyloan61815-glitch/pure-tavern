@@ -123,10 +123,9 @@ export async function handleSessionRoutes(route: TavernRouteContext): Promise<bo
       }
 
       const scenario = await resolveScenarioForSession(ctx.get('workspaceRegistry')?.list(), session, assetStore)
-      const assets = await resolveSessionTavernAssets(events, assetStore, scenario)
-      const merged = assets.mergedWorldEntries
-
       if (segs.length === 3 && method === 'GET') {
+        const assets = await resolveSessionTavernAssets(events, assetStore, scenario)
+        const merged = assets.mergedWorldEntries
         // The panel needs to know which script this session reads, so it can
         // show that one rather than whichever the library happens to list
         // first. The same resolution the turn-stopping hook advances.
@@ -178,12 +177,10 @@ export async function handleSessionRoutes(route: TavernRouteContext): Promise<bo
           sendJson(res, 400, { code: 'BAD_REQUEST', error: 'Invalid field(s): variables' })
           return true
         }
-        // Read again immediately before deriving: the handler's first read
-        // happened before the body was consumed, so a turn-stopping commit
-        // can land in between and a stale base would drop it.
+        // oxlint-disable-next-line typescript/no-deprecated -- 请求体读取期间可能重新绑定角色卡
+        const freshAssets = await resolveSessionTavernAssets(session.snapshotEvents(), assetStore, scenario)
         // oxlint-disable-next-line typescript/no-deprecated -- 提交前重读最新事件
         const fresh = session.snapshotEvents()
-        const freshAssets = await resolveSessionTavernAssets(fresh, assetStore, scenario)
         const current = deriveSessionMvuProjection(fresh, freshAssets.mergedWorldEntries)
         let nextVariables: TavernVarMap = current.variables
         let summary = 'Manual variable update'
@@ -339,11 +336,6 @@ export async function handleSessionRoutes(route: TavernRouteContext): Promise<bo
           sendJson(res, 400, { code: 'BAD_REQUEST', error: `Invalid field(s): ${rejected.join(', ')}` })
           return true
         }
-        const existing = (await assetStore.listCast(sessionId)).find(m => m.id === seg3)
-        if (existing === undefined) {
-          sendJson(res, 404, { error: 'CAST_MEMBER_NOT_FOUND' })
-          return true
-        }
         const rawState = body['currentState']
         const currentState = rawState !== null && typeof rawState === 'object' && !Array.isArray(rawState)
           ? (() => {
@@ -384,8 +376,11 @@ export async function handleSessionRoutes(route: TavernRouteContext): Promise<bo
           ...(addMilestones !== undefined ? { addMilestones } : {}),
           ...(upsertSecrets !== undefined ? { upsertSecrets } : {}),
         }
-        const merged = applyCastIncrementalPatch(existing, patch)
-        const saved = await assetStore.upsertCastMember(sessionId, merged)
+        const saved = await assetStore.patchCastMember(sessionId, seg3, current => applyCastIncrementalPatch(current, patch))
+        if (saved === null) {
+          sendJson(res, 404, { error: 'CAST_MEMBER_NOT_FOUND' })
+          return true
+        }
         sendJson(res, 200, { member: saved })
         return true
       }

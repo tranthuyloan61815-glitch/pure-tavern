@@ -131,34 +131,34 @@ function deepMergeVarMap(base: TavernVarMap, patch: TavernVarMap): TavernVarMap 
   return out
 }
 
+// 返回配对分隔符的位置，字符串内的括号只作为数据处理。
+function findClosingDelimiter(source: string, start: number): number {
+  const open = source[start]
+  const close = open === '(' ? ')' : open === '[' ? ']' : '}'
+  let depth = 1
+  let quote: string | null = null
+  for (let i = start + 1; i < source.length; i++) {
+    const ch = source[i]
+    if (quote !== null) {
+      if (ch === '\\') i++
+      else if (ch === quote) quote = null
+    } else if (ch === '"' || (open === '(' && ch === "'")) {
+      quote = ch
+    } else if (ch === open) {
+      depth++
+    } else if (ch === close) {
+      depth--
+      if (depth === 0) return i
+    }
+  }
+  return -1
+}
+
 function extractFirstJsonObject(source: string): string | null {
   const start = source.indexOf('{')
   if (start < 0) return null
-  let depth = 0
-  let inString = false
-  let escaped = false
-  for (let i = start; i < source.length; i++) {
-    const ch = source[i]
-    if (inString) {
-      if (escaped) {
-        escaped = false
-      } else if (ch === '\\') {
-        escaped = true
-      } else if (ch === '"') {
-        inString = false
-      }
-      continue
-    }
-    if (ch === '"') {
-      inString = true
-    } else if (ch === '{') {
-      depth += 1
-    } else if (ch === '}') {
-      depth -= 1
-      if (depth === 0) return source.slice(start, i + 1)
-    }
-  }
-  return null
+  const end = findClosingDelimiter(source, start)
+  return end < 0 ? null : source.slice(start, end + 1)
 }
 
 function hasHeaderTag(entry: TavernWorldInfoEntry, pattern: RegExp): boolean {
@@ -382,11 +382,10 @@ function splitTopLevelArgs(argStr: string): string[] {
   for (let i = 0; i < argStr.length; i++) {
     /* v8 ignore next -- in-range index always yields a character */
     const ch = argStr[i] ?? ''
-    /* v8 ignore next -- in-range index always yields a character */
-    const prev = i > 0 ? (argStr[i - 1] ?? '') : ''
     if (quote !== null) {
       cur += ch
-      if (ch === quote && prev !== '\\') quote = null
+      if (ch === '\\') cur += argStr.charAt(++i)
+      else if (ch === quote) quote = null
       continue
     }
     if (ch === '"' || ch === "'") {
@@ -421,90 +420,84 @@ function normalizeOp(rawOp: unknown): MvuCommand | null {
         : (rawKind === 'remove' || rawKind === 'unset')
           ? 'remove'
           : 'set'
-  return op === 'remove' ? { op, path: obj['path'] } : { op, path: obj['path'], value: obj['value'] }
+  if (op === 'remove') return { op, path: obj['path'] }
+  if (!Object.hasOwn(obj, 'value') || obj['value'] === undefined) return null
+  return { op, path: obj['path'], value: obj['value'] }
+}
+
+function parseMvuCall(op: string, inner: string): MvuCommand | null {
+  const args = splitTopLevelArgs(inner)
+  if (args[0] === undefined) return null
+  const pathVal = parseJsLiteral(args[0])
+  const path = typeof pathVal === 'string' || typeof pathVal === 'number' ? String(pathVal) : ''
+  if (!path) return null
+  if (op === 'remove' || op === 'unset') return { op: 'remove', path }
+  const rawValue = op === 'set' && args.length >= 3 ? args[2] : args[1]
+  if (!rawValue) return null
+  return normalizeOp({ op, path, value: parseJsLiteral(rawValue) })
+}
+
+function appendJsonCommands(source: string, ops: MvuCommand[]): boolean {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(source)
+  } catch (error) {
+    // 非 JSON 片段仍可能含有可识别的函数调用。
+    if (error instanceof SyntaxError) return false
+    throw error
+  }
+  const operations = isPlainObject(parsed) ? parsed['operations'] : undefined
+  const list = Array.isArray(parsed) ? parsed : Array.isArray(operations) ? operations : [parsed]
+  for (const candidate of list) {
+    const command = normalizeOp(candidate)
+    if (command !== null) ops.push(command)
+  }
+  return true
+}
+
+function appendMvuCommands(source: string, ops: MvuCommand[], allowJson: boolean): void {
+  const token = /_\.(set|add|assign|insert|remove|unset)\s*\(|[[{]/gu
+  let match: RegExpExecArray | null
+  while ((match = token.exec(source)) !== null) {
+    const op = match[1]
+    if (op === undefined && !allowJson) continue
+    const start = token.lastIndex - 1
+    const end = findClosingDelimiter(source, start)
+    if (end < 0) {
+      if (op !== undefined) break
+      // 未闭合的 JSON 只回退到函数扫描，避免反复扫描同一段残缺文本。
+      allowJson = false
+      continue
+    }
+    if (op === undefined) {
+      const json = source.slice(start, end + 1)
+      if (!appendJsonCommands(json, ops)) appendMvuCommands(json, ops, false)
+    } else {
+      const command = parseMvuCall(op, source.slice(start + 1, end))
+      if (command !== null) ops.push(command)
+    }
+    // 整条语句只解析一次，避免把值中的命令示例当成独立操作。
+    token.lastIndex = end + 1
+  }
 }
 
 /**
- * Parse inline MVU update directives from `<UpdateVariable>` / `<mvu>` blocks or
- * bare `_.set/add/assign/insert/remove/unset(...)` calls.
- * @param text - Assistant output text.
- * @returns Normalized MVU mutation commands in source order.
+ * 按原文顺序解析更新块内的 JSON 与函数命令。没有协议块时只识别裸函数调用。
+ * @param text - 包含 MVU 命令的助手输出。
+ * @returns 按执行顺序排列的有效命令。
  */
 export function parseInlineMvuCommands(text: string): MvuCommand[] {
   if (typeof text !== 'string' || !text) return []
-  const blocks: string[] = []
-  const tagRe = /<(?:UpdateVariable|mvu)>([\s\S]*?)<\/(?:UpdateVariable|mvu)>/giu
-  let m: RegExpExecArray | null
-  while ((m = tagRe.exec(text)) !== null) {
-    /* v8 ignore next -- the capture group is required by the pattern */
-    blocks.push(m[1] ?? '')
-  }
-
-  const scanSource = blocks.length > 0 ? blocks.join('\n') : text
   const ops: MvuCommand[] = []
-
-  for (const blk of blocks) {
-    const trimmed = blk.trim().replace(/^```(?:json)?\s*/iu, '').replace(/```\s*$/iu, '').trim()
-    if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
-      try {
-        const parsed = JSON.parse(trimmed) as { operations?: unknown } | unknown[]
-        const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed.operations) ? parsed.operations : []
-        if (list.length > 0) {
-          for (const candidate of list) {
-            const norm = normalizeOp(candidate)
-            if (norm !== null) ops.push(norm)
-          }
-          continue
-        }
-      } catch {
-        // Fall through to `_.op(...)` parser.
-      }
-    }
+  // 方括号标题允许省略结束标记，遇到下一个协议块时停止。
+  const tags =
+    /<(UpdateVariable|mvu)(?=[\s>])[^>]*>([\s\S]*?)<\/\1\s*>|\[mvu_update\]([\s\S]*?)(?=\[\/?mvu_update\]|<(?:UpdateVariable|mvu)\b|$)/giu
+  let hasBlock = false
+  for (const match of text.matchAll(tags)) {
+    hasBlock = true
+    appendMvuCommands(match[2] ?? match[3] ?? '', ops, true)
   }
-
-  const callRe = /_\.(set|add|assign|insert|remove|unset)\s*\(/gu
-  let cm: RegExpExecArray | null
-  while ((cm = callRe.exec(scanSource)) !== null) {
-    /* v8 ignore next -- the capture group is required by the pattern */
-    const opName = cm[1] ?? ''
-    let i = cm.index + cm[0].length
-    let depth = 1
-    let quote: string | null = null
-    while (i < scanSource.length && depth > 0) {
-      /* v8 ignore next -- in-range index always yields a character */
-      const ch = scanSource[i] ?? ''
-      /* v8 ignore next -- in-range index always yields a character */
-      const prev = i > 0 ? (scanSource[i - 1] ?? '') : ''
-      if (quote !== null) {
-        if (ch === quote && prev !== '\\') quote = null
-      } else if (ch === '"' || ch === "'") {
-        quote = ch
-      } else if (ch === '(') {
-        depth++
-      } else if (ch === ')') {
-        depth--
-      }
-      i++
-    }
-    if (depth !== 0) continue
-    const inner = scanSource.slice(cm.index + cm[0].length, i - 1)
-    const args = splitTopLevelArgs(inner)
-    const firstArg = args[0]
-    if (firstArg === undefined) continue
-    const pathVal = parseJsLiteral(firstArg)
-    const path = typeof pathVal === 'string' || typeof pathVal === 'number' ? String(pathVal) : ''
-    if (!path) continue
-
-    if (opName === 'remove' || opName === 'unset') {
-      ops.push({ op: 'remove', path })
-    } else if (args.length >= 2) {
-      // The length check above guarantees the chosen index exists.
-      /* v8 ignore next -- the length check guarantees the index */
-      const valArg = (args.length >= 3 && opName === 'set' ? args[2] : args[1]) ?? ''
-      ops.push({ op: opName as MvuCommand['op'], path, value: parseJsLiteral(valArg) })
-    }
-  }
-
+  if (!hasBlock) appendMvuCommands(text, ops, false)
   return ops
 }
 
@@ -515,7 +508,12 @@ export interface MvuRejectedCommand {
   readonly reason: string
 }
 
-/** Apply MVU commands deterministically, returning the updated clone and structural diffs. */
+/**
+ * 依次在副本上应用命令。除删除外，缺少自身 value 字段或值为 undefined 的命令均被拒绝。
+ * @param baseState - 应用前的变量树。
+ * @param commands - 按执行顺序排列的命令。
+ * @returns 更新后的变量树、实际变更与逐条拒绝原因。
+ */
 export function applyMvuCommands(
   baseState: TavernVarMap,
   commands: readonly MvuCommand[],
@@ -541,6 +539,10 @@ export function applyMvuCommands(
       } else {
         rejected.push({ op: cmd.op, path: cmd.path, reason: 'nothing to remove' })
       }
+      continue
+    }
+    if (!Object.hasOwn(cmd, 'value') || cmd.value === undefined) {
+      rejected.push({ op: cmd.op, path: cmd.path, reason: '缺少操作值' })
       continue
     }
     if (cmd.op === 'add') {

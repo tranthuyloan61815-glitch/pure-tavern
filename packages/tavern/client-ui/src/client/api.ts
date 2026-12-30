@@ -293,7 +293,9 @@ export const tavernApi = {
     (await apiRequest<{ deleted: boolean }>(`api/tavern/worldbooks/${encodeURIComponent(bookId)}`, { method: 'DELETE' })).deleted,
 
   listRegexRules: async (cardId?: string): Promise<TavernRegexRule[]> =>
-    (await apiRequest<{ rules: TavernRegexRule[] }>(cardId ? `api/tavern/regex?cardId=${encodeURIComponent(cardId)}` : 'api/tavern/regex')).rules,
+    (await apiRequest<{ rules: TavernRegexRule[] }>(
+      cardId ? `api/tavern/regex?cardId=${encodeURIComponent(cardId)}` : 'api/tavern/regex',
+    )).rules,
   upsertRegexRule: async (rule: Partial<TavernRegexRule> & { scriptName: string; findRegex: string }): Promise<TavernRegexRule> =>
     (await apiRequest<{ rule: TavernRegexRule }>('api/tavern/regex', { method: 'POST', body: JSON.stringify(rule) })).rule,
   deleteRegexRule: async (ruleId: string): Promise<boolean> =>
@@ -311,7 +313,10 @@ export const tavernApi = {
   listQuickReplies: async (): Promise<TavernQuickReply[]> =>
     (await apiRequest<{ quickReplies: TavernQuickReply[] }>('api/tavern/quick-replies')).quickReplies,
   upsertQuickReply: async (quickReply: Partial<TavernQuickReply> & { label: string; message: string }): Promise<TavernQuickReply> =>
-    (await apiRequest<{ quickReply: TavernQuickReply }>('api/tavern/quick-replies', { method: 'POST', body: JSON.stringify(quickReply) })).quickReply,
+    (await apiRequest<{ quickReply: TavernQuickReply }>('api/tavern/quick-replies', {
+      method: 'POST',
+      body: JSON.stringify(quickReply),
+    })).quickReply,
   deleteQuickReply: async (id: string): Promise<boolean> =>
     (await apiRequest<{ deleted: boolean }>(`api/tavern/quick-replies/${encodeURIComponent(id)}`, { method: 'DELETE' })).deleted,
 
@@ -374,13 +379,19 @@ export const tavernApi = {
 
   listMemories: async (sessionId: string): Promise<TavernMemoryEntry[]> =>
     (await apiRequest<{ memories: TavernMemoryEntry[] }>(`api/tavern/sessions/${encodeURIComponent(sessionId)}/memories`)).memories,
-  upsertMemory: async (sessionId: string, entry: { id?: string; kind: 'summary' | 'pinned' | 'note'; title: string; content: string; pinned?: boolean }): Promise<TavernMemoryEntry> =>
+  upsertMemory: async (
+    sessionId: string,
+    entry: { id?: string; kind: 'summary' | 'pinned' | 'note'; title: string; content: string; pinned?: boolean },
+  ): Promise<TavernMemoryEntry> =>
     (await apiRequest<{ memory: TavernMemoryEntry }>(`api/tavern/sessions/${encodeURIComponent(sessionId)}/memories`, {
       method: 'POST',
       body: JSON.stringify(entry),
     })).memory,
   deleteMemory: async (sessionId: string, memoryId: string): Promise<boolean> =>
-    (await apiRequest<{ deleted: boolean }>(`api/tavern/sessions/${encodeURIComponent(sessionId)}/memories/${encodeURIComponent(memoryId)}`, { method: 'DELETE' })).deleted,
+    (await apiRequest<{ deleted: boolean }>(
+      `api/tavern/sessions/${encodeURIComponent(sessionId)}/memories/${encodeURIComponent(memoryId)}`,
+      { method: 'DELETE' },
+    )).deleted,
 
   listCast: async (sessionId: string): Promise<TavernCastMember[]> =>
     (await apiRequest<{ cast: TavernCastMember[] }>(`api/tavern/sessions/${encodeURIComponent(sessionId)}/cast`)).cast,
@@ -390,7 +401,10 @@ export const tavernApi = {
       body: JSON.stringify(member),
     })).member,
   deleteCast: async (sessionId: string, memberId: string): Promise<boolean> =>
-    (await apiRequest<{ deleted: boolean }>(`api/tavern/sessions/${encodeURIComponent(sessionId)}/cast/${encodeURIComponent(memberId)}`, { method: 'DELETE' })).deleted,
+    (await apiRequest<{ deleted: boolean }>(
+      `api/tavern/sessions/${encodeURIComponent(sessionId)}/cast/${encodeURIComponent(memberId)}`,
+      { method: 'DELETE' },
+    )).deleted,
   patchCast: async (sessionId: string, memberId: string, patch: {
     readonly presentInScene?: boolean | undefined
     readonly relationshipStage?: string | undefined

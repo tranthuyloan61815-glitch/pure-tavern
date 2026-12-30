@@ -78,6 +78,7 @@ import {
   listBookmarksInDir,
   listCastInDir,
   listMemoriesInDir,
+  patchCastMemberInDir,
   updateSessionConfigInDir,
   updateUserProfileInDir,
   upsertBookmarkInDir,
@@ -346,13 +347,14 @@ export class TavernAssetStore {
     }
   }
 
-  /** Import and persist a character card from PNG/JSON/CHARX bytes. */
+  /** 导入 PNG、JSON 或 CHARX 角色卡；可通过选项指定标识，也兼容直接传入标识字符串。 */
   async importCardBuffer(
     buf: Uint8Array,
     filename: string = 'character.json',
-    explicitCardId?: string,
+    options?: string | { readonly cardId?: string },
   ): Promise<TavernCardRecord> {
     await this.ensureReady()
+    const explicitCardId = typeof options === 'string' ? options : options?.cardId
     return importCardBufferInDir(this.cardDirs, this.fileLocks, this.invalidate, buf, filename, explicitCardId)
   }
 
@@ -671,6 +673,22 @@ export class TavernAssetStore {
   ): Promise<TavernCastMember> {
     await this.ensureReady()
     return upsertCastMemberInDir(this.dirs, this.fileLocks, sessionId, member)
+  }
+
+  /**
+   * 锁内读取最新角色档案并写回增量修改。
+   * @param sessionId - 会话标识。
+   * @param memberId - 角色标识。
+   * @param updater - 同步合并档案的函数。
+   * @returns 更新后的角色，已删除时返回 null。
+   */
+  async patchCastMember(
+    sessionId: string,
+    memberId: string,
+    updater: (current: TavernCastMember) => TavernCastMember,
+  ): Promise<TavernCastMember | null> {
+    await this.ensureReady()
+    return patchCastMemberInDir(this.dirs, this.fileLocks, sessionId, memberId, updater)
   }
 
   /** Delete one NPC cast member by id from a session. */

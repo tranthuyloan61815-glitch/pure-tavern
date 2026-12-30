@@ -45,9 +45,14 @@ export interface TavernGreetingChatData {
 export interface TavernOverlayChatData {
   readonly targetSeq: number
   readonly swipes: Readonly<Record<number, readonly AssistantBlock[]>>
+  /** 只记录各分支最后一次写入的位置，用于区分换卡前后的开场白。 */
+  readonly swipeSeqs?: Readonly<Record<number, number>>
+  readonly selectionSeq?: number
   readonly activeSwipe?: number | undefined
   readonly editsBySwipe: Readonly<Record<number, readonly AssistantBlock[]>>
+  readonly editSeqs?: Readonly<Record<number, number>>
   readonly editedAny?: readonly AssistantBlock[] | undefined
+  readonly editedAnySeq?: number
   readonly mvuSummaryBySwipe: Readonly<Record<number, string>>
   readonly mvuVarsBySwipe: Readonly<Record<number, Record<string, unknown>>>
   readonly mvuLatestSummary?: string | undefined
@@ -107,6 +112,12 @@ export const tavernCardDefinition: ConversationNodeDefinition<TavernCardChatData
     : chatNode(context, 'tavern-card', context.state.seq, context.state),
 }
 
+function greetingSwipes(greetings: readonly string[]): Record<number, readonly AssistantBlock[]> {
+  const swipes: Record<number, readonly AssistantBlock[]> = {}
+  for (const [index, text] of greetings.entries()) swipes[index] = [{ kind: 'text', text }]
+  return swipes
+}
+
 /** Definition claiming `tavern/greeting` so openings display cleanly without fake turns. */
 export const tavernGreetingDefinition: ConversationNodeDefinition<TavernGreetingChatData> = {
   kind: 'tavern-greeting',
@@ -118,12 +129,7 @@ export const tavernGreetingDefinition: ConversationNodeDefinition<TavernGreeting
     const e = match.event
     if (e.type !== 'tavern/greeting') throw new Error('expected tavern/greeting')
     const prevCard = reader.previous<TavernCardChatData>('tavern-card')?.state
-    const baseSwipes: Record<number, readonly AssistantBlock[]> = {}
-    if (prevCard && prevCard.cardId === e.data.cardId) {
-      for (const [idx, txt] of prevCard.greetings.entries()) {
-        baseSwipes[idx] = [{ kind: 'text', text: txt }]
-      }
-    }
+    const baseSwipes = greetingSwipes(prevCard?.cardId === e.data.cardId ? prevCard.greetings : [])
     const greetingBlocks = contentToBlocks(e.data.message.content)
     baseSwipes[e.data.greetingIndex] = greetingBlocks
     const totalSwipes = Math.max(e.data.greetingTotal, Object.keys(baseSwipes).length, 1)
@@ -161,22 +167,19 @@ function emptyOverlay(targetSeq: number): TavernOverlayChatData {
   }
 }
 
-function foldOverlay(prev: TavernOverlayChatData, match: Parameters<ConversationNodeDefinition<TavernOverlayChatData>['update']>[1]): TavernOverlayChatData {
+function foldOverlay(
+  prev: TavernOverlayChatData,
+  match: Parameters<ConversationNodeDefinition<TavernOverlayChatData>['update']>[1],
+): TavernOverlayChatData {
   const e = match.event
-  if (e.type === 'tavern/swipe-added') {
+  if (e.type === 'tavern/swipe-added' || e.type === 'tavern/swipe-selected') {
     const blocks = contentToBlocks(e.data.message.content)
     return {
       ...prev,
       swipes: { ...prev.swipes, [e.data.swipeIndex]: blocks },
-      ...(e.data.activate ? { activeSwipe: e.data.swipeIndex } : {}),
-    }
-  }
-  if (e.type === 'tavern/swipe-selected') {
-    const blocks = contentToBlocks(e.data.message.content)
-    return {
-      ...prev,
-      swipes: { ...prev.swipes, [e.data.swipeIndex]: blocks },
-      activeSwipe: e.data.swipeIndex,
+      swipeSeqs: { ...prev.swipeSeqs, [e.data.swipeIndex]: e.seq },
+      ...(e.type === 'tavern/swipe-selected' ? { selectionSeq: e.seq } : {}),
+      ...(e.type === 'tavern/swipe-selected' || e.data.activate ? { activeSwipe: e.data.swipeIndex } : {}),
     }
   }
   if (e.type === 'tavern/message-edited') {
@@ -185,9 +188,10 @@ function foldOverlay(prev: TavernOverlayChatData, match: Parameters<Conversation
       return {
         ...prev,
         editsBySwipe: { ...prev.editsBySwipe, [e.data.swipeIndex]: blocks },
+        editSeqs: { ...prev.editSeqs, [e.data.swipeIndex]: e.seq },
       }
     }
-    return { ...prev, editedAny: blocks }
+    return { ...prev, editedAny: blocks, editedAnySeq: e.seq }
   }
   if (e.type === 'tavern/state-committed') {
     const vars = e.data.variables as Record<string, unknown>
@@ -197,8 +201,6 @@ function foldOverlay(prev: TavernOverlayChatData, match: Parameters<Conversation
         ...prev,
         ...(summary !== undefined ? { mvuSummaryBySwipe: { ...prev.mvuSummaryBySwipe, [e.data.swipeIndex]: summary } } : {}),
         mvuVarsBySwipe: { ...prev.mvuVarsBySwipe, [e.data.swipeIndex]: vars },
-        ...(summary !== undefined ? { mvuLatestSummary: summary } : {}),
-        mvuLatestVars: vars,
       }
     }
     return {
@@ -246,6 +248,14 @@ export const tavernOverlayDefinition: ConversationNodeDefinition<TavernOverlayCh
   buildViewNode: context => context.state === undefined
     ? null
     : chatNode(context, 'tavern-overlay', context.state.targetSeq, context.state, { visibility: 'hidden' }),
+}
+
+function afterCard(
+  blocks: Readonly<Record<number, readonly AssistantBlock[]>>,
+  seqs: Readonly<Record<number, number>> | undefined,
+  cardSeq: number,
+): Readonly<Record<number, readonly AssistantBlock[]>> {
+  return Object.fromEntries(Object.entries(blocks).filter(([index]) => (seqs?.[Number(index)] ?? 0) > cardSeq))
 }
 
 function mergeReasoningWithText(original: readonly AssistantBlock[], replacement: readonly AssistantBlock[]): readonly AssistantBlock[] {
@@ -333,6 +343,7 @@ function withVisibility(node: ChatConversationViewNode, visibility: 'visible' | 
  * failed turns / stale truncation notices after rollback or regeneration.
  */
 export class TavernFloorProjector {
+  private readonly cardsBySeq = new Map<number, TavernCardChatData>()
   private readonly overlaysByTarget = new Map<number, TavernOverlayChatData>()
   private readonly nodeKeysByTarget = new Map<number, Set<string>>()
   private isTavernSession = false
@@ -351,6 +362,11 @@ export class TavernFloorProjector {
   }
 
   private indexTarget(node: ChatConversationViewNode): void {
+    const candidate = node as ChatNode
+    if (candidate.kind === 'tavern-card') {
+      this.cardsBySeq.set(candidate.data.seq, candidate.data)
+      return
+    }
     const targetSeq = this.targetSeqFor(node)
     if (targetSeq === undefined) return
     let keys = this.nodeKeysByTarget.get(targetSeq)
@@ -379,23 +395,43 @@ export class TavernFloorProjector {
     return node
   }
 
+  /** 仅匹配开场楼层选中事件之前最近的换卡；单独绑定角色不改写开场。 */
+  private greetingCard(overlay: TavernOverlayChatData): TavernCardChatData | undefined {
+    if (overlay.selectionSeq === undefined) return undefined
+    let latest: TavernCardChatData | undefined
+    for (const card of this.cardsBySeq.values()) {
+      if (card.seq > (latest?.seq ?? overlay.targetSeq) && card.seq < overlay.selectionSeq) latest = card
+    }
+    return latest
+  }
+
   private applyOverlay(node: ChatConversationViewNode, overlay: TavernOverlayChatData | undefined): ChatConversationViewNode {
     const stamped = this.markTavernDefaults(node)
     if (overlay === undefined) return stamped
     const candidate = stamped as ChatNode
     if (candidate.kind === 'tavern-greeting') {
+      const card = this.greetingCard(overlay)
+      const baseSwipes = card ? greetingSwipes(card.greetings) : candidate.data.baseSwipes
+      const totalSwipes = card ? Math.max(1, card.greetings.length) : candidate.data.totalSwipes
+      const current = card ? {
+        ...overlay,
+        swipes: afterCard(overlay.swipes, overlay.swipeSeqs, card.seq),
+        editsBySwipe: afterCard(overlay.editsBySwipe, overlay.editSeqs, card.seq),
+        editedAny: (overlay.editedAnySeq ?? 0) > card.seq ? overlay.editedAny : undefined,
+      } : overlay
       const resolved = resolveFloorWithOverlay(
         candidate.data.targetSeq,
-        candidate.data.blocks,
-        candidate.data.baseSwipes,
+        card ? baseSwipes[0] ?? [] : candidate.data.blocks,
+        baseSwipes,
         candidate.data.initialSwipe,
-        candidate.data.totalSwipes,
-        overlay,
+        totalSwipes,
+        current,
       )
       return {
         ...candidate,
         data: {
           ...candidate.data,
+          ...(card ? { cardId: card.cardId, cardName: card.cardName, baseSwipes, totalSwipes } : {}),
           blocks: resolved.blocks,
           tavernFloor: resolved.floor,
         },
@@ -576,6 +612,7 @@ export class TavernFloorProjector {
   }
 
   replace(nodes: readonly ChatConversationViewNode[]): readonly ChatConversationViewNode[] {
+    this.cardsBySeq.clear()
     this.overlaysByTarget.clear()
     this.nodeKeysByTarget.clear()
     this.isTavernSession = false
@@ -619,6 +656,12 @@ export class TavernFloorProjector {
         continue
       }
       this.indexTarget(node)
+      if (candidate.kind === 'tavern-card') {
+        // 补载旧页时，选中事件可能比它引用的角色卡更早到达。
+        for (const [target, overlay] of this.overlaysByTarget) {
+          if (target < candidate.data.seq && candidate.data.seq < (overlay.selectionSeq ?? 0)) affectedTargets.add(target)
+        }
+      }
       const targetSeq = this.targetSeqFor(node)
       byKey.set(
         node.key,

@@ -45,10 +45,11 @@ export async function handleActionRoutes(route: TavernRouteContext): Promise<boo
     let slashCharName: string | undefined
     let slashUserName: string | undefined
     if (session !== undefined) {
+      const scenario = await resolveScenarioForSession(ctx.get('workspaceRegistry')?.list(), session, assetStore)
+      // oxlint-disable-next-line typescript/no-deprecated -- 读取绑卡信息以解析资产
+      const assets = await resolveSessionTavernAssets(session.snapshotEvents(), assetStore, scenario)
       // oxlint-disable-next-line typescript/no-deprecated -- 读取当前 MVU 快照供命令执行
       const events = session.snapshotEvents()
-      const scenario = await resolveScenarioForSession(ctx.get('workspaceRegistry')?.list(), session, assetStore)
-      const assets = await resolveSessionTavernAssets(events, assetStore, scenario)
       currentVars = deriveSessionMvuProjection(events, assets.mergedWorldEntries).variables
       slashCharName = assets.card?.name ?? assets.boundEvent?.data.cardName
       slashUserName = assets.userName

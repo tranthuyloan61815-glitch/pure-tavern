@@ -84,7 +84,7 @@ export function estimateTavernTokens(textOrChars: string | number): number {
 
 /** True when a user-role message is a visible human or imported story floor (excluding harness/trigger injections). */
 export function isVisibleUserFloorSource(kind: string): boolean {
-  return kind === 'user' || kind === 'tavern-import'
+  return kind === 'user' || kind === 'tavern-import' || kind === 'tavern-edit'
 }
 
 /** Resolve active card binding event from session log (latest `tavern/card-bound`). */
@@ -274,6 +274,7 @@ export function deriveSessionMvuProjection(
       activeSwipes.set(event.data.targetSeq, event.data.swipeIndex)
       if (event.data.targetSeq === greetingSeq) activeGreetingMessage = event.data.message
     } else if (event.type === 'tavern/message-edited' && event.data.targetSeq === greetingSeq) {
+      if (event.data.swipeIndex !== undefined && event.data.swipeIndex !== activeSwipes.get(event.data.targetSeq)) continue
       activeGreetingMessage = event.data.message
     }
   }
@@ -537,73 +538,53 @@ export function scanSessionAssemblyState(events: readonly SessionEvent[]): {
     posture,
   }
 }
-
-/** Safely locate the latest assistant/greeting floor message text and active swipe in a turn. */
-export function findLatestAssistantFloor(events: readonly SessionEvent[]): {
+interface AssistantFloor {
   readonly targetSeq: SessionSeq
   readonly swipeIndex: number
   readonly text: string
-} | null {
-  // Track the active swipe and current display text per floor so inactive
-  // `tavern/swipe-added` (`activate: false`) or superseded swipes never hijack
-  // the MVU commit anchor.
-  const activeSwipes = new Map<number, number>()
-  const activeTexts = new Map<number, string>()
-  for (const e of events) {
-    if (e.type === 'tavern/greeting' && e.surfaceOp === 'append') {
-      activeSwipes.set(e.seq, e.data.greetingIndex)
-      activeTexts.set(e.seq, extractMessageText(e.data.message))
-    } else if (e.type === 'assistant/message' && e.surfaceOp === 'append') {
-      activeSwipes.set(e.seq, 0)
-      activeTexts.set(e.seq, extractMessageText(e.data.message))
-    } else if ((e.type === 'tavern/swipe-added' && e.data.activate) || e.type === 'tavern/swipe-selected') {
-      activeSwipes.set(e.data.targetSeq, e.data.swipeIndex)
-      activeTexts.set(e.data.targetSeq, extractMessageText(e.data.message))
-    } else if (e.type === 'tavern/message-edited' && e.data.message.role === 'assistant') {
-      const currentSwipe = activeSwipes.get(e.data.targetSeq) ?? 0
-      const editedSwipe = e.data.swipeIndex ?? currentSwipe
-      if (editedSwipe === currentSwipe) {
-        activeTexts.set(e.data.targetSeq, extractMessageText(e.data.message))
-      }
-    }
-  }
+}
 
-  for (let i = events.length - 1; i >= 0; i--) {
-    // A session log is dense; the guard skips a sparse array's hole.
-    /* v8 ignore next -- a dense log has no hole */
-    const e = events[i]
-    /* v8 ignore next -- the loop bounds `i` below a dense array's length */
-    if (e === undefined) continue
-    if ((e.type === 'tavern/swipe-added' && e.data.activate) || e.type === 'tavern/swipe-selected') {
-      return {
-        targetSeq: e.data.targetSeq,
-        swipeIndex: activeSwipes.get(e.data.targetSeq) ?? e.data.swipeIndex,
-        text: activeTexts.get(e.data.targetSeq) ?? extractMessageText(e.data.message),
-      }
-    }
-    if (e.type === 'tavern/message-edited' && e.data.message.role === 'assistant') {
-      return {
-        targetSeq: e.data.targetSeq,
-        swipeIndex: e.data.swipeIndex ?? activeSwipes.get(e.data.targetSeq) ?? 0,
-        text: extractMessageText(e.data.message),
-      }
-    }
-    if (e.type === 'assistant/message' && e.surfaceOp === 'append') {
-      return {
-        targetSeq: e.seq,
-        swipeIndex: activeSwipes.get(e.seq) ?? 0,
-        text: activeTexts.get(e.seq) ?? extractMessageText(e.data.message),
-      }
-    }
-    if (e.type === 'tavern/greeting' && e.surfaceOp === 'append') {
-      return {
-        targetSeq: e.seq,
-        swipeIndex: activeSwipes.get(e.seq) ?? e.data.greetingIndex,
-        text: activeTexts.get(e.seq) ?? extractMessageText(e.data.message),
-      }
+/**
+ * 读取最后一次改变激活正文的事件；未激活候选的新增或编辑不改变当前版本。
+ * @param events - 按写入顺序排列的会话日志。
+ * @returns 当前楼层、候选及其修订序号，无正文时返回 null。
+ */
+export function findLatestAssistantRevision(
+  events: readonly SessionEvent[],
+): (AssistantFloor & { readonly revisionSeq: SessionSeq }) | null {
+  const active = new Map<SessionSeq, number>()
+  let latest: { targetSeq: SessionSeq; swipeIndex: number; revisionSeq: SessionSeq; message: Message } | undefined
+  for (const event of events) {
+    if ((event.type === 'tavern/greeting' || event.type === 'assistant/message') && event.surfaceOp === 'append') {
+      const swipeIndex = event.type === 'tavern/greeting' ? event.data.greetingIndex : 0
+      active.set(event.seq, swipeIndex)
+      latest = { targetSeq: event.seq, swipeIndex, revisionSeq: event.seq, message: event.data.message }
+    } else if (event.type === 'tavern/swipe-selected' || (event.type === 'tavern/swipe-added' && event.data.activate)) {
+      const { targetSeq, swipeIndex, message } = event.data
+      active.set(targetSeq, swipeIndex)
+      latest = { targetSeq, swipeIndex, revisionSeq: event.seq, message }
+    } else if (event.type === 'tavern/message-edited' && event.data.message.role === 'assistant') {
+      const { targetSeq, message } = event.data
+      const swipeIndex = active.get(targetSeq) ?? 0
+      if (event.data.swipeIndex !== undefined && event.data.swipeIndex !== swipeIndex) continue
+      latest = { targetSeq, swipeIndex, revisionSeq: event.seq, message }
     }
   }
-  return null
+  if (!latest) return null
+  const { message, ...floor } = latest
+  return { ...floor, text: extractMessageText(message) }
+}
+
+/**
+ * 读取当前助手或开场白楼层的激活正文。
+ * @param events - 会话日志。
+ * @returns 原始楼层序号、激活候选和正文，无楼层时返回 null。
+ */
+export function findLatestAssistantFloor(events: readonly SessionEvent[]): AssistantFloor | null {
+  const floor = findLatestAssistantRevision(events)
+  if (!floor) return null
+  const { targetSeq, swipeIndex, text } = floor
+  return { targetSeq, swipeIndex, text }
 }
 
 /**

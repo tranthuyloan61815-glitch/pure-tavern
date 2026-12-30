@@ -8,6 +8,7 @@ const K1 = 1.5
 const B = 0.75
 const SNIPPET_WINDOW = 240
 const MAX_CACHE_ENTRIES = 64
+const FNV_PRIME = 0x01000193
 
 const STOPWORDS = new Set([
   'the', 'and', 'for', 'with', 'that', 'this', 'from',
@@ -182,8 +183,13 @@ export class TavernHistoryBm25Index {
   }
 }
 
-const indexCache = new Map<string, TavernHistoryBm25Index>()
-const slotToKey = new Map<string, string>()
+interface CachedIndex {
+  readonly version: string
+  readonly docs: readonly Bm25FloorDocument[]
+  readonly index: TavernHistoryBm25Index
+}
+
+const indexCache = new Map<string, CachedIndex>()
 
 /**
  * Extract the per-session cache slot from a versioned cache key.
@@ -196,42 +202,57 @@ function sessionCacheSlot(cacheKey: string): string | null {
   return parts.slice(0, -2).join(':')
 }
 
-function evictCacheKey(key: string): void {
-  indexCache.delete(key)
-  const slot = sessionCacheSlot(key)
-  if (slot !== null && slotToKey.get(slot) === key) slotToKey.delete(slot)
+// 回滚后序号和楼层数可能复用。按楼层顺序把元数据与正文一起计入指纹。
+function fingerprint(docs: readonly Bm25FloorDocument[]): number {
+  let hash = 0x811c9dc5 ^ docs.length
+  for (const { seq, floor, role, text } of docs) {
+    hash = Math.imul(hash ^ seq, FNV_PRIME)
+    hash = Math.imul(hash ^ floor, FNV_PRIME)
+    hash = Math.imul(hash ^ (role === 'user' ? 1 : 0), FNV_PRIME)
+    hash = Math.imul(hash ^ text.length, FNV_PRIME)
+    // 每次混入两个 UTF-16 码元，奇数长度的末尾单独处理。
+    let i = 0
+    for (; i + 1 < text.length; i += 2) {
+      const pair = text.charCodeAt(i) | (text.charCodeAt(i + 1) << 16)
+      hash = Math.imul(hash ^ pair, FNV_PRIME)
+    }
+    if (i < text.length) hash = Math.imul(hash ^ text.charCodeAt(i), FNV_PRIME)
+  }
+  return hash
 }
 
 /**
- * Return a cached BM25 index for the key, rebuilding it only on a cache miss.
- * A miss replaces any older index for the same session slot so long sessions
- * keep at most one live index per slot.
- * @param cacheKey - Turn-stable key, e.g. `${sessionId}:${latestSeq}:${docs.length}`.
- * @param docs - Story floors backing the index.
- * @returns The cached or newly constructed index.
+ * 只复用版本和楼层内容都相同的索引；每个会话槽位仅保留最近的版本。
+ * @param cacheKey - 调用方提供的版本键，如 `${sessionId}:${latestSeq}:${docs.length}`。
+ * @param docs - 按剧情顺序排列的楼层。
+ * @param slot - 显式槽位；省略时从版本键推导，无法推导时按完整键缓存。
+ * @returns 命中的索引或基于当前楼层重建的索引。
  */
 export function getOrBuildBm25Index(
   cacheKey: string,
   docs: readonly Bm25FloorDocument[],
+  slot: string | null = sessionCacheSlot(cacheKey),
 ): TavernHistoryBm25Index {
-  const cached = indexCache.get(cacheKey)
-  if (cached !== undefined) {
-    indexCache.delete(cacheKey)
-    indexCache.set(cacheKey, cached)
-    return cached
+  const key = slot === null ? `key:${cacheKey}` : `slot:${slot}`
+  const version = `${cacheKey}#${String(fingerprint(docs))}`
+  const cached = indexCache.get(key)
+  // 指纹相同时核对快照，避免碰撞导致已删除的剧情重新出现在结果里。
+  if (cached?.version === version && cached.docs.length === docs.length && docs.every((doc, i) => {
+    const prev = cached.docs[i]
+    return prev?.seq === doc.seq && prev.floor === doc.floor && prev.role === doc.role && prev.text === doc.text
+  })) {
+    indexCache.delete(key)
+    indexCache.set(key, cached)
+    return cached.index
   }
-  const slot = sessionCacheSlot(cacheKey)
-  if (slot !== null) {
-    const previous = slotToKey.get(slot)
-    if (previous !== undefined && previous !== cacheKey) evictCacheKey(previous)
-  }
-  const index = new TavernHistoryBm25Index(docs)
-  indexCache.set(cacheKey, index)
-  if (slot !== null) slotToKey.set(slot, cacheKey)
+  const snapshot = docs.map(({ seq, floor, role, text }) => ({ seq, floor, role, text }))
+  const index = new TavernHistoryBm25Index(snapshot)
+  indexCache.delete(key)
+  indexCache.set(key, { version, docs: snapshot, index })
   while (indexCache.size > MAX_CACHE_ENTRIES) {
     const oldest = indexCache.keys().next()
     if (oldest.done === true) break
-    evictCacheKey(oldest.value)
+    indexCache.delete(oldest.value)
   }
   return index
 }
@@ -239,5 +260,4 @@ export function getOrBuildBm25Index(
 /** Drop all cached BM25 indexes. */
 export function clearBm25IndexCache(): void {
   indexCache.clear()
-  slotToKey.clear()
 }

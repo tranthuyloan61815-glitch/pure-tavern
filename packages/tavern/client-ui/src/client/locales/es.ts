@@ -17,9 +17,11 @@ export const es: Record<TavernUiKey, string> = {
   'hero.createScenario': '+ Create Scenario',
   'hero.creatorHint': 'Describe your idea or drop a novel, lorebook, or character card file to co-create',
   'hero.creatorStarterBlank': '✨ Design from Scratch',
-  'hero.creatorStarterBlankPrompt': 'I want to design a brand-new scenario from scratch. Ask me a few concise questions about theme, cast, and whether to include MVU status variables.',
+  'hero.creatorStarterBlankPrompt': 'I want to design a brand-new scenario from scratch.\
+ Ask me a few concise questions about theme, cast, and whether to include MVU status variables.',
   'hero.creatorStarterAdapt': '🃏 Adapt Existing Assets',
-  'hero.creatorStarterAdaptPrompt': 'List the existing character cards, worldbooks, and scenarios using tavern_list_assets so we can choose one to adapt or upgrade.',
+  'hero.creatorStarterAdaptPrompt':
+    'List the existing character cards, worldbooks, and scenarios using tavern_list_assets so we can choose one to adapt or upgrade.',
   'hero.creatorOpenLibrary': 'Asset Library',
   'hero.importChat': 'Import ST Chat (.jsonl)',
   'dock.playScenario': 'Play “{name}” ▶',
@@ -39,7 +41,8 @@ export const es: Record<TavernUiKey, string> = {
   'cards.delete': 'Delete',
   'cards.restoreOriginal': 'Restore Original',
   'cards.restoreBackfilled': 'Restore Baseline',
-  'cards.restoreBackfilledHint': 'This card has no import-time snapshot: restoring returns the working copy from first startup, without later edits.',
+  'cards.restoreBackfilledHint':
+    'This card has no import-time snapshot: restoring returns the working copy from first startup, without later edits.',
   'cards.restoredSuccess': 'Restored to imported original',
   'cards.empty': 'No character cards yet. Import a PNG/JSON/CHARX card above.',
   'cards.edit': 'Edit',
@@ -72,7 +75,8 @@ export const es: Record<TavernUiKey, string> = {
   'newGame.title': 'Start a New Run',
   'newGame.tabScenario': 'By Scenario',
   'newGame.tabCard': 'By Character Card',
-  'newGame.scenarioHint': 'Creates a fresh session under the chosen scenario and auto-binds its default card, lorebooks, and preset (existing runs are untouched).',
+  'newGame.scenarioHint': 'Creates a fresh session under the chosen scenario and auto-binds its default card, lorebooks, and preset\
+ (existing runs are untouched).',
   'newGame.emptyScenarios': 'No scenarios yet — create one in the Scenario Library, or switch to "By Character Card".',
   'newGame.openLibrary': 'Open Scenario Library',
   'newGame.startScenario': 'Start New Run with Scenario',
@@ -275,7 +279,8 @@ export const es: Record<TavernUiKey, string> = {
   'scenariosPage.noMatch': 'No matching scenarios',
   'scenariosPage.countSummary': '{count} total',
   'scenariosPage.deleteConfirmTitle': 'Delete scenario “{name}”?',
-  'scenariosPage.deleteConfirmDesc': 'Removes this scenario and its workspace folder. Shared library assets (cards, lorebooks, presets) remain preserved.',
+  'scenariosPage.deleteConfirmDesc':
+    'Removes this scenario and its workspace folder. Shared library assets (cards, lorebooks, presets) remain preserved.',
   'scenariosPage.deleteAcknowledge': 'Confirm permanently deleting this scenario and its chats',
   'scenariosPage.deleting': 'Deleting…',
   'scenariosPage.deleteFailed': 'Failed to delete scenario: {error}',
@@ -309,7 +314,8 @@ export const es: Record<TavernUiKey, string> = {
   'status.upstreamBlockedTitle': 'Upstream gateway blocked this turn',
   'status.exportStory': 'Export Clean Story (.md)',
   'status.debugWithAgent': 'Debug with Workbench Agent',
-  'status.debugWithAgentPrompt': 'Call tavern_inspect_session_diagnostics to inspect the recent regex, MVU, and background state of play session {sessionId}, and help me troubleshoot display or generation problems.',
+  'status.debugWithAgentPrompt': 'Call tavern_inspect_session_diagnostics to inspect the recent regex,\
+ MVU, and background state of play session {sessionId}, and help me troubleshoot display or generation problems.',
   'status.defaultPlayerName': 'Traveler',
   'status.slashHandled': 'Handled',
   'status.slashUnhandled': 'Unhandled command',
@@ -393,7 +399,8 @@ export const es: Record<TavernUiKey, string> = {
   'status.historyFloorLabel': 'Floor #{floor}',
   'common.close': 'Close',
   'common.save': 'Save',
-  'world.importOverwriteConfirm': 'A world book with a matching name ("{name}") already exists. Overwrite it? Choose Cancel to keep the existing book and import as a new copy.',
+  'world.importOverwriteConfirm': 'A world book with a matching name ("{name}") already exists. Overwrite it?\
+ Choose Cancel to keep the existing book and import as a new copy.',
   'themes.visualMode': 'Base Color Mode',
   'themes.bubbleRadiusValue': 'Bubble radius: {value} px',
   'themes.backdropBlurValue': 'Backdrop blur: {value} px',

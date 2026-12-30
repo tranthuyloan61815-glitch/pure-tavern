@@ -39,7 +39,11 @@ Mount `dsh-tavern-asset-library` wherever a composition needs local SillyTavern 
 
 ### Import a character card
 
-`parseCharacterCardBuffer(buf, filename)` accepts PNG, JSON, and CHARX bytes and returns a normalized `TavernParsedCard` plus, for CHARX, the extracted avatar PNG. `store.importCardBuffer(buf, filename, explicitCardId?)` persists it. A card imported without an explicit id is named `<slug>-<revision digest>`; an explicit id replaces that derivation.
+`parseCharacterCardBuffer(buf, filename)` returns a normalized `TavernParsedCard` for PNG, JSON, or CHARX, plus the avatar PNG for CHARX.
+
+`store.importCardBuffer(buf, filename, { cardId })` accepts an explicit id. The third argument may also be the id string.
+
+Generated ids fit 96 characters: up to 89 from the name, a hyphen, and six digest characters.
 
 ```text
 const { card, avatarBuffer } = parseCharacterCardBuffer(buf, 'vesper.charx')
@@ -49,6 +53,12 @@ const record = await ctx.tavernAssets.store.importCardBuffer(buf, 'vesper.charx'
 `cardRevisionId` is a SHA-256 prefix over the normalized `spec`, `specVersion`, `data`, and avatar bytes, so the same file always produces the same revision and a re-exported card produces a different one.
 
 ### Read and write assets
+
+World books, presets, regex rules, themes, and quick replies get numbered suffixes when distinct names derive the same file.
+
+Use the returned `id` for edits. Different external ids cannot overwrite each other.
+
+`patchCastMember` merges a change under the cast file lock. It returns `null` if the member has been deleted.
 
 The store exposes one read and one write per asset kind, all asynchronous and directory-scoped:
 

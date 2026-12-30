@@ -36,6 +36,7 @@ const STUDIO_SCOPES: readonly TavernStudioSubTab[] = ['cards', 'presets', 'world
 /** 右侧栏酒馆工作室宿主注入能力。 */
 export interface TavernStudioInjected {
   readonly sessionId: SessionId
+  readonly onOpenSession: (sessionId: SessionId) => void
   readonly sessions: { readonly tavern?: ISessions['tavern'] | undefined }
   readonly activeScenario?: { readonly workspaceId: string; readonly title: string } | undefined
   readonly onEditScenario?: ((workspaceId: string, title: string) => void) | undefined
@@ -70,7 +71,7 @@ function readStudioNavParams(params: unknown): {
  * 角色卡库、预设参数、世界书/正则测试、10 块剧本与记忆、用户三态档案与主题配置。
  */
 export function TavernStudioPanel({
-  useTabInfo, sessionId, sessions, activeScenario, onEditScenario, onCreateScenario,
+  useTabInfo, sessionId, sessions, activeScenario, onEditScenario, onCreateScenario, onOpenSession,
   onQuickRepliesChanged, onAssetsChanged, onThemeModeChange, onQuoteResource, t,
 }: TavernStudioProps): ReactNode {
   const { tab } = useTabInfo()
@@ -279,6 +280,7 @@ export function TavernStudioPanel({
         {subTab === 'cards' && (
           <CardsTab
             sessionId={activeSessionId}
+            onOpenSession={onOpenSession}
             sessions={sessions}
             cards={cards}
             t={t}

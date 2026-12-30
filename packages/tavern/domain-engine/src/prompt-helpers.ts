@@ -63,29 +63,26 @@ export function buildSlicedTranscript(
   settlement: TavernStepSettlementLike | undefined,
   cachedFullFold?: Pick<CachedSessionSurface, 'eventBySeq' | 'folded'>,
 ): { readonly messages: readonly Message[]; readonly regenerationNote?: string; readonly continueTarget?: Message } {
+  // 先回放全部编辑和候选选择，再按楼层序号截取正文。
+  const eventBySeq = cachedFullFold?.eventBySeq ?? indexEventsBySeq(events)
+  const folded = cachedFullFold?.folded ?? foldSurface(events, [...tavernMessageProjections])
+  const msgs: Message[] = []
+  let continueTarget: Message | undefined
+  for (const seq of folded.nodes) {
+    if (settlement?.kind === 'swipe' && seq >= settlement.targetSeq) continue
+    if (settlement?.kind === 'continue' && seq > settlement.targetSeq) continue
+    const projected = resolveFoldedFloorMessage(events, folded, seq, eventBySeq)
+    if (projected === undefined) continue
+    msgs.push(projected)
+    if (settlement?.kind === 'continue' && seq === settlement.targetSeq) continueTarget = projected
+  }
   if (settlement?.kind === 'swipe') {
     const targetSeq = settlement.targetSeq
-    const prefixEvents = events.filter(e => e.seq < targetSeq)
-    const prefixBySeq = indexEventsBySeq(prefixEvents)
-    const folded = foldSurface(prefixEvents, [...tavernMessageProjections])
-    const msgs: Message[] = []
-    for (const seq of folded.nodes) {
-      const projected = resolveFoldedFloorMessage(prefixEvents, folded, seq, prefixBySeq)
-      // A fold node without a projected message is skipped, so a filtered floor
-      // cannot reach the history.
-      /* v8 ignore next -- every folded node of a swipe prefix projects */
-      if (projected !== undefined) msgs.push(projected)
-    }
-    const targetEvent = events.find(e => e.seq === targetSeq)
+    const targetEvent = eventBySeq.get(targetSeq)
     const guidance = settlement.guidance?.trim()
     let note: string
     if (guidance) {
-      const throughEvents = events.filter(e => e.seq <= targetSeq)
-      const throughFolded = foldSurface(throughEvents, [...tavernMessageProjections])
-      const fallbackMsg = targetEvent !== undefined && (targetEvent.type === 'assistant/message' || targetEvent.type === 'tavern/greeting')
-        ? targetEvent.data.message
-        : undefined
-      const currentDraft = resolveFoldedFloorMessage(throughEvents, throughFolded, targetSeq) ?? fallbackMsg
+      const currentDraft = resolveFoldedFloorMessage(events, folded, targetSeq, eventBySeq)
       const draftText = currentDraft !== undefined ? extractMessageText(currentDraft).trim() : ''
       note = draftText
         ? `[Current Draft to Revise]\n${draftText}\n\n[Revision Guidance]\n${guidance}\n`
@@ -99,43 +96,11 @@ export function buildSlicedTranscript(
     return { messages: msgs, regenerationNote: note }
   }
 
-  if (settlement?.kind === 'continue') {
-    const targetSeq = settlement.targetSeq
-    const prefixEvents = events.filter(e => e.seq <= targetSeq)
-    const prefixBySeq = indexEventsBySeq(prefixEvents)
-    const folded = foldSurface(prefixEvents, [...tavernMessageProjections])
-    const msgs: Message[] = []
-    let targetMessage: Message | undefined
-    for (const seq of folded.nodes) {
-      const projected = resolveFoldedFloorMessage(prefixEvents, folded, seq, prefixBySeq)
-      /* v8 ignore next -- every folded node of a continue prefix projects */
-      if (projected !== undefined) {
-        msgs.push(projected)
-        if (seq === targetSeq) targetMessage = projected
-      }
-    }
-    return {
-      messages: msgs,
-      ...(targetMessage !== undefined ? { continueTarget: targetMessage } : {}),
-    }
-  }
-
-  const eventBySeq = cachedFullFold?.eventBySeq ?? indexEventsBySeq(events)
-  const folded = cachedFullFold?.folded ?? foldSurface(events, [...tavernMessageProjections])
-  const msgs: Message[] = []
-  for (const seq of folded.nodes) {
-    const projected = resolveFoldedFloorMessage(events, folded, seq, eventBySeq)
-    /* v8 ignore next -- every folded node of the full log projects */
-    if (projected !== undefined) msgs.push(projected)
-  }
-  return { messages: msgs }
+  return continueTarget === undefined ? { messages: msgs } : { messages: msgs, continueTarget }
 }
 
 /**
- * Guarantee that no `system` message ever appears after a non-system message
- * (gateways like WorkBuddy/Tencent reject trailing `system` turns). When
- * `collapseLeading` is true, also fold consecutive leading `system` messages
- * into a single structured message.
+ * 合并开头的非空系统指令，并将历史中的系统指令改写为用户消息，兼容仅接受一条前置系统消息的网关。
  */
 export function ensureSingleLeadingSystem(
   messages: readonly Message[],
@@ -172,7 +137,8 @@ export function mergeLeadingSystemMessages(messages: readonly Message[]): readon
     if (text !== '') leadingTexts.push(text)
     idx += 1
   }
-  if (leadingTexts.length <= 1) return messages
+  if (idx === 0 || (idx === 1 && leadingTexts.length === 1)) return messages
+  if (leadingTexts.length === 0) return messages.slice(idx)
   return [
     createSystemMessage(leadingTexts.join('\n\n')),
     ...messages.slice(idx),

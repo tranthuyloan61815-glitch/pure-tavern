@@ -642,7 +642,12 @@ export function PresetsTab({
               <button type="button" className={css.btn} onClick={() => { setWideManagerOpen(false) }}>
                 {t('common.close')}
               </button>
-              <button type="button" className={`${css.btn} ${css.btnPrimary}`} disabled={busy || !name.trim()} onClick={() => { void handleSave() }}>
+              <button
+                type="button"
+                className={`${css.btn} ${css.btnPrimary}`}
+                disabled={busy || !name.trim()}
+                onClick={() => { void handleSave() }}
+              >
                 {t('presets.save')}
               </button>
             </div>

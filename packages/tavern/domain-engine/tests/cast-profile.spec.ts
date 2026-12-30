@@ -1,4 +1,9 @@
-import { describe, expect, it } from 'vitest'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { assert, describe, expect, it } from 'vitest'
+import { TavernAssetStore as DiskStore } from '@deepseek-ai/dsh-tavern-asset-library/src/library-store.ts'
+import { parseAutoDiscoveredCast } from '../src/background-helpers.ts'
 import type { TavernAssetStore } from '@deepseek-ai/dsh-tavern-asset-library'
 import type { TavernCardData, TavernCardRecord, TavernCastMember } from '@deepseek-ai/dsh-tavern-asset-library/types'
 import {
@@ -392,7 +397,7 @@ describe('buildSeedCastMemberFromCard', () => {
       personality: '  Curious and precise. '.repeat(30),
     }), 4242)
     expect(seed).toMatchObject({
-      id: 'card:c1',
+      id: 'card-c1',
       name: 'Aria',
       aliases: [],
       roleSummary: 'Keeper of the glass archive',
@@ -416,9 +421,36 @@ describe('buildSeedCastMemberFromCard', () => {
 })
 
 describe('ensureCardsSeededInCast', () => {
+  it('工作室重命名角色后再次初始化不会覆盖人工修改', async ({ onTestFinished }) => {
+    const dir = await mkdtemp(join(tmpdir(), 'tavern-cast-seed-'))
+    onTestFinished(() => rm(dir, { recursive: true, force: true }))
+    const store = new DiskStore(dir)
+    const cards = [card('x'.repeat(96), '林舟')]
+    const [first] = await ensureCardsSeededInCast(store, 's', cards)
+    assert.isDefined(first, '初始化应生成角色档案')
+    const edited = await store.upsertCastMember('s', { ...first, name: '小舟', roleSummary: '手写履历' })
+    expect(await ensureCardsSeededInCast(store, 's', cards)).toEqual([edited])
+    expect(await store.listCast('s')).toEqual([edited])
+  })
+
+  it('自动发现的中文角色在落盘后仍有各自稳定的标识', async ({ onTestFinished }) => {
+    const dir = await mkdtemp(join(tmpdir(), 'tavern-cast-npc-'))
+    onTestFinished(() => rm(dir, { recursive: true, force: true }))
+    const store = new DiskStore(dir)
+    const discover = () => parseAutoDiscoveredCast([{ name: '张三' }, { name: '李四' }], {
+      userName: '玩家', cap: 2, existingNames: new Set(),
+    })
+    const ids = discover().map(member => member.id)
+    for (const member of discover()) await store.upsertCastMember('s', member)
+    const saved = await store.listCast('s')
+    expect(saved.map(member => member.name).sort()).toEqual(['张三', '李四'])
+    expect(saved.map(member => member.id).sort()).toEqual(ids.sort())
+    for (const id of ids) expect(id).toMatch(/^npc-[a-z0-9-]+$/)
+  })
+
   it('is idempotent and never overwrites existing manual edits or alias matches', async () => {
     const edited = member({
-      id: 'card:c1',
+      id: 'card-c1',
       name: 'Aria',
       aliases: ['The Archivist'],
       roleSummary: 'Manually edited role',
@@ -447,7 +479,7 @@ describe('ensureCardsSeededInCast', () => {
       card('b', 'Bob', { description: 'Boisterous sailor' }),
       card('c', 'Carol', { creator_notes: 'Sharp-tongued alchemist' }),
     ], 77)
-    expect(seeded.map(m => m.id)).toEqual(['card:a', 'card:b', 'card:c'])
+    expect(seeded.map(m => m.id)).toEqual(['card-a', 'card-b', 'card-c'])
     expect(seeded.map(m => m.name)).toEqual(['Alice', 'Bob', 'Carol'])
     expect(seeded[2]?.roleSummary).toBe('Sharp-tongued alchemist')
     expect(members).toHaveLength(3)

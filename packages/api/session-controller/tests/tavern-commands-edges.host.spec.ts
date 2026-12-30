@@ -189,13 +189,14 @@ describe('resolveSwipeCandidateMessage', () => {
     const added = swipeAddedEvent(2, 1, 1, 'v1')
     expect(resolveSwipeCandidateMessage([floor, added], seq(1), 1)?.content).toEqual([{ type: 'text', text: 'v1' }])
 
-    // An edit that names no swipe index covers every candidate of the floor.
+    // 未指定候选的编辑属于写入时激活的候选，不能覆盖分叉时指定的其他候选。
     const edited = editedEvent(3, 1, createAssistantMessage({
       content: [{ type: 'text', text: 'edited' }],
       source: { provider: 'mock', model: 'mock' },
     }))
     expect(resolveSwipeCandidateMessage([floor, added, edited], seq(1), 1)?.content)
       .toEqual([{ type: 'text', text: 'edited' }])
+    expect(resolveSwipeCandidateMessage([floor, added, edited], seq(1), 0)?.content).toEqual(floor.data.message.content)
   })
 
   it('ignores an edit that names another swipe index or another role', () => {

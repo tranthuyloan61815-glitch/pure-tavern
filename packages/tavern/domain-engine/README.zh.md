@@ -66,18 +66,21 @@ kind: "package-reference"
 | [`src/macro-registry.ts`](src/macro-registry.ts) | 每个宏一个 handler、变量简写表达式、骰子与比较 |
 | [`src/st-template.ts`](src/st-template.ts) | 展示层只读 ST 模板沙盒引擎（`{{#when}}`、`{{#each}}`、确定性骰子与防污染边界） |
 | [`src/sandbox-eval.ts`](src/sandbox-eval.ts) | 宏 / ST 模板 / 正则 / HTML 净化只读调试沙盒求值器 |
-| [`src/sanitizer.ts`](src/sanitizer.ts) | 面向富文本角色卡面板的 HTML/CSS 清理、CSS 作用域限定与明暗对比度自适配 |
+| [`src/sanitizer.ts`](src/sanitizer.ts) | 分离 Markdown 与角色卡 HTML，清理 HTML 并提取样式块 |
+| [`src/sanitizer-css.ts`](src/sanitizer-css.ts) | 过滤 CSS 声明，限定选择器作用域，并按背景明暗补充文字颜色 |
 | [`src/history-bm25.ts`](src/history-bm25.ts) | 零依赖 CJK+拉丁 BM25 历史全文检索与按会话槽位缓存的索引 |
 | [`src/group-chat.ts`](src/group-chat.ts) | 多角色群聊发言导演（轮询/自然权重/点名/随机） |
 | [`src/swipe-diff.ts`](src/swipe-diff.ts) | 浏览器安全的多分支 Swipe 逐句差异对比引擎 |
 | [`src/cast-profile.ts`](src/cast-profile.ts) | 增量 NPC 人物档案、关系阶段与在场筛选 |
 | [`src/writing-skills.ts`](src/writing-skills.ts) | 分场景写作技巧（6 套内置 + 自定义）动态匹配注入 |
-| [`src/scenario-bundle.ts`](src/scenario-bundle.ts) | 可移植 `.tavern-scenario.json` 剧本整包与全局资产库备份恢复 |
+| [`src/scenario-bundle.ts`](src/scenario-bundle.ts) | 校验并导入剧本包和全局资产库备份 |
+| [`src/scenario-bundle-format.ts`](src/scenario-bundle-format.ts) | 定义并导出 `.tavern-scenario.json` 剧本包和资产库备份 |
 | [`src/story-exporter.ts`](src/story-exporter.ts) | 纯净 Markdown / TXT 小说导出 |
 | [`src/theme-presets.ts`](src/theme-presets.ts) | 策展视觉主题预设与自定义 CSS 净化器 |
 | [`src/background-runner.ts`](src/background-runner.ts) | 单次合并后台结算（MVU/姿势/NPC/候选项）、演员表自动建档、首章提前摘要与可配世界书预筛 |
 | [`src/background-helpers.ts`](src/background-helpers.ts) | 后台模型最低推理挡位解析、人物自动建档与缓存化摘要提取辅助（自 `background-runner.ts` 拆出） |
-| [`src/http-routes.ts`](src/http-routes.ts) | `/api/tavern/*` 路由总入口，委派至 `src/routes/{shared,assets,scenarios,sessions,session-config,actions}.ts` |
+| [`src/http-routes.ts`](src/http-routes.ts) | 验证所有者权限，将 `/api/tavern/*` 请求分派给[路由处理器](src/routes/) |
+| [`src/routes/preset-input.ts`](src/routes/preset-input.ts) | 读取预设提示词、采样参数和世界书设置 |
 | [`src/creator-tools.ts`](src/creator-tools.ts) | 剧本与角色卡创作工具集（辅以 `src/creator-tools-helpers.ts`） |
 | [`src/history-recall-tools.ts`](src/history-recall-tools.ts) | 历史楼层与变量状态只读回忆工具集 |
 | [`src/preset-ids.ts`](src/preset-ids.ts) | 共享的 `scenario-creator` Agent Preset id |
@@ -86,9 +89,17 @@ kind: "package-reference"
 
 `assembleTavernMessages` 依次构建三个区域。稳定前缀承载冻结的玩家档案与 `before_char` 世界书。历史是折叠后的表面 transcript，其中助手轮次的 MVU 协议块已被剥离，并应用了宏与正则改写。尾部增量承载指引、姿势、剧本块、记忆、演员表、MVU 变量与叙事阻尼。历史之后的剧情指令（历史后预设槽位、角色卡后置指令、叙事阻尼，以及重生成或续写提示）以尾随 `user` 角色轮次投递，而不是在对话之后再发送 system 消息：WorkBuddy/腾讯等严格网关只接受一条位于开头的 system 消息，会把之后任何 system 指令当作上游内容拦截。同理，`at_depth` 世界书条目保留其请求的插入深度，但声明了 `role: 'system'` 的条目会以 `user` 角色指令投递，而不是往历史中间再插入一条 system 消息。
 
-`buildSlicedTranscript` 处理三种结算类型：swipe 取目标楼层之前的事件，continue 取到目标楼层为止的事件，普通步骤取整个折叠表面。每个分支都通过 `resolveFoldedFloorMessage` 解析楼层，它优先取投影消息而非原始事件。当结果只含系统消息时，组装会追加一条用户触发消息，使提供方永远不会收到没有消息的请求。
+`buildSlicedTranscript` 先回放完整日志中的候选切换与编辑，再截取正文。改写使用目标楼层之前的历史，并在有指引时附上当前稿；续写包含目标楼层的当前稿，普通步骤使用全部可见楼层。
+
+组装时会过滤开头的空系统消息，并将其余连续的系统指令合并为一条。当结果只含系统消息时，组装会追加一条用户触发消息。
+
+正文导出、章节摘要和历史检索均保留玩家编辑后的楼层。只有当前开场白的编辑会改变其初始变量。
 
 ### 后台结算
+
+结算与候选生成会复核楼层、激活候选和正文修订序号。前台手动更新变量后，后台仅跳过重复的 MVU 写入。
+
+同一会话的并发章节摘要共享一次请求。下一章从提示词实际纳入的最后一楼之后开始。
 
 每次提示词组装前都会 await `waitForSettlement(sessionId, 8000)`，因此下一次请求能看到上一轮的变量。每次后台写入都重新读取日志，并通过 `isFloorTargetStillCurrent` 比对目标楼层与 swipe 下标，因此中途被回滚或切换的楼层永远不会被覆盖。`prescreenWorldInfo` 让后台模型收窄超过十二条已启用非常驻条目的世界书集合，并在四秒超时后降级为全集。
 

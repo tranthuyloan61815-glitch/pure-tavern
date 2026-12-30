@@ -1,20 +1,27 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
-import type { TavernClientActions } from '@deepseek-ai/dsh-api-session-controller/client'
+import type { SessionLiveEventEntry, TavernClientActions } from '@deepseek-ai/dsh-api-session-controller/client'
+import { ConversationNodeAssembler } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { GlobalStandardProps, SessionStandardProps } from '@deepseek-ai/dsh-client-ui-slots'
 import { allowAllAccess, contextMenuHook, makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import type { ChatConversationViewNode, ChatNode } from '../src/client/contract/chat-nodes.ts'
 import type { ChatNodeViewProps } from '../src/client/contract/slots.ts'
-import type { ChatNodeStore } from '../src/client/contract/snapshot.ts'
+import type { ChatNodeStore, ChatSnapshot } from '../src/client/contract/snapshot.ts'
 import type { ChatPresentationPolicy } from '../src/client/presentation-policy.ts'
 import { AssistantMarkdown } from '../src/client/chat/AssistantMarkdown.tsx'
 import { AssistantNodeView } from '../src/client/chat/AssistantNodeView.tsx'
-import { TavernCardBannerView, TavernGreetingNodeView, type TavernFloorHost } from '../src/client/chat/TavernNodes.tsx'
+import { TavernCardBannerView, TavernFloorToolbar, TavernGreetingNodeView, type TavernFloorHost } from '../src/client/chat/TavernNodes.tsx'
+import { UserMessageNodeView } from '../src/client/chat/MessageItem.tsx'
 import { flattenMvuVariables, meterPercentForMvuRow, TavernMvuStatus } from '../src/client/chat/TavernMvuStatus.tsx'
-import { TavernFloorProjector, tavernOverlayDefinition } from '../src/client/conversation-nodes/tavern.ts'
+import {
+  TavernFloorProjector, tavernCardDefinition, tavernGreetingDefinition, tavernOverlayDefinition,
+} from '../src/client/conversation-nodes/tavern.ts'
+import { chatViewDefinition } from '../src/client/conversation-nodes/chat-snapshot-builder.ts'
+import { unknownFallbackDefinition } from '../src/client/conversation-nodes/fallback.ts'
+import { messageDefinition } from '../src/client/conversation-nodes/message.ts'
 import { zh } from '../src/client/locale.ts'
-import { SessionSeq, type SessionId } from '@deepseek-ai/dsh-session/types'
+import { SessionSeq, type SessionEvent, type SessionId } from '@deepseek-ai/dsh-session/types'
 
 afterEach(cleanup)
 
@@ -69,13 +76,14 @@ const DUMMY_USE_PRESENTATION = <S,>(selector: (policy: ChatPresentationPolicy) =
   collapseTiming: 'completion',
 })
 
-function renderAssistantNode(node: ChatNode<'assistant-step'>) {
+function renderAssistantNode(node: ChatNode<'assistant-step'>, groupPart?: string) {
   const t = makeTranslate(zh)
   return render(
     <AssistantNodeView
       {...STANDARD_NODE_RUNTIME}
       SessionProvider={({ children }) => children}
       node={node}
+      {...groupPart === undefined ? {} : { groupPart }}
       t={t}
       openFile={() => {}}
       inspectCall={undefined}
@@ -197,7 +205,179 @@ function makeGreetingNode(): ChatNode<'tavern-greeting'> {
   }
 }
 
+function entry(seq: number, type: string, data: object): SessionLiveEventEntry {
+  const event = { type, data, seq: SessionSeq(seq), time: seq, ...(type === 'user/message' ? { surfaceOp: 'append' } : {}) }
+  return { type: 'event', event: event as SessionEvent }
+}
+
+function chatWindow(initial: readonly SessionLiveEventEntry[]) {
+  const assembler = new ConversationNodeAssembler({
+    entries: () => [tavernCardDefinition, tavernGreetingDefinition, tavernOverlayDefinition, messageDefinition],
+    fallbackEntry: () => unknownFallbackDefinition,
+  }, { entries: () => [chatViewDefinition] })
+  assembler.replaceWindow(initial, false)
+  assembler.activateTarget('chat')
+  const nodes = () => (assembler.snapshot('chat') as ChatSnapshot).nodes.values() as readonly ChatNode[]
+  return {
+    append: (item: SessionLiveEventEntry) => {
+      assembler.append(item)
+      assembler.flush()
+    },
+    nodes,
+    greeting: () => nodes().find((n): n is ChatNode<'tavern-greeting'> => n.kind === 'tavern-greeting')!,
+  }
+}
+
+describe('酒馆会话回放与增量更新', () => {
+  const message = (text: string) => ({ role: 'assistant', content: [{ type: 'text', text }] })
+  const opening = [
+    entry(1, 'tavern/card-bound', { cardId: 'a', cardName: '甲', greetings: ['甲一', '甲二', '甲三'] }),
+    entry(2, 'tavern/greeting', {
+      cardId: 'a', cardName: '甲', greetingIndex: 0, greetingTotal: 3, message: message('甲一'),
+    }),
+  ]
+  const edited = [
+    ...opening,
+    entry(3, 'tavern/swipe-added', { targetSeq: 2, swipeIndex: 3, activate: false, message: message('旧分支') }),
+    entry(4, 'tavern/message-edited', { targetSeq: 2, message: message('全局旧稿') }),
+    entry(5, 'tavern/message-edited', { targetSeq: 2, swipeIndex: 0, message: message('甲的编辑') }),
+  ]
+  const bind = entry(6, 'tavern/card-bound', { cardId: 'b', cardName: '乙', greetings: ['乙一'] })
+  const select = entry(7, 'tavern/swipe-selected', { targetSeq: 2, swipeIndex: 0, message: message('乙一') })
+
+  it.each(['replace', 'apply'])('%s 换卡并重选开场后仅保留新卡的开场白和后续编辑', (mode) => {
+    const chat = chatWindow(mode === 'replace' ? [...edited, bind, select] : edited)
+    if (mode === 'apply') {
+      chat.append(bind)
+      expect(chat.greeting().data.blocks).toEqual([{ kind: 'text', text: '甲的编辑' }])
+      chat.append(select)
+    }
+    const node = chat.greeting()
+    const blocks = [{ kind: 'text', text: '乙一' }]
+    expect(node.data).toMatchObject({
+      cardId: 'b', cardName: '乙', blocks, totalSwipes: 1,
+      tavernFloor: { targetSeq: 2, activeSwipe: 0, totalSwipes: 1, isEdited: false },
+    })
+    expect(node.data.baseSwipes).toEqual({ 0: blocks })
+    const view = render(
+      <TavernGreetingNodeView
+        {...STANDARD_NODE_RUNTIME} node={node} t={makeTranslate(zh)} tavernHost={makeHost().host}
+        openFile={vi.fn()} inspectCall={undefined} forkAt={vi.fn()} loadImage={dummyLoadImage}
+        renderFactorySlot={() => null} useTurnData={DUMMY_USE_TURN_DATA}
+        useDisclosure={DUMMY_USE_DISCLOSURE} useGroupAction={DUMMY_USE_GROUP_ACTION}
+      />,
+    )
+    expect(view.getByText('乙')).toBeDefined()
+    expect(view.getByText('1 / 1')).toBeDefined()
+    chat.append(entry(8, 'tavern/message-edited', { targetSeq: 2, swipeIndex: 0, message: message('乙的新稿') }))
+    expect(chat.greeting().data.blocks).toEqual([{ kind: 'text', text: '乙的新稿' }])
+  })
+
+  it('仅绑定卡片而未重选开场时保留原卡、编辑和额外分支', () => {
+    const chat = chatWindow([...edited, bind])
+    expect(chat.greeting().data).toMatchObject({
+      cardId: 'a', cardName: '甲', blocks: [{ text: '甲的编辑' }], tavernFloor: { isEdited: true, totalSwipes: 4 },
+    })
+  })
+
+  it('再次绑定但不重选开场时，保留上次选中的卡及其后续编辑', () => {
+    const chat = chatWindow([
+      ...edited, bind, select,
+      entry(8, 'tavern/message-edited', { targetSeq: 2, swipeIndex: 0, message: message('乙的新稿') }),
+      entry(9, 'tavern/card-bound', { cardId: 'c', cardName: '丙', greetings: ['丙一', '丙二'] }),
+    ])
+    expect(chat.greeting().data).toMatchObject({
+      cardId: 'b', cardName: '乙', blocks: [{ text: '乙的新稿' }], tavernFloor: { isEdited: true, totalSwipes: 1 },
+    })
+  })
+
+  it('未结算分支可回退到不指定分支的旧版楼层状态', () => {
+    const chat = chatWindow([
+      ...opening,
+      entry(3, 'tavern/state-committed', { targetSeq: 2, variables: { hp: 90 }, summary: '楼层状态' }),
+      entry(4, 'tavern/state-committed', { targetSeq: 2, swipeIndex: 0, variables: { hp: 80 }, summary: '分支状态' }),
+      entry(5, 'tavern/swipe-selected', { targetSeq: 2, swipeIndex: 1, message: message('甲二') }),
+    ])
+    expect(chat.greeting().data.tavernFloor).toMatchObject({ mvuVariables: { hp: 90 }, mvuSummary: '楼层状态' })
+  })
+
+  it.each(['replace', 'apply'])('%s 未结算分支不继承其他分支的变量和摘要', (mode) => {
+    const events = [
+      entry(3, 'tavern/state-committed', { targetSeq: 2, swipeIndex: 0, variables: { hp: 80 }, summary: '甲状态' }),
+      entry(4, 'tavern/swipe-added', { targetSeq: 2, swipeIndex: 1, activate: true, message: message('甲二') }),
+      entry(5, 'tavern/state-committed', { targetSeq: 2, swipeIndex: 1, variables: { hp: 60 }, summary: '乙状态' }),
+      entry(6, 'tavern/swipe-selected', { targetSeq: 2, swipeIndex: 0, message: message('甲一') }),
+    ]
+    const chat = chatWindow(opening)
+    const floors = events.map((item, index) => {
+      if (mode === 'replace') return chatWindow([...opening, ...events.slice(0, index + 1)]).greeting().data.tavernFloor
+      chat.append(item)
+      return chat.greeting().data.tavernFloor
+    })
+    expect(floors.map(f => [f.activeSwipe, f.mvuVariables, f.mvuSummary])).toEqual([
+      [0, { hp: 80 }, '甲状态'], [1, undefined, undefined], [1, { hp: 60 }, '乙状态'], [0, { hp: 80 }, '甲状态'],
+    ])
+  })
+
+  it('导入玩家消息显示玩家工具栏，运行时与时间提示仍为上下文', () => {
+    const chat = chatWindow(['tavern-import', 'runtime-context', 'time-context'].map((kind, index) =>
+      entry(index + 1, 'user/message', {
+        id: kind, role: 'user', source: { kind }, content: [{ type: 'text', text: '玩家发言' }],
+      })))
+    const nodes = chat.nodes()
+    expect(nodes.map(n => n.kind)).toEqual(['user', 'context', 'context'])
+    const user = nodes.find((n): n is ChatNode<'user'> => n.kind === 'user')!
+    const view = render(
+      <UserMessageNodeView
+        {...STANDARD_NODE_RUNTIME} node={user} t={makeTranslate(zh)} tavernHost={makeHost().host}
+        openFile={vi.fn()} inspectCall={undefined} forkAt={vi.fn()} loadImage={dummyLoadImage}
+        renderFactorySlot={() => null} renderSlotChain={() => null} useTurnData={DUMMY_USE_TURN_DATA}
+        useDisclosure={DUMMY_USE_DISCLOSURE} useGroupAction={DUMMY_USE_GROUP_ACTION}
+      />,
+    )
+    fireEvent.click(view.getByText(zh['tavern.edit']))
+    expect(view.getByDisplayValue('玩家发言')).toBeDefined()
+  })
+})
+
 describe('Pure Tavern ui-chat components & projector', () => {
+  it('行内编辑期间锁定切换和重生成，外部切换分支后不能提交旧草稿', () => {
+    const { host, editMessageSpy } = makeHost()
+    const toolbar = (activeSwipe: number) => (
+      <TavernFloorToolbar
+        host={host} t={makeTranslate(zh)} role="assistant" text="原文" rollbackRetainedCount={3}
+        floor={{ targetSeq: 2, activeSwipe, totalSwipes: 3, isEdited: false }}
+      />
+    )
+    const view = render(toolbar(1))
+    fireEvent.click(view.getByText(zh['tavern.edit']))
+    fireEvent.change(view.getByRole('textbox'), { target: { value: '旧草稿' } })
+    for (const label of ['‹', '›', zh['tavern.regenerate']]) {
+      expect.soft((view.getByText(label) as HTMLButtonElement).disabled).toBe(true)
+    }
+    view.rerender(toolbar(2))
+    const save = view.queryByText(zh['tavern.save'])
+    if (save) fireEvent.click(save)
+    expect(editMessageSpy).not.toHaveBeenCalled()
+    expect(view.queryByDisplayValue('旧草稿')).toBeNull()
+  })
+
+  it('同一回复分为推理与正文行时仅正文提供楼层锚点', () => {
+    const node: ChatNode<'assistant-step'> = {
+      key: 'assistant:25', kind: 'assistant-step', id: '25', target: 'chat',
+      anchorSeq: 25, location: { kind: 'session' }, visibility: 'visible',
+      data: {
+        status: 'settled', turn: 1, step: 1, time: 25, tavernHideReasoning: true,
+        blocks: [{ kind: 'reasoning', text: '推理' }, { kind: 'text', text: '正文' }],
+        tavernFloor: { targetSeq: 25, activeSwipe: 0, totalSwipes: 1, isEdited: false },
+      },
+    }
+    const reasoning = renderAssistantNode(node, 'reasoning')
+    const body = renderAssistantNode(node, 'response')
+    expect(reasoning.container.querySelector('[data-tavern-floor-seq], [data-tavern-floor-body-seq]')).toBeNull()
+    expect(body.container.querySelector('[data-tavern-floor-seq="25"][data-tavern-floor-body-seq="25"]')?.textContent).toContain('正文')
+  })
+
   it('folds tavern/floor-speaker events onto assistant-step and turn-tail with per-swipe attribution', () => {
     const projector = new TavernFloorProjector()
     const speakerMatch = (seq: number, time: number, data: {
@@ -542,7 +722,7 @@ describe('Pure Tavern ui-chat components & projector', () => {
     expect(view.getByText('富文本视图')).toBeDefined()
   })
 
-  it('renders multi-paragraph story prose as separate Markdown paragraphs above SillyTavern HTML status panels and keeps scoped card CSS', () => {
+  it('多段正文分段显示在酒馆状态栏上方，并保留卡片的局部样式', () => {
     const t = makeTranslate(zh)
     const view = render(
       <AssistantMarkdown
@@ -557,7 +737,8 @@ describe('Pure Tavern ui-chat components & projector', () => {
               '',
               '<span class="txt">“低声开口的一句。”</span> 她轻轻咬住下唇。',
               '',
-              '<div id="chat-ui-ruka8x2z"><details><summary>包养日记</summary><div class="content-box"><div class="tk-r">阶段：<span>⭐☆☆☆☆</span></div></div></details></div>',
+              '<div id="chat-ui-ruka8x2z"><details><summary>酒馆日志</summary>'
+              + '<div class="content-box"><div class="tk-r">阶段：<span>⭐☆☆☆☆</span></div></div></details></div>',
             ].join('\n'),
           },
         ]}
@@ -586,6 +767,7 @@ describe('Pure Tavern ui-chat components & projector', () => {
     const styleEl = view.container.querySelector('style')
     expect(styleEl?.textContent).toContain('.txt')
     expect(styleEl?.textContent).toContain('dsh-tv-')
+    expect(view.container.querySelector('#chat-ui-ruka8x2z summary')?.textContent).toBe('酒馆日志')
     expect(view.container.querySelector('#chat-ui-ruka8x2z .content-box .tk-r')?.textContent).toContain('⭐☆☆☆☆')
   })
 

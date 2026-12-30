@@ -23,7 +23,12 @@ export function TavernBrandMark({ size, className }: { readonly size: number; re
         strokeLinejoin="round"
       />
       <path d="M14 16.6V22.4M10 22.4H18" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" />
-      <path d="M9.6 10.1C11.4 9.5 13 10.8 14.6 10.2C15.9 9.7 17.2 9.9 18.4 10.2" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" />
+      <path
+        d="M9.6 10.1C11.4 9.5 13 10.8 14.6 10.2C15.9 9.7 17.2 9.9 18.4 10.2"
+        stroke="currentColor"
+        strokeWidth="1.45"
+        strokeLinecap="round"
+      />
       <circle cx="21.4" cy="6.8" r="1.65" fill="currentColor" className={css.brandMarkAccent} />
     </svg>
   )

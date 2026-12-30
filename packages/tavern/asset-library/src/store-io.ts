@@ -46,26 +46,28 @@ export function safeId(raw: string, prefix = 'item'): string {
  * file name is only a derived stem.
  * @param dir - Directory holding this entity kind.
  * @param stem - Derived file stem.
- * @param entityId - Source id this call is writing.
+ * @param sourceId - 本次写入的原始标识，或调用方拿到的规范标识。
  * @param kind - Entity name used in the failure message.
+ * @returns 当前标识对应的已有记录，空闲时返回 null。
  * @throws When a different entity already occupies `stem`.
  */
-export async function assertStemFree(
+export async function assertStemFree<T extends TavernDerivedId & { readonly id: string }>(
   dir: string,
   stem: string,
   sourceId: string,
   kind: string,
-): Promise<void> {
-  const occupant = await readJsonSafe<TavernDerivedId & { readonly id: string }>(join(dir, `${stem}.json`))
+): Promise<T | null> {
+  const occupant = await readJsonSafe<T>(join(dir, `${stem}.json`))
   // A record written before `sourceId` existed can only answer with its stem,
   // so it is treated as owning that stem.
   const occupantSourceId = occupant?.sourceId ?? occupant?.id
-  if (occupant !== null && occupantSourceId !== sourceId) {
+  if (occupant !== null && occupant.id !== sourceId && occupantSourceId !== sourceId) {
     throw new Error(
       `tavern ${kind} stem "${stem}" is already owned by "${occupantSourceId}"`
       + ` and cannot hold "${sourceId}"`,
     )
   }
+  return occupant
 }
 
 /**
@@ -89,17 +91,18 @@ export async function withFileLock<T>(
   filePath: string,
   cycle: () => Promise<T>,
 ): Promise<T> {
-  const previous = locks.get(filePath) ?? Promise.resolve()
+  const key = filePath.toLowerCase()
+  const previous = locks.get(key) ?? Promise.resolve()
   // A rejected predecessor must not reject this cycle; only its completion matters.
   const next = previous.then(cycle, cycle)
   // Retain only the settled tail so a failing cycle never leaves an unhandled
   // rejection behind when no successor arrives; the caller still receives `next`.
   const tail = next.catch(() => undefined)
-  locks.set(filePath, tail)
+  locks.set(key, tail)
   try {
     return await next
   } finally {
-    if (locks.get(filePath) === tail) locks.delete(filePath)
+    if (locks.get(key) === tail) locks.delete(key)
   }
 }
 

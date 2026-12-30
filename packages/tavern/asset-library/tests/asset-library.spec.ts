@@ -512,9 +512,9 @@ describe('@deepseek-ai/dsh-tavern-asset-library', () => {
     try {
       const store = new TavernAssetStore(dir)
       await store.ensureReady()
-      // safeId is lossy: "A B" and "A-B" share one file.
+      // 两个不同的外部标识会映射到同一个文件，且都不是规范标识。
       await store.upsertQuickReply({ id: 'A B', label: 'first', message: 'm1' })
-      await expect(store.upsertQuickReply({ id: 'A-B', label: 'second', message: 'm2' }))
+      await expect(store.upsertQuickReply({ id: 'A/B', label: 'second', message: 'm2' }))
         .rejects.toThrow(/already owned by "A B"/)
       // The original record survives, and updating it still works.
       expect((await store.listQuickReplies()).map(q => q.label)).toEqual(['first'])

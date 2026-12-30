@@ -135,6 +135,6 @@ describe('MVU timeline & revert routes (N4)', () => {
       method: 'GET',
       path: `/api/tavern/sessions/${session.id}/mvu/timeline`,
     })
-    expect((afterTimeline.json['timeline'] as unknown[]).length).toBe(3)
+    expect(afterTimeline.json['timeline']).toHaveLength(3)
   })
 })

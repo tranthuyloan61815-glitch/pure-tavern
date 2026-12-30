@@ -12,7 +12,7 @@
 
 import { randomUUID } from 'node:crypto'
 import type { TavernAssetStore } from '@deepseek-ai/dsh-tavern-asset-library'
-import { MAX_CARD_AVATAR_BYTES } from '@deepseek-ai/dsh-tavern-asset-library/card-parser'
+import { isPngBuffer, MAX_CARD_AVATAR_BYTES } from '@deepseek-ai/dsh-tavern-asset-library/card-parser'
 import type {
   TavernCardData,
   TavernPreset,
@@ -20,7 +20,6 @@ import type {
   TavernPresetSampling,
   TavernQuickReply,
   TavernRegexRule,
-  TavernScenarioProfile,
   TavernScriptChunk,
   TavernThemeRecord,
   TavernUserProfile,
@@ -29,11 +28,19 @@ import type {
   TavernWritingSceneType,
   TavernWritingSkill,
 } from '@deepseek-ai/dsh-tavern-asset-library/types'
+import {
+  LIBRARY_BACKUP_SCHEMA_VERSION,
+  SCENARIO_BUNDLE_SCHEMA_VERSION,
+  type TavernScenarioBundleCard,
+  type TavernScenarioBundlePreset,
+  type TavernScenarioBundleWorldBook,
+  type TavernScenarioBundleRegexRule,
+  type TavernScenarioBundleWritingSkill,
+  type TavernScenarioBundleScript,
+  type TavernScenarioBundle,
+} from './scenario-bundle-format.ts'
 
-/** Schema version for `.tavern-scenario.json` scenario bundles. */
-export const SCENARIO_BUNDLE_SCHEMA_VERSION = 1
-/** Schema version for global library backup files. */
-export const LIBRARY_BACKUP_SCHEMA_VERSION = 1
+export * from './scenario-bundle-format.ts'
 
 const SCENE_TYPES: readonly TavernWritingSceneType[] = [
   'dialogue',
@@ -53,62 +60,6 @@ const BUILTIN_SKILL_IDS: ReadonlySet<string> = new Set([
   'builtin-atmosphere',
   'builtin-crisis',
 ])
-
-/** Portable card entry inside a scenario bundle. */
-export interface TavernScenarioBundleCard {
-  readonly name: string
-  readonly data: TavernCardData
-  readonly avatarBase64?: string | undefined
-}
-
-/** Portable preset entry inside a scenario bundle. */
-export type TavernScenarioBundlePreset =
-  Omit<TavernPreset, 'id' | 'createdAt' | 'updatedAt'> & { readonly id?: string | undefined }
-
-/** Portable world-info book inside a scenario bundle. */
-export type TavernScenarioBundleWorldBook = Omit<TavernWorldInfoBook, 'createdAt' | 'updatedAt'>
-
-/** Portable regex rule inside a scenario bundle. */
-export type TavernScenarioBundleRegexRule = Omit<TavernRegexRule, 'createdAt' | 'updatedAt'>
-
-/** Portable writing skill inside a scenario bundle. */
-export type TavernScenarioBundleWritingSkill = Omit<TavernWritingSkill, 'createdAt' | 'updatedAt'>
-
-/** Portable story script inside a scenario bundle. */
-export interface TavernScenarioBundleScript {
-  readonly title: string
-  readonly chunks: readonly TavernScriptChunk[]
-  readonly cursorIndex: number
-}
-
-/** Portable `.tavern-scenario.json` payload for one scenario. */
-export interface TavernScenarioBundle {
-  readonly schemaVersion: 1
-  readonly exportedAt: number
-  readonly scenario: {
-    readonly title: string
-    readonly synopsis: string
-  }
-  readonly card?: TavernScenarioBundleCard | null
-  readonly preset?: TavernScenarioBundlePreset | null
-  readonly worldBooks: readonly TavernScenarioBundleWorldBook[]
-  readonly regexRules: readonly TavernScenarioBundleRegexRule[]
-  readonly writingSkills: readonly TavernScenarioBundleWritingSkill[]
-  readonly script?: TavernScenarioBundleScript | null
-}
-
-/** Portable backup payload for all global library collections. */
-export interface TavernLibraryBackup {
-  readonly schemaVersion: 1
-  readonly exportedAt: number
-  readonly presets: readonly TavernPreset[]
-  readonly worldBooks: readonly TavernWorldInfoBook[]
-  readonly regexRules: readonly TavernRegexRule[]
-  readonly themes: readonly TavernThemeRecord[]
-  readonly quickReplies: readonly TavernQuickReply[]
-  readonly writingSkills: readonly TavernWritingSkill[]
-  readonly userProfile?: TavernUserProfile | null
-}
 
 /** Result of importing scenario bundle assets into a target workspace. */
 export interface ScenarioBundleImportResult {
@@ -190,19 +141,6 @@ function optionalNumber(value: unknown, label: string): number | undefined {
 
 function freshId(prefix: string): string {
   return `${prefix}-${randomUUID().slice(0, 12)}`
-}
-
-function stripTimestamps<T extends object>(
-  value: T,
-): Omit<T, 'createdAt' | 'updatedAt'> {
-  const record = { ...value } as Record<string, unknown>
-  delete record['createdAt']
-  delete record['updatedAt']
-  return record as Omit<T, 'createdAt' | 'updatedAt'>
-}
-
-function toBase64(bytes: Uint8Array): string {
-  return Buffer.from(bytes).toString('base64')
 }
 
 function fromBase64(value: string, label: string): Uint8Array {
@@ -578,86 +516,6 @@ function validateUserProfile(raw: unknown, label: string): TavernUserProfile {
 }
 
 /**
- * Build a portable `.tavern-scenario.json` payload from the assets linked to `scenario`.
- *
- * Avatar bytes are included by default when they fit within `MAX_CARD_AVATAR_BYTES`;
- * an oversized avatar is skipped rather than failing the export.
- * @param assetStore - Store holding the scenario's assets.
- * @param scenario - Scenario profile whose links are followed.
- * @param options - Set `includeAvatar: false` to omit avatar bytes.
- * @returns A validated scenario bundle ready for JSON serialization.
- */
-export async function buildScenarioBundle(
-  assetStore: TavernAssetStore,
-  scenario: TavernScenarioProfile,
-  options?: { readonly includeAvatar?: boolean | undefined },
-): Promise<TavernScenarioBundle> {
-  const [cardRecord, presets, worldBooks, skills, scripts] = await Promise.all([
-    scenario.defaultCardId !== undefined ? assetStore.getCard(scenario.defaultCardId) : Promise.resolve(null),
-    scenario.defaultPresetId !== undefined
-      ? assetStore.getPreset(scenario.defaultPresetId).then(p => [p])
-      : Promise.resolve([] as TavernPreset[]),
-    scenario.worldInfoIds.length > 0 ? assetStore.listWorldBooks() : Promise.resolve([] as TavernWorldInfoBook[]),
-    assetStore.listWritingSkills(),
-    scenario.scriptId !== undefined ? assetStore.listScripts() : Promise.resolve([]),
-  ])
-  const regexRules: readonly TavernRegexRule[] = scenario.regexIds.length > 0
-    ? await assetStore.listRegexRules(cardRecord?.cardId, scenario.regexIds)
-    : []
-  const worldIdSet = new Set(scenario.worldInfoIds)
-  const regexIdSet = new Set(scenario.regexIds)
-  const stripSource = <T extends { readonly sourceId?: string | undefined }>(value: T): Omit<T, 'sourceId'> => {
-    const { sourceId: _sourceId, ...rest } = value
-    return rest
-  }
-  const selectedWorlds = worldBooks
-    .filter(book => worldIdSet.has(book.id) || worldIdSet.has(book.sourceId ?? ''))
-    .map(book => stripSource(stripTimestamps(book)))
-  const selectedRegex = regexRules
-    .filter(rule => regexIdSet.has(rule.id) || regexIdSet.has(rule.sourceId ?? ''))
-    .map(rule => stripSource(stripTimestamps(rule)))
-  const selectedSkills = skills
-    .filter(skill => skill.scenarioId === scenario.workspaceId)
-    .map(skill => stripSource(stripTimestamps(skill)))
-  const script = scripts.find(s => s.id === scenario.scriptId || s.sourceId === scenario.scriptId)
-  let avatarBase64: string | undefined
-  if (cardRecord !== null && options?.includeAvatar !== false) {
-    const avatar = await assetStore.getCardAvatar(cardRecord.cardId)
-    if (avatar !== null && avatar.byteLength <= MAX_CARD_AVATAR_BYTES) {
-      avatarBase64 = toBase64(avatar)
-    }
-  }
-  return {
-    schemaVersion: SCENARIO_BUNDLE_SCHEMA_VERSION,
-    exportedAt: Date.now(),
-    scenario: {
-      title: scenario.title,
-      synopsis: scenario.synopsis,
-    },
-    ...(cardRecord !== null ? {
-      card: {
-        name: cardRecord.name,
-        data: cardRecord.data,
-        ...(avatarBase64 !== undefined ? { avatarBase64 } : {}),
-      },
-    } : {}),
-    ...(presets[0] !== undefined ? {
-      preset: stripTimestamps(presets[0]),
-    } : {}),
-    worldBooks: selectedWorlds,
-    regexRules: selectedRegex,
-    writingSkills: selectedSkills,
-    ...(script !== undefined ? {
-      script: {
-        title: script.title,
-        chunks: script.chunks,
-        cursorIndex: script.cursorIndex,
-      },
-    } : {}),
-  }
-}
-
-/**
  * Validate and normalize a parsed `.tavern-scenario.json` payload.
  * @param raw - Decoded JSON value.
  * @returns The validated bundle.
@@ -682,7 +540,9 @@ export function validateScenarioBundle(raw: unknown): TavernScenarioBundle {
       data: validateCardData(cardObj['data'], 'card.data'),
       ...(avatarRaw !== undefined ? { avatarBase64: avatarRaw } : {}),
     }
-    if (avatarRaw !== undefined) fromBase64(avatarRaw, 'card.avatarBase64')
+    if (avatarRaw !== undefined && !isPngBuffer(fromBase64(avatarRaw, 'card.avatarBase64'))) {
+      throw new Error('card.avatarBase64：角色卡头像缺少有效的 PNG 文件头')
+    }
   }
 
   let preset: TavernScenarioBundlePreset | null = null
@@ -742,7 +602,7 @@ export async function importScenarioBundleAssets(
       JSON.stringify({ spec: 'chara_card_v2', spec_version: '2.0', data: validated.card.data }),
       'utf8',
     )
-    const imported = await assetStore.importCardBuffer(cardBuffer, `${validated.card.name}.json`)
+    const imported = await assetStore.importCardBuffer(cardBuffer, `${validated.card.name}.json`, { cardId: freshId('card') })
     importedCardId = imported.cardId
     defaultCardId = importedCardId
     if (validated.card.avatarBase64 !== undefined) {
@@ -817,34 +677,6 @@ export async function importScenarioBundleAssets(
     regexIds,
     ...(scriptId !== undefined ? { scriptId } : {}),
     writingSkillIds,
-  }
-}
-
-/**
- * Export all global library collections and the user profile into a backup payload.
- * @param assetStore - Store to read.
- * @returns A validated library backup ready for JSON serialization.
- */
-export async function exportLibraryBackup(assetStore: TavernAssetStore): Promise<TavernLibraryBackup> {
-  const [presets, worldBooks, regexRules, themes, quickReplies, writingSkills, userProfile] = await Promise.all([
-    assetStore.listPresets(),
-    assetStore.listWorldBooks(),
-    assetStore.listRegexRules(undefined, []),
-    assetStore.listThemes(),
-    assetStore.listQuickReplies(),
-    assetStore.listWritingSkills(),
-    assetStore.getUserProfile(),
-  ])
-  return {
-    schemaVersion: LIBRARY_BACKUP_SCHEMA_VERSION,
-    exportedAt: Date.now(),
-    presets,
-    worldBooks,
-    regexRules,
-    themes,
-    quickReplies,
-    writingSkills,
-    userProfile,
   }
 }
 
@@ -938,6 +770,9 @@ export async function importLibraryBackup(
       defaultEnabledNewGames: profile.defaultEnabledNewGames,
       ...(profile.version > 0 ? { confirm: true } : {}),
     })
+    if (profile.version > 0 && profile.draftText !== profile.confirmedText) {
+      await assetStore.updateUserProfile({ draftText: profile.draftText })
+    }
   }
 
   return {

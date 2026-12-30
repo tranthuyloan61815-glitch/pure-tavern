@@ -379,40 +379,85 @@ export function WorldRegexTab({
       />
       <div className={css.row}>
         <label>
-          <input type="checkbox" aria-label={t('world.entryEnabled')} checked={entryForm.enabled} onChange={(e) => { setEntryField('enabled', e.target.checked) }} />
+          <input
+            type="checkbox"
+            aria-label={t('world.entryEnabled')}
+            checked={entryForm.enabled}
+            onChange={(e) => { setEntryField('enabled', e.target.checked) }}
+          />
           {t('world.entryEnabled')}
         </label>
         <label>
-          <input type="checkbox" aria-label={t('world.entryConstant')} checked={entryForm.constant ?? entryForm.keys.trim() === ''} onChange={(e) => { setEntryField('constant', e.target.checked) }} />
+          <input
+            type="checkbox"
+            aria-label={t('world.entryConstant')}
+            checked={entryForm.constant ?? entryForm.keys.trim() === ''}
+            onChange={(e) => { setEntryField('constant', e.target.checked) }}
+          />
           {t('world.entryConstant')}
         </label>
         <label>
-          <input type="checkbox" aria-label={t('world.entrySelective')} checked={entryForm.selective} onChange={(e) => { setEntryField('selective', e.target.checked) }} />
+          <input
+            type="checkbox"
+            aria-label={t('world.entrySelective')}
+            checked={entryForm.selective}
+            onChange={(e) => { setEntryField('selective', e.target.checked) }}
+          />
           {t('world.entrySelective')}
         </label>
       </div>
       <div className={css.row}>
         <label>
           {t('world.entryOrder')}
-          <input type="text" aria-label={t('world.entryOrder')} className={css.input} value={entryForm.order} onChange={(e) => { setEntryField('order', e.target.value) }} />
+          <input
+            type="text"
+            aria-label={t('world.entryOrder')}
+            className={css.input}
+            value={entryForm.order}
+            onChange={(e) => { setEntryField('order', e.target.value) }}
+          />
         </label>
         <label>
           {t('world.entryDepth')}
-          <input type="text" aria-label={t('world.entryDepth')} className={css.input} value={entryForm.depth} onChange={(e) => { setEntryField('depth', e.target.value) }} />
+          <input
+            type="text"
+            aria-label={t('world.entryDepth')}
+            className={css.input}
+            value={entryForm.depth}
+            onChange={(e) => { setEntryField('depth', e.target.value) }}
+          />
         </label>
         <label>
           {t('world.entryProbability')}
-          <input type="text" aria-label={t('world.entryProbability')} className={css.input} value={entryForm.probability} onChange={(e) => { setEntryField('probability', e.target.value) }} />
+          <input
+            type="text"
+            aria-label={t('world.entryProbability')}
+            className={css.input}
+            value={entryForm.probability}
+            onChange={(e) => { setEntryField('probability', e.target.value) }}
+          />
         </label>
         <label>
           {t('world.entryPosition')}
-          <select className={css.input} value={String(entryForm.position)} aria-label={t('world.entryPosition')} onChange={(e) => { setEntryField('position', e.target.value as TavernWorldInfoPosition) }}>
+          <select
+            className={css.input}
+            value={String(entryForm.position)}
+            aria-label={t('world.entryPosition')}
+            onChange={(e) => { setEntryField('position', e.target.value as TavernWorldInfoPosition) }}
+          >
             {POSITIONS.map(p => <option key={p} value={p}>{p}</option>)}
           </select>
         </label>
         <label>
           {t('world.entryRole')}
-          <select className={css.input} value={entryForm.role} aria-label={t('world.entryRole')} onChange={(e) => { setEntryField('role', e.target.value === 'user' ? 'user' : e.target.value === 'assistant' ? 'assistant' : 'system') }}>
+          <select
+            className={css.input}
+            value={entryForm.role}
+            aria-label={t('world.entryRole')}
+            onChange={(e) => {
+              setEntryField('role', e.target.value === 'user' ? 'user' : e.target.value === 'assistant' ? 'assistant' : 'system')
+            }}
+          >
             <option value="system">{t('world.roleSystem')}</option>
             <option value="user">{t('world.roleUser')}</option>
             <option value="assistant">{t('world.roleAssistant')}</option>
@@ -421,19 +466,39 @@ export function WorldRegexTab({
       </div>
       <div className={css.row}>
         <label>
-          <input type="checkbox" aria-label={t('world.entryCaseSensitive')} checked={entryForm.caseSensitive} onChange={(e) => { setEntryField('caseSensitive', e.target.checked) }} />
+          <input
+            type="checkbox"
+            aria-label={t('world.entryCaseSensitive')}
+            checked={entryForm.caseSensitive}
+            onChange={(e) => { setEntryField('caseSensitive', e.target.checked) }}
+          />
           {t('world.entryCaseSensitive')}
         </label>
         <label>
-          <input type="checkbox" aria-label={t('world.entryMatchWholeWords')} checked={entryForm.matchWholeWords} onChange={(e) => { setEntryField('matchWholeWords', e.target.checked) }} />
+          <input
+            type="checkbox"
+            aria-label={t('world.entryMatchWholeWords')}
+            checked={entryForm.matchWholeWords}
+            onChange={(e) => { setEntryField('matchWholeWords', e.target.checked) }}
+          />
           {t('world.entryMatchWholeWords')}
         </label>
         <label>
-          <input type="checkbox" aria-label={t('world.entryPreventRecursion')} checked={entryForm.preventRecursion} onChange={(e) => { setEntryField('preventRecursion', e.target.checked) }} />
+          <input
+            type="checkbox"
+            aria-label={t('world.entryPreventRecursion')}
+            checked={entryForm.preventRecursion}
+            onChange={(e) => { setEntryField('preventRecursion', e.target.checked) }}
+          />
           {t('world.entryPreventRecursion')}
         </label>
         <label>
-          <input type="checkbox" aria-label={t('world.entryExcludeRecursion')} checked={entryForm.excludeRecursion} onChange={(e) => { setEntryField('excludeRecursion', e.target.checked) }} />
+          <input
+            type="checkbox"
+            aria-label={t('world.entryExcludeRecursion')}
+            checked={entryForm.excludeRecursion}
+            onChange={(e) => { setEntryField('excludeRecursion', e.target.checked) }}
+          />
           {t('world.entryExcludeRecursion')}
         </label>
       </div>
@@ -579,7 +644,12 @@ export function WorldRegexTab({
                     <button type="button" className={css.btn} disabled={busy} onClick={() => { startEditEntry(book, entry) }}>
                       {t('world.editEntry')}
                     </button>
-                    <button type="button" className={`${css.btn} ${css.btnDanger}`} disabled={busy} onClick={() => { void deleteEntry(book, entry.id) }}>
+                    <button
+                      type="button"
+                      className={`${css.btn} ${css.btnDanger}`}
+                      disabled={busy}
+                      onClick={() => { void deleteEntry(book, entry.id) }}
+                    >
                       {t('world.deleteEntry')}
                     </button>
                   </div>
@@ -619,33 +689,68 @@ export function WorldRegexTab({
         />
         <div className={css.row}>
           <label>
-            <input type="checkbox" aria-label={t('regex.placementUserInput')} checked={rulePlacement.includes(TAVERN_REGEX_PLACEMENT.USER_INPUT)} onChange={(e) => { setRulePlacement(prev => togglePlacement(prev, TAVERN_REGEX_PLACEMENT.USER_INPUT, e.target.checked)) }} />
+            <input
+              type="checkbox"
+              aria-label={t('regex.placementUserInput')}
+              checked={rulePlacement.includes(TAVERN_REGEX_PLACEMENT.USER_INPUT)}
+              onChange={(e) => { setRulePlacement(prev => togglePlacement(prev, TAVERN_REGEX_PLACEMENT.USER_INPUT, e.target.checked)) }}
+            />
             {t('regex.placementUserInput')}
           </label>
           <label>
-            <input type="checkbox" aria-label={t('regex.placementAiOutput')} checked={rulePlacement.includes(TAVERN_REGEX_PLACEMENT.AI_OUTPUT)} onChange={(e) => { setRulePlacement(prev => togglePlacement(prev, TAVERN_REGEX_PLACEMENT.AI_OUTPUT, e.target.checked)) }} />
+            <input
+              type="checkbox"
+              aria-label={t('regex.placementAiOutput')}
+              checked={rulePlacement.includes(TAVERN_REGEX_PLACEMENT.AI_OUTPUT)}
+              onChange={(e) => { setRulePlacement(prev => togglePlacement(prev, TAVERN_REGEX_PLACEMENT.AI_OUTPUT, e.target.checked)) }}
+            />
             {t('regex.placementAiOutput')}
           </label>
           <label>
-            <input type="checkbox" aria-label={t('regex.placementPrompt')} checked={rulePlacement.includes(TAVERN_PROMPT_PLACEMENT)} onChange={(e) => { setRulePlacement(prev => togglePlacement(prev, TAVERN_PROMPT_PLACEMENT, e.target.checked)) }} />
+            <input
+              type="checkbox"
+              aria-label={t('regex.placementPrompt')}
+              checked={rulePlacement.includes(TAVERN_PROMPT_PLACEMENT)}
+              onChange={(e) => { setRulePlacement(prev => togglePlacement(prev, TAVERN_PROMPT_PLACEMENT, e.target.checked)) }}
+            />
             {t('regex.placementPrompt')}
           </label>
         </div>
         <div className={css.row}>
           <label>
-            <input type="checkbox" aria-label={t('regex.markdownOnly')} checked={ruleMarkdownOnly} onChange={(e) => { setRuleMarkdownOnly(e.target.checked) }} />
+            <input
+              type="checkbox"
+              aria-label={t('regex.markdownOnly')}
+              checked={ruleMarkdownOnly}
+              onChange={(e) => { setRuleMarkdownOnly(e.target.checked) }}
+            />
             {t('regex.markdownOnly')}
           </label>
           <label>
-            <input type="checkbox" aria-label={t('regex.promptOnly')} checked={rulePromptOnly} onChange={(e) => { setRulePromptOnly(e.target.checked) }} />
+            <input
+              type="checkbox"
+              aria-label={t('regex.promptOnly')}
+              checked={rulePromptOnly}
+              onChange={(e) => { setRulePromptOnly(e.target.checked) }}
+            />
             {t('regex.promptOnly')}
           </label>
           <label>
-            <input type="checkbox" aria-label={t('regex.runOnEdit')} checked={ruleRunOnEdit} onChange={(e) => { setRuleRunOnEdit(e.target.checked) }} />
+            <input
+              type="checkbox"
+              aria-label={t('regex.runOnEdit')}
+              checked={ruleRunOnEdit}
+              onChange={(e) => { setRuleRunOnEdit(e.target.checked) }}
+            />
             {t('regex.runOnEdit')}
           </label>
           <label>
-            <input type="checkbox" aria-label={t('regex.disabled')} checked={ruleDisabled} onChange={(e) => { setRuleDisabled(e.target.checked) }} />
+            <input
+              type="checkbox"
+              aria-label={t('regex.disabled')}
+              checked={ruleDisabled}
+              onChange={(e) => { setRuleDisabled(e.target.checked) }}
+            />
             {t('regex.disabled')}
           </label>
         </div>

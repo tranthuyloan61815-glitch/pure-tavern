@@ -268,6 +268,7 @@ export function apply(ctx: ClientContext): void {
     }),
   }, TavernRightGuide)), 'tavern-client-ui: right sidebar guide hub')
 
+  const onOpenSession = (sessionId: SessionId): void => { ctx.uiWorkspace.openSession(sessionId) }
   ctx.effect(() => ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
     name: 'sidebar.right.pane.tab',
     key: TAVERN_STUDIO_ID,
@@ -280,6 +281,7 @@ export function apply(ctx: ClientContext): void {
       return {
         sessionId,
         sessions: ctx.sessions,
+        onOpenSession,
         ...(ownerWs !== undefined && scenarioDisplayTitle !== undefined
           ? { activeScenario: { workspaceId: ownerWs.workspaceId, title: scenarioDisplayTitle } }
           : {}),
@@ -551,6 +553,7 @@ export function apply(ctx: ClientContext): void {
     inject: (sessionId): TavernDockInjected => ({
       sessionId,
       sessions: ctx.sessions,
+      onOpenSession,
       hooks: { quickReplies: quickRepliesStore, scenarios: scenariosStore },
       openStudio,
       openMvu,
@@ -569,6 +572,7 @@ export function apply(ctx: ClientContext): void {
     inject: (sessionId): TavernDockInjected => ({
       sessionId,
       sessions: ctx.sessions,
+      onOpenSession,
       hooks: { quickReplies: quickRepliesStore, scenarios: scenariosStore },
       openStudio,
       openMvu,
@@ -722,7 +726,7 @@ export function apply(ctx: ClientContext): void {
       onRefresh: refreshScenarioMetadata,
       onStartCard: startFreshCardSession,
       onStartStudioWithPrompt: (prompt) => { void startCreatorSession(prompt) },
-      onOpenSession: (sid) => { ctx.uiWorkspace.openSession(sid) },
+      onOpenSession,
       listRecentSessions,
     }),
   }, TavernScenariosPage)), 'tavern-client-ui: scenarios main panel')

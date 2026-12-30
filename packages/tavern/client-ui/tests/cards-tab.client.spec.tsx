@@ -69,6 +69,7 @@ function renderTab(options: {
   readonly onQuoteResource?: (refText: string) => void
 } = {}) {
   const onReload = vi.fn(() => Promise.resolve())
+  const onOpenSession = vi.fn()
   const onStatus = vi.fn()
   const onError = vi.fn()
   const view = render(
@@ -78,13 +79,14 @@ function renderTab(options: {
       cards={options.cards ?? []}
       t={t}
       onReload={onReload}
+      onOpenSession={onOpenSession}
       onStatus={onStatus}
       onError={onError}
       focusCardId={options.focusCardId}
       onQuoteResource={options.onQuoteResource}
     />,
   )
-  return { ...view, onReload, onStatus, onError }
+  return { ...view, onReload, onStatus, onError, onOpenSession }
 }
 
 /** Fire a file input's change with the given files. */
@@ -165,6 +167,16 @@ describe('classic chat import', () => {
     JSON.stringify({ user_name: 'Hero', character_name: 'Alice', chat_metadata: {} }),
     JSON.stringify({ name: 'Alice', is_user: false, is_system: false, mes: 'Hi' }),
   ].join('\n')
+
+  it('角色卡页导入后打开服务端新建的会话', async () => {
+    const newSessionId = 'sess-imported' as SessionId
+    const importClassicChat = vi.fn(() => Promise.resolve(ok({ sessionId: newSessionId, importedCount: 1 })))
+    const { container, onOpenSession } = renderTab({ tavern: { importClassicChat } })
+    await act(async () => {
+      pickFile(container.querySelectorAll<HTMLInputElement>('input[type="file"]')[1]!, makeFile('chat.jsonl', chat))
+    })
+    expect(onOpenSession).toHaveBeenCalledExactlyOnceWith(newSessionId)
+  })
 
   it('imports a JSONL transcript and reports the imported count', async () => {
     stubFetch(() => Promise.resolve(new Response('{}', { status: 200 })))

@@ -1,10 +1,7 @@
 /**
  * Pure Tavern Asset Library Cordis service (`ctx.tavernAssets`).
  *
- * The entry exports only what the Loader loads plus the `TavernAssetStore` service
- * definition other packages type against. Card parsing, JSONL, and preview helpers
- * stay internal: same-package tests import `../src/*.ts` directly, and cross-package
- * consumers use the `./types` subpath.
+ * 服务入口同时提供资产存储类型与标识规范化函数，供领域层按落盘规则生成角色标识。
  *
  * @module @deepseek-ai/dsh-tavern-asset-library
  */
@@ -16,6 +13,7 @@ import z from '@deepseek-ai/schemastery'
 import { TavernAssetStore } from './library-store.ts'
 
 export type { TavernAssetStore } from './library-store.ts'
+export { safeId as normalizeTavernAssetId } from './store-io.ts'
 export type * from './types.ts'
 
 declare module '@deepseek-ai/cordis' {

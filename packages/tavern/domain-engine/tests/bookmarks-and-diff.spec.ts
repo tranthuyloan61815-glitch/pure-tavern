@@ -89,7 +89,7 @@ describe('Session bookmarks & swipe diff routes (N6)', () => {
       path: `/api/tavern/sessions/${session.id}/bookmarks`,
     })
     expect(listed.status).toBe(200)
-    expect((listed.json['bookmarks'] as unknown[]).length).toBe(1)
+    expect(listed.json['bookmarks']).toHaveLength(1)
 
     const deleted = await callRoute({
       session,
