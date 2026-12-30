@@ -75,7 +75,8 @@ kind: "package-reference"
 | [`src/scenario-bundle.ts`](src/scenario-bundle.ts) | 可移植 `.tavern-scenario.json` 剧本整包与全局资产库备份恢复 |
 | [`src/story-exporter.ts`](src/story-exporter.ts) | 纯净 Markdown / TXT 小说导出 |
 | [`src/theme-presets.ts`](src/theme-presets.ts) | 策展视觉主题预设与自定义 CSS 净化器 |
-| [`src/background-runner.ts`](src/background-runner.ts) | 候选项生成、MVU/姿势/NPC 后台结算、章节滚动摘要与世界书预筛 |
+| [`src/background-runner.ts`](src/background-runner.ts) | 单次合并后台结算（MVU/姿势/NPC/候选项）、演员表自动建档、首章提前摘要与可配世界书预筛 |
+| [`src/background-helpers.ts`](src/background-helpers.ts) | 后台模型最低推理挡位解析、人物自动建档与缓存化摘要提取辅助（自 `background-runner.ts` 拆出） |
 | [`src/http-routes.ts`](src/http-routes.ts) | `/api/tavern/*` 路由总入口，委派至 `src/routes/{shared,assets,scenarios,sessions,session-config,actions}.ts` |
 | [`src/creator-tools.ts`](src/creator-tools.ts) | 剧本与角色卡创作工具集（辅以 `src/creator-tools-helpers.ts`） |
 | [`src/history-recall-tools.ts`](src/history-recall-tools.ts) | 历史楼层与变量状态只读回忆工具集 |

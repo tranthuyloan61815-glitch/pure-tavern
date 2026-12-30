@@ -63,7 +63,8 @@ Additional studio and status tools: cards can be created from scratch (`POST /ap
 | File | Role |
 |---|---|
 | [`src/index.ts`](src/index.ts) | Node-half entry; a no-op `apply` |
-| [`src/client/index.ts`](src/client/index.ts) | Browser entry: slot registrations, snapshot stores, wide-viewport MVU HUD auto-open, and open events |
+| [`src/client/index.ts`](src/client/index.ts) | Browser entry: slot registrations, snapshot stores, wide-viewport MVU HUD auto-open, bookmark fork wiring, and open events |
+| [`src/client/boot-helpers.ts`](src/client/boot-helpers.ts) | Background model directory loader and persisted reader-mode restoration helpers (extracted from `src/client/index.ts`) |
 | [`src/client/api.ts`](src/client/api.ts) | `/api/tavern` request wrapper, classic-chat parsing, bubble & theme application |
 | [`src/client/locales.ts`](src/client/locales.ts) | Barrel exporting 8 independent locale dictionaries (`locales/{zh,en,ja,es,fr,de,ru,pt}.ts`) |
 | [`src/client/tavern-tokens.css`](src/client/tavern-tokens.css) | Paper / Dark semantic design tokens |

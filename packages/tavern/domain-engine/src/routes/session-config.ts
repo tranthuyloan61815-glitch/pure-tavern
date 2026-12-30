@@ -5,6 +5,7 @@
  */
 
 import { SessionId } from '@deepseek-ai/dsh-session'
+import { ensureCardsSeededInCast } from '../cast-profile.ts'
 import { createDefaultGroupConfig } from '../group-chat.ts'
 import { resolveSessionSettings } from '../prompt-assembler.ts'
 import {
@@ -267,6 +268,11 @@ export async function handleSessionConfigRoutes(
           ...(rawNext === null || typeof rawNext === 'string' ? { nextSpeakerCardId: rawNext } : {}),
         },
       })
+      if (rawMembers !== undefined && rawMembers.length > 0) {
+        const foundCards = await Promise.all(rawMembers.map(id => assetStore.getCard(id)))
+        const cards = foundCards.filter((card): card is NonNullable<typeof card> => card !== null)
+        if (cards.length > 0) await ensureCardsSeededInCast(assetStore, sessionId, cards)
+      }
       sendJson(res, 200, { group: updated.groupConfig })
       return true
     }

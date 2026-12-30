@@ -23,12 +23,7 @@ import {
   mergeLeadingSystemMessages,
   type TavernStepSettlementLike,
 } from './prompt-helpers.ts'
-import {
-  foldSurface,
-  tavernMessageProjections,
-  type Session,
-  type SessionEvent,
-} from '@deepseek-ai/dsh-session'
+import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
 import type { TavernAssetStore } from '@deepseek-ai/dsh-tavern-asset-library'
 import {
   TAVERN_PROMPT_PLACEMENT,
@@ -67,6 +62,7 @@ import {
   extractMessageText,
   findActiveCardBinding,
   findLatestAssistantFloor,
+  getCachedSessionFold,
   indexEventsBySeq,
   isVisibleUserFloorSource,
   resolveFoldedFloorMessage,
@@ -108,6 +104,7 @@ export {
   extractMessageText,
   findActiveCardBinding,
   findLatestAssistantFloor,
+  getCachedSessionFold,
   indexEventsBySeq,
   isVisibleUserFloorSource,
   resolveFoldedFloorMessage,
@@ -189,8 +186,7 @@ export async function assembleTavernMessages(opts: {
     recentTexts: readonly string[],
   ) => Promise<readonly string[] | null>
 }): Promise<readonly Message[]> {
-  // oxlint-disable-next-line typescript/no-deprecated -- 完整回放当前前缀构造动态提示词
-  const events = opts.session.snapshotEvents()
+  const { events, eventBySeq, folded } = getCachedSessionFold(opts.session)
   const assets = await resolveSessionTavernAssets(events, opts.assetStore, opts.scenario ?? null)
   const { boundEvent, card, preset, scenario, mergedWorldEntries, rules, userName } = assets
 
@@ -210,7 +206,7 @@ export async function assembleTavernMessages(opts: {
   // committed conversation history, and another plugin's system contribution must
   // not disappear from a roleplay request.
   const sliced = opts.settlement !== undefined
-    ? buildSlicedTranscript(events, opts.settlement)
+    ? buildSlicedTranscript(events, opts.settlement, { eventBySeq, folded })
     : { messages: opts.baseMessages }
 
   // Partition the transcript and extract recent texts in one pass instead of
@@ -779,10 +775,7 @@ export async function inspectTavernPromptAssembly(opts: {
   /** Per-message preview character cap; defaults to 20000, `0` returns full text. */
   readonly previewLimit?: number | undefined
 }): Promise<TavernPromptPreview> {
-  // oxlint-disable-next-line typescript/no-deprecated -- 只读快照构造出站结构诊断
-  const events = opts.session.snapshotEvents()
-  const eventBySeq = indexEventsBySeq(events)
-  const folded = foldSurface(events, [...tavernMessageProjections])
+  const { events, eventBySeq, folded } = getCachedSessionFold(opts.session)
   const baseMessages: Message[] = []
   for (const seq of folded.nodes) {
     const projected = resolveFoldedFloorMessage(events, folded, seq, eventBySeq)

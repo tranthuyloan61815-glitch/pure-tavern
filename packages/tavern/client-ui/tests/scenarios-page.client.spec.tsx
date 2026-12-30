@@ -679,3 +679,49 @@ describe('DSH workbench views', () => {
     expect(prompt).toContain('增加好感度与心情字段')
   })
 })
+
+describe('global library backup', () => {
+  it('exports the whole library backup and imports a selected JSON file, then refreshes', async () => {
+    const backup = { version: 1, presets: [] }
+    const fetchMock = vi.fn((input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      if (url.includes('api/tavern/library/export')) {
+        return Promise.resolve(new Response(JSON.stringify({
+          filename: 'tavern-library.json', backup,
+        }), { status: 200 }))
+      }
+      if (url.includes('api/tavern/library/import') && init?.method === 'POST') {
+        return Promise.resolve(new Response(JSON.stringify({
+          presets: 2, worldBooks: 3, regexRules: 4, themes: 1,
+          quickReplies: 5, writingSkills: 6, profileUpdated: false,
+        }), { status: 200 }))
+      }
+      return Promise.resolve(new Response('{}', { status: 200 }))
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const createObjectURL = vi.fn(() => 'blob:tavern-library')
+    const revokeObjectURL = vi.fn()
+    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL, revokeObjectURL }))
+
+    const view = renderPage()
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: zh['profile.exportLibrary'] }))
+    })
+    const urlOf = (input: string | URL | Request): string =>
+      typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+    expect(fetchMock.mock.calls.some(([input]) => urlOf(input).includes('api/tavern/library/export'))).toBe(true)
+    expect(createObjectURL).toHaveBeenCalledOnce()
+    expect(view.container.textContent).toContain(zh['profile.libraryExported'])
+
+    const inputs = Array.from(view.container.querySelectorAll<HTMLInputElement>('input[type="file"]'))
+    const backupInput = inputs.find(input => input.accept === '.json,application/json')!
+    const file = new File([JSON.stringify(backup)], 'tavern-library.json', { type: 'application/json' })
+    await act(async () => {
+      fireEvent.change(backupInput, { target: { files: [file] } })
+    })
+    expect(fetchMock.mock.calls.some(([input, init]) => urlOf(input).includes('api/tavern/library/import')
+      && init?.method === 'POST')).toBe(true)
+    expect(view.container.textContent).toContain('已导入备份（预设 2 / 世界书 3 / 正则 4 / 技巧 6）')
+    expect(view.onRefresh).toHaveBeenCalledTimes(2)
+  })
+})

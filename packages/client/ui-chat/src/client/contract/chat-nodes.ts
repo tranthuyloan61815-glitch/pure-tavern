@@ -34,6 +34,12 @@ export type ChatNode<Kind extends ChatNodeKind = ChatNodeKind> = {
   }
 }[Kind]
 
+/** Persisted speaker attribution for a group-chat or switched-card assistant floor. */
+export interface TavernFloorSpeaker {
+  readonly cardId: string
+  readonly cardName: string
+}
+
 /** Tavern swipe, inline-edit, and MVU commit metadata attached onto projected chat floors. */
 export interface TavernFloorMeta {
   readonly targetSeq: number
@@ -42,6 +48,7 @@ export interface TavernFloorMeta {
   readonly isEdited: boolean
   readonly mvuSummary?: string | undefined
   readonly mvuVariables?: Record<string, unknown> | undefined
+  readonly speaker?: TavernFloorSpeaker | undefined
 }
 
 /** Final Assistant row payload shared by streaming and settled states. */

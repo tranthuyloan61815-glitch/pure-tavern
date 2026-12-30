@@ -149,6 +149,7 @@ export const TavernBookmarksSection = memo(function TavernBookmarksSection({
   latestTargetSeq,
   mvuSummary,
   disabled,
+  onForkAtSeq,
   t,
 }: {
   readonly sessionId: SessionId
@@ -156,6 +157,7 @@ export const TavernBookmarksSection = memo(function TavernBookmarksSection({
   readonly latestTargetSeq: number
   readonly mvuSummary?: string | undefined
   readonly disabled: boolean
+  readonly onForkAtSeq?: ((atSeq: number) => Promise<void>) | undefined
   readonly t: TavernTranslate
 }): ReactNode {
   const [items, setItems] = useState<readonly TavernBookmark[]>([])
@@ -167,6 +169,11 @@ export const TavernBookmarksSection = memo(function TavernBookmarksSection({
   const [error, setError] = useState<string | null>(null)
   const sessionRef = useRef(sessionId)
   sessionRef.current = sessionId
+  const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(() => () => {
+    if (flashTimerRef.current !== null) clearTimeout(flashTimerRef.current)
+  }, [])
 
   useEffect(() => {
     setItems([])
@@ -230,6 +237,39 @@ export const TavernBookmarksSection = memo(function TavernBookmarksSection({
       await tavernApi.deleteBookmark(target, bookmarkId)
       if (sessionRef.current !== target) return
       setItems(prev => prev.filter(item => item.id !== bookmarkId))
+    } catch (err: unknown) {
+      if (sessionRef.current !== target) return
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      if (sessionRef.current === target) setBusy(false)
+    }
+  }
+
+  const handleJump = (targetSeq: number): void => {
+    const el = document.querySelector(`[data-tavern-floor-seq="${String(targetSeq)}"]`)
+    if (el === null) {
+      setNotice(t('bookmarks.floorNotVisible'))
+      return
+    }
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    el.setAttribute('data-tavern-floor-flash', 'true')
+    if (flashTimerRef.current !== null) clearTimeout(flashTimerRef.current)
+    flashTimerRef.current = setTimeout(() => {
+      flashTimerRef.current = null
+      el.removeAttribute('data-tavern-floor-flash')
+    }, 1200)
+  }
+
+  const handleFork = async (targetSeq: number): Promise<void> => {
+    if (onForkAtSeq === undefined) return
+    const target = sessionId
+    setBusy(true)
+    setError(null)
+    setNotice(null)
+    try {
+      await onForkAtSeq(targetSeq)
+      if (sessionRef.current !== target) return
+      setNotice(t('bookmarks.forked'))
     } catch (err: unknown) {
       if (sessionRef.current !== target) return
       setError(err instanceof Error ? err.message : String(err))
@@ -304,6 +344,26 @@ export const TavernBookmarksSection = memo(function TavernBookmarksSection({
             {item.mvuSummary !== undefined && item.mvuSummary !== '' && (
               <div className={extrasCss.itemMeta}>{item.mvuSummary}</div>
             )}
+            <div className={extrasCss.row}>
+              <button
+                type="button"
+                className={css.btn}
+                disabled={disabled || busy}
+                onClick={() => { handleJump(item.targetSeq) }}
+              >
+                {t('bookmarks.jumpBtn')}
+              </button>
+              {onForkAtSeq !== undefined && (
+                <button
+                  type="button"
+                  className={css.btn}
+                  disabled={disabled || busy}
+                  onClick={() => { void handleFork(item.targetSeq) }}
+                >
+                  {t('bookmarks.forkBtn')}
+                </button>
+              )}
+            </div>
           </div>
         ))}
       </div>

@@ -75,6 +75,14 @@ export interface Config {
   diceLimit?: number
   /** Maximum die face count one `{{roll}}` or `/roll` expression may request. */
   diceSidesLimit?: number
+  /** World Info prescreen strategy; `'local'` avoids the synchronous LLM prescreen call. */
+  prescreenMode?: 'local' | 'llm'
+  /** Seed cast sheets from participant cards when a session group is configured. */
+  autoDiscoverCast?: boolean
+  /** Maximum number of cast sheets auto-seeded from cards. */
+  castMaxAutoDiscovered?: number
+  /** Assistant-floor threshold for applying the first chapter summary floor. */
+  firstChapterSummaryFloors?: number
 }
 
 /** Resolved configuration after schemastery defaults. */
@@ -119,6 +127,10 @@ export const ConfigSchema: z<Config, ResolvedConfig> = z.object({
   // limit: a misconfiguration of 1e9 exhausts memory before the roll returns.
   diceLimit: z.number().min(1).max(10_000).default(50),
   diceSidesLimit: z.number().min(2).max(1_000_000).default(1000),
+  prescreenMode: z.union(['local', 'llm']).default('local'),
+  autoDiscoverCast: z.boolean().default(true),
+  castMaxAutoDiscovered: z.number().min(0).max(50).default(8),
+  firstChapterSummaryFloors: z.number().min(0).max(200).default(4),
 })
 
 /** Config values used when the engine runs without a resolved plugin config. */

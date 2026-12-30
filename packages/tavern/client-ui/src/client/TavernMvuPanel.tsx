@@ -47,6 +47,7 @@ export interface TavernMvuInjected {
    * only the default route.
    */
   readonly listBackgroundModels?: (() => Promise<readonly TavernBackgroundModelOption[]>) | undefined
+  readonly onForkAtSeq?: ((sessionId: SessionId, atSeq: number) => Promise<void>) | undefined
 }
 
 type TavernMvuProps = PropsRuntime<'sidebar.right.pane.tab'>
@@ -93,6 +94,7 @@ export function TavernMvuPanel({
   onDebugSession,
   onOpenStudio,
   listBackgroundModels,
+  onForkAtSeq,
   t,
 }: TavernMvuProps): ReactNode {
   const { tab } = useTabInfo()
@@ -675,6 +677,7 @@ export function TavernMvuPanel({
           latestTargetSeq={recentFloors?.at(-1)?.seq ?? projection?.targetSeq ?? 0}
           mvuSummary={projection?.summary}
           disabled={loading}
+          onForkAtSeq={onForkAtSeq !== undefined ? (atSeq => onForkAtSeq(activeSessionId, atSeq)) : undefined}
           t={t}
         />
 

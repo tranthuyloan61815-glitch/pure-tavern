@@ -561,6 +561,48 @@
   padding: 0 2px;
 }
 
+/* Group-chat / switched-card speaker attribution on assistant floors. */
+.assistantFloorWrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.assistantSpeakerHeader {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+  min-width: 0;
+}
+
+.assistantSpeakerName {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--dsh-ui-text, var(--dsw-alias-label-primary));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Bookmark jump highlight: accent outline and soft wash pulse in both Paper Light and Dark Tavern. */
+:global([data-tavern-floor-flash='true']) {
+  outline: 2px solid var(--dsh-ui-accent, var(--tavern-accent, var(--dsw-alias-state-business-primary)));
+  outline-offset: 3px;
+  border-radius: var(--dsh-ui-radius-md, var(--dsw-radius-md));
+  animation: tavernFloorFlash 1500ms ease-out;
+}
+
+@keyframes tavernFloorFlash {
+  0%, 35% {
+    background: color-mix(in srgb, var(--dsh-ui-accent, var(--tavern-accent, var(--dsw-alias-state-business-primary))) 20%, transparent);
+  }
+  100% {
+    background: transparent;
+  }
+}
+
 /* Novel Reader Mode: book typography for greeting prose and the assistant
    markdown rendered inside the greeting card (`.greetingBody` no longer exists). */
 :global(html[data-tavern-reader-mode='novel']) .greetingRoot {

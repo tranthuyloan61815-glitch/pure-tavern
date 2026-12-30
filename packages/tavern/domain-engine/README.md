@@ -74,7 +74,8 @@ Roleplay sessions run under the `standard` preset or no preset and receive only 
 | [`src/scenario-bundle.ts`](src/scenario-bundle.ts) | Portable `.tavern-scenario.json` scenario bundle and full library backup/restore |
 | [`src/story-exporter.ts`](src/story-exporter.ts) | Clean Markdown / TXT story exporter |
 | [`src/theme-presets.ts`](src/theme-presets.ts) | Curated visual theme presets and custom CSS sanitizer |
-| [`src/background-runner.ts`](src/background-runner.ts) | Candidate generation, MVU/posture/cast settlement, rolling chapter summaries, and World Info prescreening |
+| [`src/background-runner.ts`](src/background-runner.ts) | Single-pass aftermath (MVU/posture/cast/candidates), auto-seeded cast discovery, early chapter summaries, and configurable World Info prescreening |
+| [`src/background-helpers.ts`](src/background-helpers.ts) | Background LLM minimum-reasoning resolution, cast update/discovery helpers, and cached transcript extraction (extracted from `background-runner.ts`) |
 | [`src/http-routes.ts`](src/http-routes.ts) | Owner-authenticated `/api/tavern/*` router delegating to `src/routes/{shared,assets,scenarios,sessions,session-config,actions}.ts` |
 | [`src/creator-tools.ts`](src/creator-tools.ts) | Scenario & card authoring tool set (with `src/creator-tools-helpers.ts`) |
 | [`src/history-recall-tools.ts`](src/history-recall-tools.ts) | Read-only history floor and state recall tool set |

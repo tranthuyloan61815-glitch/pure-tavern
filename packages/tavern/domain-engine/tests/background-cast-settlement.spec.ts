@@ -218,12 +218,13 @@ describe('automatic incremental cast settlement', () => {
     expect(cast[0]?.relationshipStage).toBeUndefined()
   })
 
-  it('leaves the settlement prompt unchanged when no cast is tracked', async () => {
-    const rig = await boot({ chapterSummaryInterval: 0 })
+  it('leaves the settlement prompt unchanged when casting is disabled', async () => {
+    const rig = await boot({ chapterSummaryInterval: 0, autoCastSettlement: false, autoDiscoverCast: false })
     seedTurn(rig)
     rig.adapter.replies = [JSON.stringify({ posture: { summary: 'Aria 站着' } })]
     await rig.runner.runSettlement(rig.session)
     expect(rig.adapter.prompts[0]?.system).not.toContain('castUpdates')
+    expect(rig.adapter.prompts[0]?.system).not.toContain('newCast')
   })
 })
 

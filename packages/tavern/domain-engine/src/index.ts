@@ -41,6 +41,7 @@ import {
   resolveSessionTavernAssets,
 } from './prompt-assembler.ts'
 import { TavernBackgroundRunner } from './background-runner.ts'
+import { ensureCardsSeededInCast } from './cast-profile.ts'
 import { ConfigSchema, type Config } from './config.ts'
 import { ROLEPLAY_AGENT_PRESET_ID, SCENARIO_CREATOR_PRESET_ID } from './preset-ids.ts'
 
@@ -308,6 +309,13 @@ export class TavernDomainService extends Service {
       const pendingSpeaker = this.pendingGroupSpeakers.get(agent.session.id)
       this.pendingGroupSpeakers.delete(agent.session.id)
       if (pendingSpeaker !== undefined) {
+        const speakerCard = await ctx.tavernAssets.store.getCard(pendingSpeaker.speakerCardId)
+        agent.session.append('tavern/floor-speaker', {
+          targetSeq: floor.targetSeq,
+          swipeIndex: floor.swipeIndex,
+          cardId: pendingSpeaker.speakerCardId,
+          cardName: speakerCard?.name ?? pendingSpeaker.speakerCardId,
+        })
         await ctx.tavernAssets.store.updateSessionConfig(agent.session.id, {
           groupConfig: {
             lastSpeakerCardId: pendingSpeaker.speakerCardId,
@@ -317,13 +325,12 @@ export class TavernDomainService extends Service {
       }
 
       const settings = resolveSessionSettings(events)
-      // Both runners record a failure as a tavern/background-status event and
-      // resolve rather than reject; this only stops a stray rejection from
-      // surfacing as an unhandled promise rejection.
-      void this.backgroundRunner.runSettlement(agent.session, floor.targetSeq, floor.swipeIndex).catch(() => {})
-      if (settings.autoCandidates) {
-        void this.backgroundRunner.generateCandidates(agent.session).catch(() => {})
-      }
+      // The merged settlement records its own failures as tavern/background-status
+      // events; this only stops a stray rejection from surfacing as an unhandled
+      // promise rejection.
+      void this.backgroundRunner.runSettlement(agent.session, floor.targetSeq, floor.swipeIndex, {
+        includeCandidates: settings.autoCandidates,
+      }).catch(() => {})
     })
 
     // 4. 当在剧本（Workspace）下创建新会话时，自动注入剧本绑定的默认角色卡、开场白与玩家画像快照；剧本创作模式跳过 RP 绑卡。
@@ -364,6 +371,7 @@ export class TavernDomainService extends Service {
               }),
             }, { surfaceOp: 'append' })
           }
+          await ensureCardsSeededInCast(ctx.tavernAssets.store, session.id, [card])
         }
       }
 

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { zh } from '../src/client/locales.ts'
@@ -119,6 +119,111 @@ describe('TavernMvuExtras & TavernSandboxCard', () => {
     const deleteButtons = view.getAllByLabelText('移除')
     fireEvent.click(deleteButtons[0] as HTMLButtonElement)
     await waitFor(() => { expect(view.queryByText('雨夜初遇')).toBeNull() })
+  })
+
+  it('jumps a bookmark to its matching floor and flashes it, or reports a missing floor', async () => {
+    vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response(JSON.stringify({
+      bookmarks: [
+        {
+          id: 'bm-jump', sessionId: 'sess-extras', name: '雨夜初遇', note: '',
+          floorNo: 2, targetSeq: 4, createdAt: 1, updatedAt: 1,
+        },
+      ],
+    }), { status: 200 }))))
+    const floor = document.createElement('div')
+    floor.setAttribute('data-tavern-floor-seq', '4')
+    const scrollIntoView = vi.fn()
+    floor.scrollIntoView = scrollIntoView
+    document.body.append(floor)
+
+    const view = render(
+      <TavernBookmarksSection
+        sessionId={sessionId}
+        latestFloorNo={5}
+        latestTargetSeq={10}
+        disabled={false}
+        t={t}
+      />,
+    )
+    const details = view.getByTestId('mvu-bookmarks-fold') as HTMLDetailsElement
+    details.open = true
+    fireEvent(details, new Event('toggle'))
+    await waitFor(() => { expect(view.getByText('雨夜初遇')).toBeDefined() })
+
+    fireEvent.click(view.getByRole('button', { name: zh['bookmarks.jumpBtn'] }))
+    expect(scrollIntoView).toHaveBeenCalledWith({ behavior: 'smooth', block: 'center' })
+    expect(floor.getAttribute('data-tavern-floor-flash')).toBe('true')
+    await waitFor(() => { expect(floor.hasAttribute('data-tavern-floor-flash')).toBe(false) }, { timeout: 2500 })
+
+    floor.remove()
+    fireEvent.click(view.getByRole('button', { name: zh['bookmarks.jumpBtn'] }))
+    expect(view.getByText(zh['bookmarks.floorNotVisible'])).toBeDefined()
+  })
+
+  it('forks a branch at the bookmark target sequence and reports rejection', async () => {
+    vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response(JSON.stringify({
+      bookmarks: [
+        {
+          id: 'bm-fork', sessionId: 'sess-extras', name: '钟楼摊牌', note: '',
+          floorNo: 3, targetSeq: 7, createdAt: 1, updatedAt: 1,
+        },
+      ],
+    }), { status: 200 }))))
+    const onForkAtSeq = vi.fn(() => Promise.resolve())
+
+    const view = render(
+      <TavernBookmarksSection
+        sessionId={sessionId}
+        latestFloorNo={5}
+        latestTargetSeq={10}
+        disabled={false}
+        onForkAtSeq={onForkAtSeq}
+        t={t}
+      />,
+    )
+    const details = view.getByTestId('mvu-bookmarks-fold') as HTMLDetailsElement
+    details.open = true
+    fireEvent(details, new Event('toggle'))
+    await waitFor(() => { expect(view.getByText('钟楼摊牌')).toBeDefined() })
+
+    await act(async () => {
+      fireEvent.click(view.getByRole('button', { name: zh['bookmarks.forkBtn'] }))
+    })
+    expect(onForkAtSeq).toHaveBeenCalledWith(7)
+    expect(view.getByText(zh['bookmarks.forked'])).toBeDefined()
+  })
+
+  it('shows a fork rejection as an alert', async () => {
+    vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response(JSON.stringify({
+      bookmarks: [
+        {
+          id: 'bm-fork-err', sessionId: 'sess-extras', name: '失败分叉', note: '',
+          floorNo: 3, targetSeq: 9, createdAt: 1, updatedAt: 1,
+        },
+      ],
+    }), { status: 200 }))))
+    const onForkAtSeq = vi.fn(() => Promise.reject(new Error('分支创建失败')))
+
+    const view = render(
+      <TavernBookmarksSection
+        sessionId={sessionId}
+        latestFloorNo={5}
+        latestTargetSeq={10}
+        disabled={false}
+        onForkAtSeq={onForkAtSeq}
+        t={t}
+      />,
+    )
+    const details = view.getByTestId('mvu-bookmarks-fold') as HTMLDetailsElement
+    details.open = true
+    fireEvent(details, new Event('toggle'))
+    await waitFor(() => { expect(view.getByText('失败分叉')).toBeDefined() })
+
+    await act(async () => {
+      fireEvent.click(view.getByRole('button', { name: zh['bookmarks.forkBtn'] }))
+    })
+    expect(onForkAtSeq).toHaveBeenCalledWith(9)
+    expect(view.getByRole('alert').textContent).toBe('分支创建失败')
   })
 
   it('loads and saves context budget and BM25 auto-recall config', async () => {

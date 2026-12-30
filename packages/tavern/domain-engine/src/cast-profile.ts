@@ -4,7 +4,9 @@
  * @module @deepseek-ai/dsh-tavern-domain-engine/cast-profile
  */
 
+import type { TavernAssetStore } from '@deepseek-ai/dsh-tavern-asset-library'
 import type {
+  TavernCardRecord,
   TavernCastMember,
   TavernCastMilestone,
   TavernCastSecret,
@@ -327,4 +329,71 @@ export function applyCastIncrementalPatch(
     ...(secrets !== undefined ? { secrets } : {}),
     updatedAt: now,
   }
+}
+
+function firstNonEmptyLine(text: string | undefined): string {
+  for (const line of (text ?? '').split(/\r?\n/u)) {
+    const trimmed = line.trim()
+    if (trimmed !== '') return trimmed.slice(0, 140)
+  }
+  return ''
+}
+
+/**
+ * Build a clean initial cast sheet from a library character card.
+ * @param card - Card record whose name, description, creator notes, and personality seed the sheet.
+ * @param now - Timestamp stamped on the sheet (default `Date.now()`).
+ * @returns A new cast member sheet with `card:<cardId>` identity and all required fields.
+ */
+export function buildSeedCastMemberFromCard(
+  card: TavernCardRecord,
+  now: number = Date.now(),
+): TavernCastMember {
+  return {
+    id: `card:${card.cardId}`,
+    sessionId: '',
+    name: card.name.trim() || card.cardId,
+    aliases: [],
+    roleSummary: firstNonEmptyLine(card.data.description) || firstNonEmptyLine(card.data.creator_notes),
+    motivation: '',
+    personality: card.data.personality.trim().slice(0, 240),
+    appearance: '',
+    outfit: '',
+    speechStyle: '',
+    relationships: '',
+    presentInScene: true,
+    relationshipStage: '',
+    updatedAt: now,
+  }
+}
+
+/**
+ * Seed cast sheets for cards that are not yet represented in a session's cast.
+ * Existing sheets are never overwritten; empty-named cards are skipped.
+ * @param assetStore - Store owning the session cast records.
+ * @param sessionId - Session whose cast is seeded.
+ * @param cards - Cards to consider for seeding.
+ * @param now - Timestamp stamped on newly seeded sheets (default `Date.now()`).
+ * @returns The full cast list after seeding.
+ */
+export async function ensureCardsSeededInCast(
+  assetStore: Pick<TavernAssetStore, 'listCast' | 'upsertCastMember'>,
+  sessionId: string,
+  cards: readonly TavernCardRecord[],
+  now: number = Date.now(),
+): Promise<readonly TavernCastMember[]> {
+  const existing = await assetStore.listCast(sessionId)
+  const result: TavernCastMember[] = [...existing]
+  const seenIds = new Set(existing.map(member => member.id))
+  const seenNames = new Set(existing.flatMap(member => [member.name, ...member.aliases]).map(normalizeText))
+  for (const card of cards) {
+    if (card.name.trim() === '') continue
+    const seed = buildSeedCastMemberFromCard(card, now)
+    if (seenIds.has(seed.id) || seenNames.has(normalizeText(seed.name))) continue
+    const saved = await assetStore.upsertCastMember(sessionId, seed)
+    result.push(saved)
+    seenIds.add(saved.id)
+    seenNames.add(normalizeText(saved.name))
+  }
+  return result
 }

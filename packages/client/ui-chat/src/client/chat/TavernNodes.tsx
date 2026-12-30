@@ -312,7 +312,7 @@ export const TavernFloorToolbar = memo(function TavernFloorToolbar({
   const canMoveNext = floor.activeSwipe + 1 < floor.totalSwipes || (role !== 'user' && allowGenerate)
 
   return (
-    <div className={css.toolbar} data-tavern-floor={floor.targetSeq}>
+    <div className={css.toolbar} data-tavern-floor={floor.targetSeq} data-tavern-floor-seq={floor.targetSeq}>
       {role !== 'user' && (
         <TavernMvuStatus summary={floor.mvuSummary} variables={floor.mvuVariables} defaultCollapsed={true} t={t} />
       )}
@@ -573,7 +573,7 @@ export const TavernFloorToolbar = memo(function TavernFloorToolbar({
 })
 
 /** Character portrait thumbnail for tavern banners and greeting floors, falling back to an initial badge on load error. */
-const TavernCardAvatar = memo(function TavernCardAvatar({
+export const TavernCardAvatar = memo(function TavernCardAvatar({
   cardId,
   cardName,
   size,
@@ -689,7 +689,7 @@ export const TavernGreetingNodeView = memo(function TavernGreetingNodeView({
     [data.blocks, data.cardName, displayUserName, data.tavernFloor.mvuVariables],
   )
   return (
-    <div className={css.greetingRoot} data-tavern-greeting={data.cardId}>
+    <div className={css.greetingRoot} data-tavern-greeting={data.cardId} data-tavern-floor-seq={data.tavernFloor.targetSeq}>
       <div className={css.greetingHeader}>
         <div className={css.greetingSpeakerRow}>
           <TavernCardAvatar cardId={data.cardId} cardName={data.cardName} size="md" />

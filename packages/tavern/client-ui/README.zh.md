@@ -64,7 +64,8 @@ kind: "package-reference"
 | 文件 | 职责 |
 |---|---|
 | [`src/index.ts`](src/index.ts) | Node 半部入口；一个空操作的 `apply` |
-| [`src/client/index.ts`](src/client/index.ts) | 浏览器入口：slot 注册、快照 store、宽屏 MVU HUD 自动展开与两个打开事件 |
+| [`src/client/index.ts`](src/client/index.ts) | 浏览器入口：slot 注册、快照 store、宽屏 MVU HUD 自动展开、书签平行分叉接线与打开事件 |
+| [`src/client/boot-helpers.ts`](src/client/boot-helpers.ts) | 后台模型路由加载与小说阅读模式持久化恢复辅助（自 `src/client/index.ts` 拆出） |
 | [`src/client/api.ts`](src/client/api.ts) | `/api/tavern` 请求包装、经典聊天解析、自定义气泡与主题应用 |
 | [`src/client/locales.ts`](src/client/locales.ts) | 8 语种词典桶出口，聚合 `src/client/locales/{zh,en,ja,es,fr,de,ru,pt}.ts` |
 | [`src/client/tavern-tokens.css`](src/client/tavern-tokens.css) | 浅纸 / 深酒馆双色语义 Design Tokens |

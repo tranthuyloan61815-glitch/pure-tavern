@@ -37,6 +37,37 @@ describe('Pure Tavern core session events and projections', () => {
     expect(currentSessionMessageProjections).toEqual(expect.arrayContaining([...tavernMessageProjections]))
   })
 
+  it('appends tavern/floor-speaker with exact fields and registers it in KNOWN_SESSION_EVENT_TYPES', () => {
+    expect(KNOWN_SESSION_EVENT_TYPES.has('tavern/floor-speaker')).toBe(true)
+
+    const session = Session.create(SessionId('tavern-floor-speaker'))
+    const assistantEvent = session.append('assistant/message', {
+      turn: 1,
+      step: 1,
+      message: createAssistantMessage({
+        content: [{ type: 'text', text: 'A foaming mug.' }],
+        source: { provider: 'mock', model: 'mock-rp' },
+      }),
+      stream: [],
+    }, { surfaceOp: 'append' })
+
+    const floorSpeaker = session.append('tavern/floor-speaker', {
+      targetSeq: assistantEvent.seq,
+      swipeIndex: 0,
+      cardId: 'card-a',
+      cardName: 'Alice',
+    })
+
+    expect(floorSpeaker.type).toBe('tavern/floor-speaker')
+    expect(floorSpeaker.data).toEqual({
+      targetSeq: assistantEvent.seq,
+      swipeIndex: 0,
+      cardId: 'card-a',
+      cardName: 'Alice',
+    })
+    expect(session.snapshotEvents().at(-1)).toEqual(floorSpeaker)
+  })
+
   it('supports greeting surface nodes, swipe additions/switching, and in-place edits without external projection registration', () => {
     const session = Session.create(SessionId('tavern-core-1'))
     session.append('tavern/card-bound', {

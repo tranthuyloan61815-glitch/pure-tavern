@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import type { TavernCastMember } from '@deepseek-ai/dsh-tavern-asset-library/types'
-import { applyCastIncrementalPatch, formatIncrementalCastPrompt } from '../src/cast-profile.ts'
+import type { TavernAssetStore } from '@deepseek-ai/dsh-tavern-asset-library'
+import type { TavernCardData, TavernCardRecord, TavernCastMember } from '@deepseek-ai/dsh-tavern-asset-library/types'
+import {
+  applyCastIncrementalPatch,
+  buildSeedCastMemberFromCard,
+  ensureCardsSeededInCast,
+  formatIncrementalCastPrompt,
+} from '../src/cast-profile.ts'
 
 function member(overrides: Partial<TavernCastMember> & Pick<TavernCastMember, 'id' | 'name'>): TavernCastMember {
   return {
@@ -316,5 +322,135 @@ describe('applyCastIncrementalPatch', () => {
     expect(result.secrets).toBe(base.secrets)
     expect(result.relationshipStage).toBe('stranger')
     expect(result.updatedAt).toBe(800)
+  })
+})
+
+function cardData(overrides: Partial<TavernCardData> = {}): TavernCardData {
+  return {
+    name: '',
+    description: '',
+    personality: '',
+    scenario: '',
+    first_mes: '',
+    mes_example: '',
+    creator_notes: '',
+    system_prompt: '',
+    post_history_instructions: '',
+    alternate_greetings: [],
+    tags: [],
+    creator: '',
+    character_version: '',
+    extensions: {},
+    ...overrides,
+  }
+}
+
+function card(cardId: string, name: string, data: Partial<TavernCardData> = {}): TavernCardRecord {
+  return {
+    cardId,
+    cardRevisionId: `${cardId}:rev`,
+    name,
+    creator: '',
+    tags: [],
+    greetings: [],
+    data: cardData({ name, ...data }),
+    worldInfoEntries: [],
+    embeddedRegex: [],
+    hasAvatar: false,
+    createdAt: 1,
+    updatedAt: 1,
+  }
+}
+
+/** In-memory cast store double for seeding tests. */
+function castStore(initial: readonly TavernCastMember[] = []): {
+  store: Pick<TavernAssetStore, 'listCast' | 'upsertCastMember'>
+  members: TavernCastMember[]
+} {
+  const members: TavernCastMember[] = [...initial]
+  const store: Pick<TavernAssetStore, 'listCast' | 'upsertCastMember'> = {
+    async listCast() { return [...members] },
+    async upsertCastMember(
+      _sessionId: string,
+      input: Omit<TavernCastMember, 'sessionId' | 'updatedAt'> & { readonly updatedAt?: number },
+    ) {
+      const saved: TavernCastMember = { ...input, sessionId: 'session-1', updatedAt: input.updatedAt ?? 100 }
+      const idx = members.findIndex(m => m.id === saved.id)
+      if (idx >= 0) members[idx] = saved
+      else members.push(saved)
+      return saved
+    },
+  }
+  return { store, members }
+}
+
+describe('buildSeedCastMemberFromCard', () => {
+  it('derives a clean cast sheet from the card name, first description line, and personality', () => {
+    const seed = buildSeedCastMemberFromCard(card('c1', '  Aria  ', {
+      description: '\n  Keeper of the glass archive \n Second line ignored',
+      creator_notes: 'Fallback notes',
+      personality: '  Curious and precise. '.repeat(30),
+    }), 4242)
+    expect(seed).toMatchObject({
+      id: 'card:c1',
+      name: 'Aria',
+      aliases: [],
+      roleSummary: 'Keeper of the glass archive',
+      presentInScene: true,
+      relationshipStage: '',
+      updatedAt: 4242,
+    })
+    expect(seed.personality).toHaveLength(240)
+    expect(seed.personality.startsWith('Curious and precise.')).toBe(true)
+  })
+
+  it('falls back to creator notes and caps the summary at 140 characters', () => {
+    const seed = buildSeedCastMemberFromCard(card('c2', '', {
+      description: '   \n ',
+      creator_notes: `${'x'.repeat(160)}\nignored`,
+    }), 10)
+    expect(seed.name).toBe('c2')
+    expect(seed.roleSummary).toHaveLength(140)
+    expect(seed.roleSummary).toBe('x'.repeat(140))
+  })
+})
+
+describe('ensureCardsSeededInCast', () => {
+  it('is idempotent and never overwrites existing manual edits or alias matches', async () => {
+    const edited = member({
+      id: 'card:c1',
+      name: 'Aria',
+      aliases: ['The Archivist'],
+      roleSummary: 'Manually edited role',
+      presentInScene: false,
+      updatedAt: 5,
+    })
+    const aliasMatch = member({ id: 'manual:mira', name: 'Mira', aliases: ['  BOB  '] })
+    const { store, members } = castStore([edited, aliasMatch])
+    const alice = card('c1', 'Aria', { description: 'Overwritten description' })
+    const bob = card('c2', 'Bob')
+    const unnamed = card('c3', '   ')
+    const first = await ensureCardsSeededInCast(store, 'session-1', [alice, bob, unnamed], 999)
+    expect(first).toHaveLength(2)
+    expect(first[0]).toBe(edited)
+    expect(first[0]?.roleSummary).toBe('Manually edited role')
+    expect(first[1]).toBe(aliasMatch)
+    const second = await ensureCardsSeededInCast(store, 'session-1', [alice, bob], 1000)
+    expect(second).toEqual(first)
+    expect(members).toHaveLength(2)
+  })
+
+  it('seeds every distinct card of a multi-card group once', async () => {
+    const { store, members } = castStore()
+    const seeded = await ensureCardsSeededInCast(store, 'session-1', [
+      card('a', 'Alice', { description: 'Cautious archivist' }),
+      card('b', 'Bob', { description: 'Boisterous sailor' }),
+      card('c', 'Carol', { creator_notes: 'Sharp-tongued alchemist' }),
+    ], 77)
+    expect(seeded.map(m => m.id)).toEqual(['card:a', 'card:b', 'card:c'])
+    expect(seeded.map(m => m.name)).toEqual(['Alice', 'Bob', 'Carol'])
+    expect(seeded[2]?.roleSummary).toBe('Sharp-tongued alchemist')
+    expect(members).toHaveLength(3)
+    expect(members.every(m => m.updatedAt === 77)).toBe(true)
   })
 })

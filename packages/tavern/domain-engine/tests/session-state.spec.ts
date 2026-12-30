@@ -310,6 +310,7 @@ describe('prompt-assembler backwards-compatible re-exports', () => {
       'extractMessageText',
       'findActiveCardBinding',
       'findLatestAssistantFloor',
+      'getCachedSessionFold',
       'indexEventsBySeq',
       'isVisibleUserFloorSource',
       'resolveFoldedFloorMessage',
@@ -326,5 +327,52 @@ describe('prompt-assembler backwards-compatible re-exports', () => {
     ] as const) {
       expect(assembler[name]).toBe(sessionState[name])
     }
+  })
+})
+
+describe('getCachedSessionFold', () => {
+  /** Build a mutable session-like object exposing `snapshotEvents()` and `append()`. */
+  function mutableSession(initial: readonly SessionEvent[] = []) {
+    const log: SessionEvent[] = [...initial]
+    return {
+      log,
+      snapshotEvents: () => Object.freeze([...log]),
+      append: (event: SessionEvent) => { log.push(event) },
+      replace: (events: readonly SessionEvent[]) => { log.splice(0, log.length, ...events) },
+    }
+  }
+
+  it('reuses the same folded and eventBySeq references on repeated calls', () => {
+    const subject = mutableSession([
+      surfaceEv(0, 'tavern/greeting', {
+        cardId: 'c', cardName: 'C', greetingIndex: 0, greetingTotal: 1, message: assistantMsg('开场'),
+      }),
+    ])
+    const first = sessionState.getCachedSessionFold(subject)
+    const second = sessionState.getCachedSessionFold(subject)
+    expect(second).toBe(first)
+    expect(second.folded).toBe(first.folded)
+    expect(second.eventBySeq).toBe(first.eventBySeq)
+    expect(second.folded.nodes).toEqual([SessionSeq(0)])
+  })
+
+  it('invalidates when an event is appended or the log is replaced/truncated', () => {
+    const subject = mutableSession([
+      surfaceEv(0, 'tavern/greeting', {
+        cardId: 'c', cardName: 'C', greetingIndex: 0, greetingTotal: 1, message: assistantMsg('开场'),
+      }),
+    ])
+    const first = sessionState.getCachedSessionFold(subject)
+    subject.append(ev(1, 'tavern/settings-updated', { updatedAt: 2 }))
+    const appended = sessionState.getCachedSessionFold(subject)
+    expect(appended).not.toBe(first)
+    expect(appended.length).toBe(2)
+    expect(appended.eventBySeq.has(SessionSeq(1))).toBe(true)
+    subject.replace([surfaceEv(0, 'assistant/message', {
+      turn: 1, step: 1, message: assistantMsg('替换'), stream: [],
+    })])
+    const replaced = sessionState.getCachedSessionFold(subject)
+    expect(replaced).not.toBe(appended)
+    expect(replaced.eventBySeq.has(SessionSeq(1))).toBe(false)
   })
 })

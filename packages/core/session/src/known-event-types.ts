@@ -66,6 +66,7 @@ export const KNOWN_SESSION_EVENT_TYPES: ReadonlySet<string> = new Set([
   'tavern/background-status',
   'tavern/candidates-ready',
   'tavern/card-bound',
+  'tavern/floor-speaker',
   'tavern/greeting',
   'tavern/guide-updated',
   'tavern/message-edited',

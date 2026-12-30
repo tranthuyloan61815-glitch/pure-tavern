@@ -616,6 +616,17 @@ export interface SessionEventMap {
     }>
     updatedAt: number
   }
+  /** 记录多角色群聊或切卡场景下指定助手楼层（及候选分支）的实际发言角色卡身份。 */
+  'tavern/floor-speaker': {
+    /** 绑定的助手楼层事件序列号。 */
+    targetSeq: SessionSeq
+    /** 对应的候选分支索引（缺省为 0）。 */
+    swipeIndex?: number
+    /** 发言角色卡唯一标识。 */
+    cardId: string
+    /** 发言角色卡显示名称快照。 */
+    cardName: string
+  }
 }
 
 /** The appendable event-type keys of {@link SessionEventMap}, plugin-merged extensions included. */

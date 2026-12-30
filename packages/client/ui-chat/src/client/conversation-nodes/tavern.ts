@@ -13,7 +13,7 @@ import type {
   ConversationNodeDefinition,
 } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { AssistantMessage } from '@deepseek-ai/dsh-llm/types'
-import type { ChatConversationViewNode, ChatNode, TavernFloorMeta } from '../contract/chat-nodes.ts'
+import type { ChatConversationViewNode, ChatNode, TavernFloorMeta, TavernFloorSpeaker } from '../contract/chat-nodes.ts'
 import type { ChatNodeStore } from '../contract/snapshot.ts'
 import { chatNode } from './common.ts'
 
@@ -52,6 +52,8 @@ export interface TavernOverlayChatData {
   readonly mvuVarsBySwipe: Readonly<Record<number, Record<string, unknown>>>
   readonly mvuLatestSummary?: string | undefined
   readonly mvuLatestVars?: Record<string, unknown> | undefined
+  readonly speakerBySwipe: Readonly<Record<number, TavernFloorSpeaker>>
+  readonly latestSpeaker?: TavernFloorSpeaker | undefined
 }
 
 declare module '../contract/chat-nodes.ts' {
@@ -155,6 +157,7 @@ function emptyOverlay(targetSeq: number): TavernOverlayChatData {
     editsBySwipe: {},
     mvuSummaryBySwipe: {},
     mvuVarsBySwipe: {},
+    speakerBySwipe: {},
   }
 }
 
@@ -204,6 +207,17 @@ function foldOverlay(prev: TavernOverlayChatData, match: Parameters<Conversation
       mvuLatestVars: vars,
     }
   }
+  if (e.type === 'tavern/floor-speaker') {
+    const speaker: TavernFloorSpeaker = { cardId: e.data.cardId, cardName: e.data.cardName }
+    if (e.data.swipeIndex !== undefined) {
+      return {
+        ...prev,
+        speakerBySwipe: { ...prev.speakerBySwipe, [e.data.swipeIndex]: speaker },
+        latestSpeaker: speaker,
+      }
+    }
+    return { ...prev, latestSpeaker: speaker }
+  }
   return prev
 }
 
@@ -217,6 +231,7 @@ export const tavernOverlayDefinition: ConversationNodeDefinition<TavernOverlayCh
       || event.type === 'tavern/swipe-selected'
       || event.type === 'tavern/message-edited'
       || event.type === 'tavern/state-committed'
+      || event.type === 'tavern/floor-speaker'
     ) {
       return { id: String(event.data.targetSeq), role: 'start', exclusive: true }
     }
@@ -266,6 +281,7 @@ function resolveFloorWithOverlay(
 
   const mvuSummary = overlay?.mvuSummaryBySwipe[activeSwipe] ?? overlay?.mvuLatestSummary
   const mvuVariables = overlay?.mvuVarsBySwipe[activeSwipe] ?? overlay?.mvuLatestVars
+  const speaker = overlay?.speakerBySwipe[activeSwipe] ?? overlay?.latestSpeaker
 
   return {
     blocks: activeBlocks,
@@ -276,6 +292,7 @@ function resolveFloorWithOverlay(
       isEdited: edited !== undefined,
       ...(mvuSummary !== undefined ? { mvuSummary } : {}),
       ...(mvuVariables !== undefined ? { mvuVariables } : {}),
+      ...(speaker !== undefined ? { speaker } : {}),
     },
   }
 }

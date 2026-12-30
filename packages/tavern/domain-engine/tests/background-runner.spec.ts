@@ -10,6 +10,7 @@ import { Context } from '@deepseek-ai/cordis'
 import { AttachmentId } from '@deepseek-ai/dsh-attachment'
 import LlmRuntime, {
   LlmAdapter,
+  ReasoningEffortId,
   createAssistantMessage,
   createTavernGreetingMessage,
   createUserMessage,
@@ -21,6 +22,7 @@ import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import TavernAssetLibrary from '@deepseek-ai/dsh-tavern-asset-library'
 import { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import { afterEach, describe, expect, it } from 'vitest'
+import { clearBackgroundEffortCache } from '../src/background-helpers.ts'
 import { TavernBackgroundRunner } from '../src/background-runner.ts'
 import { DEFAULT_TAVERN_CONFIG, type ResolvedConfig } from '../src/config.ts'
 
@@ -32,9 +34,15 @@ class ScriptedAdapter extends LlmAdapter {
   calls = 0
   /** The messages of the most recent call, serialized for prompt assertions. */
   lastMessages = ''
+  /** The sampling options of the most recent call, for reasoning-effort assertions. */
+  lastOptions: GenerateOptions | undefined
+  /** Every call's options, in order. */
+  options: GenerateOptions[] = []
 
   override async *stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
     this.calls += 1
+    this.lastOptions = options
+    this.options.push(options)
     this.lastMessages = JSON.stringify(options.messages)
     if (options.signal?.aborted === true) throw new Error('aborted')
     if (this.gate !== undefined) {
@@ -57,6 +65,7 @@ class ScriptedAdapter extends LlmAdapter {
 const tempDirs: string[] = []
 const contexts: Context[] = []
 afterEach(async () => {
+  clearBackgroundEffortCache()
   for (const ctx of contexts.splice(0)) await ctx.fiber.dispose()
   for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true })
 })
@@ -506,7 +515,10 @@ describe('runSettlement', () => {
       message: createAssistantMessage({
         content: [
           { type: 'text', text: '有效正文' },
-          { type: 'image', attachment: { attachmentId: AttachmentId('att-img'), name: 'a.png', bytes: 4, mediaType: 'image/png', width: 4, height: 4 } },
+          {
+            type: 'image',
+            attachment: { attachmentId: AttachmentId('att-img'), name: 'a.png', bytes: 4, mediaType: 'image/png', width: 4, height: 4 },
+          },
         ],
         source: { provider: 'mock', model: 'mock' },
       }),
@@ -713,7 +725,10 @@ describe('runSettlement', () => {
       turn: 1,
       step: 1,
       message: createAssistantMessage({
-        content: [{ type: 'image', attachment: { attachmentId: AttachmentId('att-img'), name: 'a.png', bytes: 4, mediaType: 'image/png', width: 4, height: 4 } }],
+        content: [{
+          type: 'image',
+          attachment: { attachmentId: AttachmentId('att-img'), name: 'a.png', bytes: 4, mediaType: 'image/png', width: 4, height: 4 },
+        }],
         source: { provider: 'mock', model: 'mock' },
       }),
       stream: [],
@@ -743,7 +758,7 @@ describe('runSettlement', () => {
   })
 
   it('aborts an in-flight prescreen when the runner stops', async () => {
-    const rig = await boot({ withDefaultModel: true, config: { prescreenThreshold: 1 } })
+    const rig = await boot({ withDefaultModel: true, config: { prescreenThreshold: 1, prescreenMode: 'llm' } })
     let release: () => void = () => {}
     rig.adapter.gate = new Promise<void>((resolve) => { release = resolve })
     rig.adapter.reply = '{"ids":["a"]}'
@@ -792,7 +807,7 @@ describe('prescreenWorldInfo', () => {
   })
 
   it('returns the ids the model selects', async () => {
-    const rig = await boot({ withDefaultModel: true, config: { prescreenThreshold: 1 } })
+    const rig = await boot({ withDefaultModel: true, config: { prescreenThreshold: 1, prescreenMode: 'llm' } })
     rig.adapter.reply = '```json\n{"ids":["a"," b ","",3,null]}\n```'
     const result = await rig.runner.prescreenWorldInfo(
       rig.session, [entry('a'), entry('b')], ['最近剧情'],
@@ -812,7 +827,7 @@ describe('prescreenWorldInfo', () => {
   it('degrades to null when the call times out', async () => {
     const rig = await boot({
       withDefaultModel: true,
-      config: { prescreenThreshold: 1, prescreenTimeoutMs: 1 },
+      config: { prescreenThreshold: 1, prescreenTimeoutMs: 1, prescreenMode: 'llm' },
     })
     let release: () => void = () => {}
     rig.adapter.gate = new Promise<void>((resolve) => { release = resolve })
@@ -824,9 +839,78 @@ describe('prescreenWorldInfo', () => {
   })
 
   it('degrades to null when the model selection is unavailable', async () => {
-    const rig = await boot({ config: { prescreenThreshold: 1 } })
+    const rig = await boot({ config: { prescreenThreshold: 1, prescreenMode: 'llm' } })
     const result = await rig.runner.prescreenWorldInfo(rig.session, [entry('a'), entry('b')], [])
     expect(result).toBeNull()
+  })
+
+  it('skips the LLM entirely in the default local mode', async () => {
+    const rig = await boot({ withDefaultModel: true, config: { prescreenThreshold: 0 } })
+    const result = await rig.runner.prescreenWorldInfo(
+      rig.session, [entry('a'), entry('b')], ['最近剧情'],
+    )
+    expect(result).toBeNull()
+    expect(rig.adapter.calls).toBe(0)
+  })
+
+  it('calls the LLM when prescreenMode is llm', async () => {
+    const rig = await boot({ withDefaultModel: true, config: { prescreenThreshold: 0, prescreenMode: 'llm' } })
+    rig.adapter.reply = '{"ids":["b"]}'
+    expect(await rig.runner.prescreenWorldInfo(rig.session, [entry('a'), entry('b')], ['最近剧情']))
+      .toEqual(['b'])
+    expect(rig.adapter.calls).toBe(1)
+  })
+})
+
+describe('automatic minimum reasoning effort', () => {
+  it('passes efforts[0].id from resolveModelInfo and caches it per route', async () => {
+    const rig = await boot({ withDefaultModel: true })
+    let lookups = 0
+    const modelInfo = {
+      provider: 'mock', id: 'mock', name: 'mock',
+      reasoning: {
+        efforts: [
+          { id: ReasoningEffortId('off'), name: 'Off' },
+          { id: ReasoningEffortId('high'), name: 'High' },
+        ],
+      },
+    }
+    Object.assign(rig.ctx.llm, {
+      resolveModelInfo: async (provider: string, model: string) => {
+        lookups += 1
+        expect(provider).toBe('mock')
+        expect(model).toBe('mock')
+        return modelInfo
+      },
+    })
+    Object.assign(rig.adapter, {
+      resolveModel: async () => modelInfo,
+    })
+    rig.adapter.reply = '{"posture":{"summary":"Aria 站着"}}'
+    seedTurn(rig)
+    await rig.runner.runSettlement(rig.session)
+    expect(rig.adapter.options[0]?.reasoningEffort).toBe(ReasoningEffortId('off'))
+    expect(lookups).toBe(1)
+    await rig.runner.runSettlement(rig.session)
+    expect(rig.adapter.options[1]?.reasoningEffort).toBe(ReasoningEffortId('off'))
+    expect(lookups).toBe(1)
+  })
+
+  it('skips gracefully when resolveModelInfo is absent or has no efforts', async () => {
+    const rig = await boot({ withDefaultModel: true })
+    seedTurn(rig)
+    rig.adapter.reply = '{"posture":{"summary":"Aria 站着"}}'
+    await rig.runner.runSettlement(rig.session)
+    expect(rig.adapter.lastOptions?.reasoningEffort).toBeUndefined()
+
+    const withInfo = await boot({ withDefaultModel: true })
+    Object.assign(withInfo.ctx.llm, {
+      resolveModelInfo: async () => ({ provider: 'mock', id: 'mock', name: 'mock' }),
+    })
+    seedTurn(withInfo)
+    withInfo.adapter.reply = '{"posture":{"summary":"Aria 站着"}}'
+    await withInfo.runner.runSettlement(withInfo.session)
+    expect(withInfo.adapter.lastOptions?.reasoningEffort).toBeUndefined()
   })
 })
 
@@ -941,5 +1025,146 @@ describe('queue and lifecycle', () => {
 
     release()
     await running
+  })
+})
+
+describe('merged settlement + candidates', () => {
+  it('emits posture, MVU, cast updates, newCast discovery, seeding and candidates in one LLM call', async () => {
+    const rig = await boot({
+      withDefaultModel: true,
+      config: { chapterSummaryInterval: 0, firstChapterSummaryFloors: 0, castMaxAutoDiscovered: 8 },
+    })
+    const card = await rig.ctx.tavernAssets.store.importCardBuffer(
+      Buffer.from(JSON.stringify({ name: 'Aria', description: '酒馆老板', personality: '冷静', first_mes: '开场' })),
+      'aria.json',
+    )
+    const groupCard = await rig.ctx.tavernAssets.store.importCardBuffer(
+      Buffer.from(JSON.stringify({ name: 'Mira', description: '侦探', personality: '敏锐', first_mes: '你好' })),
+      'mira.json',
+    )
+    await rig.ctx.tavernAssets.store.updateSessionConfig(rig.session.id, {
+      groupConfig: {
+        enabled: true,
+        memberCardIds: [card.cardId, groupCard.cardId],
+        strategy: 'natural',
+        allowSelfResponse: false,
+      },
+    })
+    seedTurn(rig, 'Aria 与 Mira 在吧台交谈，旅人站在门口。')
+    rig.session.append('tavern/player-updated', { userName: '旅人', updatedAt: 1 })
+    rig.adapter.reply = JSON.stringify({
+      posture: { summary: 'Aria 与 Mira 在吧台' },
+      mvuScript: '<UpdateVariable>_.set("hp", 42)</UpdateVariable>',
+      castUpdates: [{ name: 'Aria', presentInScene: true, milestone: '打开地窖' }],
+      newCast: [
+        { name: 'Dorian', roleSummary: '神秘访客', personality: '审慎', relationshipStage: 'stranger', presentInScene: true },
+        { name: 'Dorian', roleSummary: '重复项' },
+        { name: '旅人', roleSummary: '玩家本人' },
+        { name: '路人', roleSummary: '无名群众' },
+        { name: '服务员', roleSummary: '无名群众' },
+        { name: 'passerby', roleSummary: 'generic' },
+        { name: 'Mira', roleSummary: '已在档案中' },
+      ],
+      candidates: [
+        { kind: 'action', text: '靠近吧台' },
+        { kind: 'scene', text: '灯忽然熄灭' },
+      ],
+    })
+
+    await rig.runner.runSettlement(rig.session, undefined, undefined, { includeCandidates: true })
+
+    expect(rig.adapter.calls).toBe(1)
+    expect(rig.adapter.lastMessages).toContain('candidates')
+    expect(rig.adapter.lastMessages).toContain('newCast')
+    expect(rig.adapter.lastMessages).toContain('旅人')
+    expect(rig.statuses()).toEqual([
+      { task: 'settlement', status: 'running' },
+      { task: 'candidates', status: 'running' },
+      { task: 'candidates', status: 'done' },
+      { task: 'settlement', status: 'done' },
+    ])
+    expect(rig.session.snapshotEvents().some(e => e.type === 'tavern/posture-updated')).toBe(true)
+    expect(rig.session.snapshotEvents().find(e => e.type === 'tavern/state-committed')?.data.variables)
+      .toEqual({ hp: 42 })
+    const ready = rig.session.snapshotEvents().find(e => e.type === 'tavern/candidates-ready')
+    expect(ready?.data.candidates.map((c: { text: string }) => c.text)).toEqual(['靠近吧台', '灯忽然熄灭'])
+
+    const cast = await rig.ctx.tavernAssets.store.listCast(rig.session.id)
+    expect(cast.map(m => m.name)).toEqual(['Aria', 'Mira', 'Dorian'])
+    expect(cast.find(m => m.name === 'Aria')?.milestones?.map(m => m.summary)).toEqual(['打开地窖'])
+    expect(cast.find(m => m.name === 'Dorian')?.presentInScene).toBe(true)
+  })
+
+  it('marks only candidates failed when the merged payload has no candidates', async () => {
+    const rig = await boot({ withDefaultModel: true, config: { chapterSummaryInterval: 0 } })
+    seedTurn(rig)
+    rig.adapter.reply = JSON.stringify({ posture: { summary: 'Aria 站着' }, candidates: [] })
+    await rig.runner.runSettlement(rig.session, undefined, undefined, { includeCandidates: true })
+    expect(rig.statuses()).toEqual([
+      { task: 'settlement', status: 'running' },
+      { task: 'candidates', status: 'running' },
+      { task: 'candidates', status: 'failed', error: '后台未能解析出有效候选项 JSON' },
+      { task: 'settlement', status: 'done' },
+    ])
+    expect(rig.session.snapshotEvents().some(e => e.type === 'tavern/posture-updated')).toBe(true)
+  })
+
+  it('marks both tasks failed when the merged LLM call throws', async () => {
+    const rig = await boot({ config: { chapterSummaryInterval: 0 } })
+    seedTurn(rig)
+    await expect(rig.runner.runSettlement(rig.session, undefined, undefined, { includeCandidates: true }))
+      .rejects.toThrow(/NO_DEFAULT_MODEL/)
+    expect(rig.statuses().map(s => `${s.task}:${s.status}`)).toEqual([
+      'settlement:running', 'candidates:running', 'settlement:failed', 'candidates:failed',
+    ])
+  })
+
+  it('keeps standalone generateCandidates working for manual rerolls', async () => {
+    const rig = await boot({ withDefaultModel: true })
+    seedTurn(rig)
+    rig.adapter.reply = '{"candidates":[{"kind":"action","text":"推门"}]}'
+    expect((await rig.runner.generateCandidates(rig.session)).map(c => c.text)).toEqual(['推门'])
+    expect(rig.statuses().map(s => `${s.task}:${s.status}`)).toEqual(['candidates:running', 'candidates:done'])
+  })
+})
+
+describe('early first-chapter memory', () => {
+  it('triggers at firstChapterSummaryFloors for the first chapter, then chapterSummaryInterval', async () => {
+    const rig = await boot({
+      withDefaultModel: true,
+      config: { autoCastSettlement: false, chapterSummaryInterval: 10, firstChapterSummaryFloors: 4 },
+    })
+    // Only the first settlement reply is scripted; a chapter summary would take
+    // the generic '{"candidates":[]}' reply and be rejected as unparseable.
+    seedTurn(rig, '第一节')
+    rig.adapter.reply = JSON.stringify({ posture: { summary: 'Aria 站着' } })
+    await rig.runner.runSettlement(rig.session)
+    expect(await rig.ctx.tavernAssets.store.listMemories(rig.session.id)).toEqual([])
+
+    // One more user/assistant turn brings visible floors to 4, reaching the first threshold.
+    rig.session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: '继续。' }], source: { kind: 'user' },
+    }), { surfaceOp: 'append' })
+    rig.session.append('assistant/message', {
+      turn: rig.session.snapshotEvents().length, step: 1,
+      message: createAssistantMessage({
+        content: [{ type: 'text', text: '第二节' }], source: { provider: 'mock', model: 'mock' },
+      }),
+      stream: [],
+    }, { surfaceOp: 'append' })
+    rig.adapter.options = []
+    rig.adapter.reply = JSON.stringify({
+      posture: { summary: 'Aria 站着' },
+      title: '第一章', content: '开篇。',
+    })
+    await rig.runner.summarizeChapterNow(rig.session, { force: false })
+    const memories = await rig.ctx.tavernAssets.store.listMemories(rig.session.id)
+    expect(memories).toHaveLength(1)
+    expect(memories[0]).toMatchObject({ title: '第一章', floorStart: 1, floorEnd: 4 })
+
+    // Subsequent chapters wait for chapterSummaryInterval (10).
+    const quiet = await rig.runner.summarizeChapterNow(rig.session, { force: false })
+    expect(quiet.memory).toBeNull()
+    expect(quiet.totalFloors).toBe(4)
   })
 })

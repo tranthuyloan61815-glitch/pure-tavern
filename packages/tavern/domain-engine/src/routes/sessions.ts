@@ -6,7 +6,7 @@
 
 import type {} from '@deepseek-ai/dsh-agent-default-model'
 import type {} from '@deepseek-ai/dsh-workspace'
-import { foldSurface, SessionId, SessionSeq, tavernMessageProjections, type SessionEvent } from '@deepseek-ai/dsh-session'
+import { SessionId, SessionSeq, type Session } from '@deepseek-ai/dsh-session'
 import { applyCastIncrementalPatch, formatIncrementalCastPrompt, type TavernCastIncrementalPatch } from '../cast-profile.ts'
 import { getOrBuildBm25Index, type Bm25FloorDocument } from '../history-bm25.ts'
 import { applyMvuCommands, parseInlineMvuCommands, stripMvuProtocolBlocks, toTavernVarMap } from '../mvu-engine.ts'
@@ -14,7 +14,7 @@ import { buildRevertCommitPayload, extractMvuTimeline } from '../mvu-rules.ts'
 import {
   deriveSessionMvuProjection,
   findLatestAssistantFloor,
-  indexEventsBySeq,
+  getCachedSessionFold,
   inspectTavernPromptAssembly,
   isVisibleUserFloorSource,
   resolveFoldedFloorMessage,
@@ -47,10 +47,9 @@ import {
 
 /** Yield visible folded user/assistant story floors in chronological order. */
 function* iterVisibleRoleplayFloors(
-  events: readonly SessionEvent[],
+  session: Session,
 ): Generator<{ readonly seq: number; readonly role: 'user' | 'assistant'; readonly raw: string }> {
-  const eventBySeq = indexEventsBySeq(events)
-  const folded = foldSurface(events, [...tavernMessageProjections])
+  const { events, eventBySeq, folded } = getCachedSessionFold(session)
   for (const seq of folded.nodes) {
     const msg = resolveFoldedFloorMessage(events, folded, seq, eventBySeq)
     if (msg === undefined || (msg.role !== 'user' && msg.role !== 'assistant')) continue
@@ -138,7 +137,7 @@ export async function handleSessionRoutes(route: TavernRouteContext): Promise<bo
             : null
         const recentFloors: TavernRecentFloorSummary[] = []
         let floorNo = 0
-        for (const floor of iterVisibleRoleplayFloors(events)) {
+        for (const floor of iterVisibleRoleplayFloors(session)) {
           floorNo += 1
           const preview = stripMvuProtocolBlocks(floor.raw).replace(/\s+/gu, ' ').slice(0, 60)
           recentFloors.push({ floor: floorNo, seq: floor.seq, role: floor.role, preview })
@@ -550,7 +549,7 @@ export async function handleSessionRoutes(route: TavernRouteContext): Promise<bo
         title: scenario?.title ?? charName,
         charName,
         userName,
-        floors: [...iterVisibleRoleplayFloors(events)],
+        floors: [...iterVisibleRoleplayFloors(session)],
         memories,
         format,
         includeChapterSummaries,
@@ -571,7 +570,7 @@ export async function handleSessionRoutes(route: TavernRouteContext): Promise<bo
       const roleFilter = roleParam === 'user' || roleParam === 'assistant' ? roleParam : undefined
       const docs: Bm25FloorDocument[] = []
       let floorNo = 0
-      for (const floor of iterVisibleRoleplayFloors(events)) {
+      for (const floor of iterVisibleRoleplayFloors(session)) {
         floorNo += 1
         const clean = (floor.role === 'assistant' ? stripMvuProtocolBlocks(floor.raw) : floor.raw).trim()
         if (!clean) continue
@@ -657,7 +656,7 @@ export async function handleSessionRoutes(route: TavernRouteContext): Promise<bo
       if (session === undefined) { sendJson(res, 404, { error: 'SESSION_NOT_FOUND' }); return true }
       // oxlint-disable-next-line typescript/no-deprecated -- 计算轻量场景状态雷达
       const events = session.snapshotEvents()
-      const floors = [...iterVisibleRoleplayFloors(events)]
+      const floors = [...iterVisibleRoleplayFloors(session)]
       const totalFloors = floors.length
       const memories = await assetStore.listMemories(sessionId)
       const lastSummarizedFloor = memories

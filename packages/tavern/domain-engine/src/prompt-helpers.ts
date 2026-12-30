@@ -16,7 +16,13 @@ import {
   type SessionEvent,
   type SessionSeq,
 } from '@deepseek-ai/dsh-session'
-import { estimateTavernTokens, extractMessageText, indexEventsBySeq, resolveFoldedFloorMessage } from './session-state.ts'
+import {
+  estimateTavernTokens,
+  extractMessageText,
+  indexEventsBySeq,
+  resolveFoldedFloorMessage,
+  type CachedSessionSurface,
+} from './session-state.ts'
 import type {
   TavernPromptBudgetSummary,
   TavernPromptPreview,
@@ -55,6 +61,7 @@ export function isRoleplayTurn(message: Message): message is Message & { readonl
 export function buildSlicedTranscript(
   events: readonly SessionEvent[],
   settlement: TavernStepSettlementLike | undefined,
+  cachedFullFold?: Pick<CachedSessionSurface, 'eventBySeq' | 'folded'>,
 ): { readonly messages: readonly Message[]; readonly regenerationNote?: string; readonly continueTarget?: Message } {
   if (settlement?.kind === 'swipe') {
     const targetSeq = settlement.targetSeq
@@ -113,8 +120,8 @@ export function buildSlicedTranscript(
     }
   }
 
-  const eventBySeq = indexEventsBySeq(events)
-  const folded = foldSurface(events, [...tavernMessageProjections])
+  const eventBySeq = cachedFullFold?.eventBySeq ?? indexEventsBySeq(events)
+  const folded = cachedFullFold?.folded ?? foldSurface(events, [...tavernMessageProjections])
   const msgs: Message[] = []
   for (const seq of folded.nodes) {
     const projected = resolveFoldedFloorMessage(events, folded, seq, eventBySeq)

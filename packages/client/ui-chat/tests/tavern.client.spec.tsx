@@ -7,12 +7,14 @@ import { allowAllAccess, contextMenuHook, makeTranslate } from '@deepseek-ai/dsh
 import type { ChatConversationViewNode, ChatNode } from '../src/client/contract/chat-nodes.ts'
 import type { ChatNodeViewProps } from '../src/client/contract/slots.ts'
 import type { ChatNodeStore } from '../src/client/contract/snapshot.ts'
+import type { ChatPresentationPolicy } from '../src/client/presentation-policy.ts'
 import { AssistantMarkdown } from '../src/client/chat/AssistantMarkdown.tsx'
+import { AssistantNodeView } from '../src/client/chat/AssistantNodeView.tsx'
 import { TavernCardBannerView, TavernGreetingNodeView, type TavernFloorHost } from '../src/client/chat/TavernNodes.tsx'
 import { flattenMvuVariables, meterPercentForMvuRow, TavernMvuStatus } from '../src/client/chat/TavernMvuStatus.tsx'
-import { TavernFloorProjector } from '../src/client/conversation-nodes/tavern.ts'
+import { TavernFloorProjector, tavernOverlayDefinition } from '../src/client/conversation-nodes/tavern.ts'
 import { zh } from '../src/client/locale.ts'
-import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import { SessionSeq, type SessionId } from '@deepseek-ai/dsh-session/types'
 
 afterEach(cleanup)
 
@@ -56,6 +58,66 @@ const DUMMY_USE_DISCLOSURE: ChatNodeViewProps<'tavern-greeting'>['useDisclosure'
 const DUMMY_USE_GROUP_ACTION: ChatNodeViewProps<'tavern-greeting'>['useGroupAction'] = () => ({
   current: null,
 })
+const DUMMY_CONTEXT_MENU = contextMenuHook()
+const DUMMY_USE_PRESENTATION = <S,>(selector: (policy: ChatPresentationPolicy) => S): S => selector({
+  mode: 'standard',
+  foldCompletedTurns: false,
+  foldedReplies: 'all',
+  stepGrouping: 'collapsed',
+  liveProcessDetail: false,
+  settledReasoningPreview: false,
+  collapseTiming: 'completion',
+})
+
+function renderAssistantNode(node: ChatNode<'assistant-step'>) {
+  const t = makeTranslate(zh)
+  return render(
+    <AssistantNodeView
+      {...STANDARD_NODE_RUNTIME}
+      SessionProvider={({ children }) => children}
+      node={node}
+      t={t}
+      openFile={() => {}}
+      inspectCall={undefined}
+      forkAt={() => {}}
+      resolveFilePath={path => path}
+      loadImage={dummyLoadImage}
+      renderFactorySlot={() => null}
+      useTurnData={DUMMY_USE_TURN_DATA}
+      useDisclosure={DUMMY_USE_DISCLOSURE}
+      useGroupAction={DUMMY_USE_GROUP_ACTION}
+      usePresentation={DUMMY_USE_PRESENTATION}
+      renderSlot={() => null}
+      fileMentions={() => undefined}
+      useContextMenu={DUMMY_CONTEXT_MENU}
+    />,
+  )
+}
+
+function makeOverlayNode(seq: number, data: ChatNode<'tavern-overlay'>['data']): ChatNode<'tavern-overlay'> {
+  return {
+    key: `tavern-overlay:${String(seq)}`,
+    kind: 'tavern-overlay',
+    id: String(seq),
+    target: 'chat',
+    anchorSeq: seq,
+    location: { kind: 'session' },
+    visibility: 'hidden',
+    data,
+  }
+}
+
+function makeSpeakerStore(nodes: readonly ChatConversationViewNode[]): ChatNodeStore {
+  const map = new Map(nodes.map(node => [node.key, node]))
+  return {
+    get: key => map.get(key),
+    source: () => ({ getSnapshot: () => undefined, subscribe: () => NOOP_DISPOSE }),
+    bottomSource: () => ({ getSnapshot: () => false, subscribe: () => NOOP_DISPOSE }),
+    turnDataSource: () => ({ getSnapshot: () => EMPTY_LIST, subscribe: () => NOOP_DISPOSE }),
+    processSource: () => ({ getSnapshot: () => undefined, subscribe: () => NOOP_DISPOSE }),
+    values: () => EMPTY_LIST,
+  }
+}
 
 function makeHost(overrides?: Partial<TavernClientActions>) {
   const ok = <T,>(value: T) => Promise.resolve({ ok: true as const, value })
@@ -136,6 +198,148 @@ function makeGreetingNode(): ChatNode<'tavern-greeting'> {
 }
 
 describe('Pure Tavern ui-chat components & projector', () => {
+  it('folds tavern/floor-speaker events onto assistant-step and turn-tail with per-swipe attribution', () => {
+    const projector = new TavernFloorProjector()
+    const speakerMatch = (seq: number, time: number, data: {
+      readonly targetSeq: number
+      readonly swipeIndex?: number
+      readonly cardId: string
+      readonly cardName: string
+    }) => ({
+      event: {
+        type: 'tavern/floor-speaker' as const,
+        seq: SessionSeq(seq),
+        time,
+        data: {
+          ...data,
+          targetSeq: SessionSeq(data.targetSeq),
+        },
+      },
+      role: 'start' as const,
+      location: { kind: 'session' as const },
+    })
+    const match0 = speakerMatch(30, 30, { targetSeq: 25, swipeIndex: 0, cardId: 'alice', cardName: 'Alice' })
+    const match1 = speakerMatch(31, 31, { targetSeq: 25, swipeIndex: 1, cardId: 'bob', cardName: 'Bob' })
+    const definition = tavernOverlayDefinition
+    const state0 = definition.start({} as never, match0, {} as never)
+    const state1 = definition.update({ state: state0 } as never, match1)
+    expect(state0.speakerBySwipe[0]).toEqual({ cardId: 'alice', cardName: 'Alice' })
+    expect(state0.latestSpeaker).toEqual({ cardId: 'alice', cardName: 'Alice' })
+    expect(state1.speakerBySwipe[1]).toEqual({ cardId: 'bob', cardName: 'Bob' })
+    expect(state1.latestSpeaker).toEqual({ cardId: 'bob', cardName: 'Bob' })
+
+    const assistant: ChatNode<'assistant-step'> = {
+      key: 'assistant:25',
+      kind: 'assistant-step',
+      id: '25',
+      target: 'chat',
+      anchorSeq: 25,
+      location: { kind: 'session' },
+      visibility: 'visible',
+      data: {
+        status: 'settled',
+        turn: 1,
+        step: 1,
+        time: 25,
+        blocks: [{ kind: 'text', text: '第一段' }],
+        finalNode: { seq: 25, time: 25, kind: 'assistant', turn: 1, step: 1, blocks: [] } as never,
+      },
+    }
+    const tail: ChatNode<'turn-tail'> = {
+      key: 'turn-tail:1',
+      kind: 'turn-tail',
+      id: '1',
+      target: 'chat',
+      anchorSeq: 25.5,
+      location: { kind: 'session' },
+      visibility: 'visible',
+      data: {
+        turn: 1,
+        seq: 25,
+        time: 26,
+        closing: {
+          ...assistant.data,
+          finalNode: assistant.data.finalNode!,
+        },
+        branchUnavailable: false,
+      },
+    }
+    const overlay0 = makeOverlayNode(25, {
+      targetSeq: 25,
+      swipes: {},
+      editsBySwipe: {},
+      mvuSummaryBySwipe: {},
+      mvuVarsBySwipe: {},
+      speakerBySwipe: state0.speakerBySwipe,
+      latestSpeaker: state0.latestSpeaker,
+    })
+    const overlay1 = makeOverlayNode(25, {
+      targetSeq: 25,
+      swipes: {},
+      activeSwipe: 1,
+      editsBySwipe: {},
+      mvuSummaryBySwipe: {},
+      mvuVarsBySwipe: {},
+      speakerBySwipe: state1.speakerBySwipe,
+      latestSpeaker: state1.latestSpeaker,
+    })
+    const projected0 = projector.replace([assistant, tail, overlay0])
+    expect((projected0.find(n => n.key === 'assistant:25') as ChatNode<'assistant-step'>).data.tavernFloor?.speaker)
+      .toEqual({ cardId: 'alice', cardName: 'Alice' })
+    expect((projected0.find(n => n.key === 'turn-tail:1') as ChatNode<'turn-tail'>).data.tavernFloor?.speaker)
+      .toEqual({ cardId: 'alice', cardName: 'Alice' })
+
+    const projected1 = projector.apply([overlay1], makeSpeakerStore(projected0))
+    expect((projected1.find(n => n.key === 'assistant:25') as ChatNode<'assistant-step'>).data.tavernFloor?.speaker)
+      .toEqual({ cardId: 'bob', cardName: 'Bob' })
+    expect((projected1.find(n => n.key === 'turn-tail:1') as ChatNode<'turn-tail'>).data.tavernFloor?.speaker)
+      .toEqual({ cardId: 'bob', cardName: 'Bob' })
+  })
+
+  it('renders floor seq and speaker badge on AssistantNodeView only when speaker metadata is present', () => {
+    const base: ChatNode<'assistant-step'> = {
+      key: 'assistant:25',
+      kind: 'assistant-step',
+      id: '25',
+      target: 'chat',
+      anchorSeq: 25,
+      location: { kind: 'session' },
+      visibility: 'visible',
+      data: {
+        status: 'settled',
+        turn: 1,
+        step: 1,
+        time: 25,
+        blocks: [{ kind: 'text', text: '夜色渐深。' }],
+      },
+    }
+    const withSpeaker: ChatNode<'assistant-step'> = {
+      ...base,
+      data: {
+        ...base.data,
+        tavernFloor: {
+          targetSeq: 25,
+          activeSwipe: 1,
+          totalSwipes: 2,
+          isEdited: false,
+          speaker: { cardId: 'card-bob', cardName: 'Bob' },
+        },
+      },
+    }
+    const view = renderAssistantNode(withSpeaker)
+    expect(view.container.querySelector('[data-tavern-floor-seq="25"]')).not.toBeNull()
+    const header = view.container.querySelector('[data-tavern-floor-speaker="card-bob"]')
+    expect(header).not.toBeNull()
+    expect(header?.textContent).toContain('Bob')
+    expect(view.container.querySelector('img')?.getAttribute('src')).toBe('./api/tavern/cards/card-bob/avatar')
+    expect(view.container.textContent).toContain('夜色渐深。')
+
+    view.unmount()
+    const plain = renderAssistantNode(base)
+    expect(plain.container.querySelector('[data-tavern-floor-seq]')).toBeNull()
+    expect(plain.container.querySelector('[data-tavern-floor-speaker]')).toBeNull()
+  })
+
   it('projects swipe, edit, and MVU overlays onto tavern-greeting cleanly', () => {
     const projector = new TavernFloorProjector()
     const greeting = makeGreetingNode()
@@ -154,6 +358,7 @@ describe('Pure Tavern ui-chat components & projector', () => {
         editsBySwipe: { 1: [{ kind: 'text', text: '编辑后的分支内容' }] },
         mvuSummaryBySwipe: { 1: '体力 90' },
         mvuVarsBySwipe: { 1: { hp: 90 } },
+        speakerBySwipe: {},
       },
     }
     const storeMap = new Map<string, ChatConversationViewNode>([[greeting.key, greeting]])
@@ -895,6 +1100,7 @@ describe('MVU status marker in display', () => {
         editsBySwipe: {},
         mvuSummaryBySwipe: {},
         mvuVarsBySwipe: {},
+        speakerBySwipe: {},
       },
     }
 

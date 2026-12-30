@@ -24,12 +24,13 @@ import type {
 } from '@deepseek-ai/dsh-tavern-asset-library/types'
 import './tavern-tokens.css'
 import { applyTavernThemeToDocument, tavernApi } from './api.ts'
+import { listBackgroundModelRoutes, restorePersistedReaderMode } from './boot-helpers.ts'
 import { de, en, es, fr, ja, pt, ru, TAVERN_UI_NS, zh } from './locales.ts'
 import { TavernBrandMark, TavernMvuTitle, TavernSidebarBrandName, TavernStudioTitle } from './TavernBrandMark.tsx'
 import { TavernCardHistorySidebar, type TavernCardHistorySidebarInjected } from './TavernCardHistorySidebar.tsx'
 import { TavernCardWorkbenchOverlay, type CardWorkbenchLaunchFocus } from './TavernCardWorkbenchModal.tsx'
 import { TavernComposerDock, TavernHeroOptions, TavernNextStepSuggestions, type TavernDockInjected } from './TavernDockControls.tsx'
-import { TavernMvuPanel, type TavernBackgroundModelOption, type TavernMvuInjected } from './TavernMvuPanel.tsx'
+import { TavernMvuPanel, type TavernMvuInjected } from './TavernMvuPanel.tsx'
 import {
   TavernScenarioCreateModal,
   TavernScenarioEditOverlay,
@@ -49,6 +50,7 @@ import {
 } from './TavernScenariosPage.tsx'
 import { TavernStudioPanel, type TavernStudioInjected, type TavernStudioSubTab } from './TavernStudioPanel.tsx'
 
+export { listBackgroundModelRoutes } from './boot-helpers.ts'
 export type { TavernUiKey } from './locales.ts'
 export type { TavernStudioSubTab, TavernStudioInjected } from './TavernStudioPanel.tsx'
 export type { TavernMvuInjected } from './TavernMvuPanel.tsx'
@@ -91,40 +93,6 @@ declare module '@deepseek-ai/cordis' {
      * @param sessionId - 要打开面板的会话标识。
      */
     'tavern/open-studio'(sessionId: SessionId): void
-  }
-}
-
-/** The minimal model-directory face this plugin reads; ui-model-selection owns it. */
-interface ModelDirectoryFace {
-  readonly directoryFor: (sessionId: SessionId) => {
-    readonly load: () => Promise<{
-      readonly groups: readonly {
-        readonly id: string
-        readonly name?: string | undefined
-        readonly models: readonly { readonly id: string; readonly name?: string | undefined }[]
-      }[]
-    }>
-  }
-}
-
-/**
- * List the model routes a session may assign to background settlement.
- * @param ctx - client root context.
- * @param sessionId - session whose model directory is read.
- * @returns selectable routes; empty when the model directory is unavailable.
- */
-export async function listBackgroundModelRoutes(ctx: ClientContext, sessionId: SessionId): Promise<TavernBackgroundModelOption[]> {
-  const directories = ctx.get('modelDirectories') as ModelDirectoryFace | undefined
-  if (directories === undefined) return []
-  try {
-    const state = await directories.directoryFor(sessionId).load()
-    return state.groups.flatMap(group => group.models.map(model => ({
-      provider: group.id,
-      model: model.id,
-      label: `${group.name ?? group.id} / ${model.name ?? model.id}`,
-    })))
-  } catch {
-    return []
   }
 }
 
@@ -225,15 +193,7 @@ export function apply(ctx: ClientContext): void {
       if (active !== undefined) applyTavernThemeToDocument(active)
     })
     .catch(() => {})
-  if (typeof document !== 'undefined' && typeof localStorage !== 'undefined') {
-    try {
-      if (localStorage.getItem('dsh:tavern:reader-mode') === 'novel') {
-        document.documentElement.dataset.tavernReaderMode = 'novel'
-      }
-    } catch {
-      // Ignore storage restrictions in private browsing or sandboxed iframes.
-    }
-  }
+  restorePersistedReaderMode()
 
   // 当 AI 创作工具在后端发布新剧本或更新工作区时，工作区列表推送会自动触发前端刷新剧本档案
   let lastWorkspaceSignature = ''
@@ -357,6 +317,13 @@ export function apply(ctx: ClientContext): void {
       onDebugSession: (targetSid, floor) => { void startDebugSession(targetSid, floor) },
       onOpenStudio: (targetSid, tab, resourceId) => { openStudio(targetSid, tab, resourceId) },
       listBackgroundModels: () => listBackgroundModelRoutes(ctx, sessionId),
+      onForkAtSeq: async (targetSid, atSeq) => {
+        const tavern = ctx.sessions.tavern
+        if (tavern === undefined) throw new Error('Tavern session controller unavailable')
+        const res = await tavern.forkAtSwipe({ sessionId: targetSid, atSeq })
+        if (!res.ok) throw new Error(res.error.message)
+        ctx.uiWorkspace.openSession(res.value.sessionId)
+      },
     }),
   }, TavernMvuPanel)), 'tavern-client-ui: mvu body')
 

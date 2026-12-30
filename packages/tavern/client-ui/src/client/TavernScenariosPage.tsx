@@ -222,6 +222,7 @@ export function TavernScenariosPage({
   const [bundleStatus, setBundleStatus] = useState<string | null>(null)
   const [bundleBusy, setBundleBusy] = useState(false)
   const bundleInputRef = useRef<HTMLInputElement | null>(null)
+  const backupInputRef = useRef<HTMLInputElement | null>(null)
 
   useEffect(() => {
     void onRefresh()
@@ -332,6 +333,53 @@ export function TavernScenariosPage({
     }
   }, [onRefresh, t])
 
+  const handleExportLibraryBackup = useCallback(async () => {
+    setBundleBusy(true)
+    setDeleteError(null)
+    setBundleStatus(null)
+    try {
+      const { filename, backup } = await tavernApi.exportLibraryBackup()
+      const blob = new Blob([`${JSON.stringify(backup, null, 2)}\n`], { type: 'application/json;charset=utf-8' })
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = filename
+      link.click()
+      URL.revokeObjectURL(url)
+      setBundleStatus(t('profile.libraryExported'))
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error)
+      setDeleteError(t('scenariosPage.bundleFailed', { error: message }))
+    } finally {
+      setBundleBusy(false)
+    }
+  }, [t])
+
+  const handleImportLibraryBackupFile = useCallback(async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (file === undefined) return
+    setBundleBusy(true)
+    setDeleteError(null)
+    setBundleStatus(null)
+    try {
+      const parsed: unknown = JSON.parse(await file.text())
+      const summary = await tavernApi.importLibraryBackup(parsed)
+      setBundleStatus(t('profile.libraryImported', {
+        presets: String(summary.presets),
+        worldBooks: String(summary.worldBooks),
+        regexRules: String(summary.regexRules),
+        writingSkills: String(summary.writingSkills),
+      }))
+      await onRefresh()
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error)
+      setDeleteError(t('scenariosPage.bundleFailed', { error: message }))
+    } finally {
+      setBundleBusy(false)
+    }
+  }, [onRefresh, t])
+
   const navItems: readonly { readonly id: WorkbenchViewTab; readonly label: string; readonly count?: number }[] = [
     { id: 'scenarios', label: t('workbench.navScenarios'), count: allEntries.length },
     { id: 'cards', label: t('workbench.navCards'), count: cards.length },
@@ -384,7 +432,30 @@ export function TavernScenariosPage({
           className={css.hiddenInput}
           onChange={(event) => { void handleImportBundleFile(event) }}
         />
+        <input
+          ref={backupInputRef}
+          type="file"
+          accept=".json,application/json"
+          className={css.hiddenInput}
+          onChange={(event) => { void handleImportLibraryBackupFile(event) }}
+        />
         <div className={css.bannerActions}>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={bundleBusy}
+            onClick={() => { void handleExportLibraryBackup() }}
+          >
+            {t('profile.exportLibrary')}
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={bundleBusy}
+            onClick={() => { backupInputRef.current?.click() }}
+          >
+            {t('profile.importLibrary')}
+          </Button>
           <Button
             variant="outline"
             size="sm"

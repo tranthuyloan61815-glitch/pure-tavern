@@ -8,6 +8,8 @@
 import type { Message } from '@deepseek-ai/dsh-llm'
 import {
   deriveEventMessage,
+  foldSurface,
+  tavernMessageProjections,
   type Session,
   type SessionEvent,
   type SessionSeq,
@@ -634,4 +636,39 @@ export function resolveFoldedFloorMessage(
   if (projected !== undefined) return projected
   const ev = eventBySeq !== undefined ? eventBySeq.get(seq) : events.find(item => item.seq === seq)
   return ev !== undefined ? (deriveEventMessage(ev) ?? undefined) : undefined
+}
+
+/** Cached surface fold keyed by the owning `Session` object. */
+export interface CachedSessionSurface {
+  readonly length: number
+  readonly lastEvent: SessionEvent | undefined
+  readonly events: readonly SessionEvent[]
+  readonly eventBySeq: ReadonlyMap<SessionSeq, SessionEvent>
+  readonly folded: SurfaceFoldResult
+}
+
+const sessionFoldCache = new WeakMap<Pick<Session, 'snapshotEvents'>, CachedSessionSurface>()
+
+/**
+ * Return a cached event snapshot, sequence index, and tavern surface fold for a session.
+ * The cache is keyed weakly by the `Session` instance and invalidates whenever the
+ * snapshot length or its last event identity changes.
+ * @param session - Live session whose surface is folded.
+ * @returns Cached surface data reused across prompt assembly and HUD refreshes.
+ */
+export function getCachedSessionFold(session: Pick<Session, 'snapshotEvents'>): CachedSessionSurface {
+  // oxlint-disable-next-line typescript/no-deprecated
+  const events = session.snapshotEvents()
+  const lastEvent = events.at(-1)
+  const hit = sessionFoldCache.get(session)
+  if (hit !== undefined && hit.length === events.length && hit.lastEvent === lastEvent) return hit
+  const entry: CachedSessionSurface = {
+    length: events.length,
+    lastEvent,
+    events,
+    eventBySeq: indexEventsBySeq(events),
+    folded: foldSurface(events, [...tavernMessageProjections]),
+  }
+  sessionFoldCache.set(session, entry)
+  return entry
 }

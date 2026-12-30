@@ -2,6 +2,8 @@ import { memo, useCallback, useMemo } from 'react'
 import type { InjectFace, PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ChatFileMentions, ChatNodeViewProps, PresentationInjected, TurnTailOwnerProps } from '../contract/slots.ts'
 import { AssistantMarkdown } from './AssistantMarkdown.tsx'
+import { TavernCardAvatar } from './TavernNodes.tsx'
+import tavernCss from './TavernNodes.module.css'
 
 /** Business readers owned by the assistant renderer's existing Slot registration. */
 export interface AssistantNodeInjected extends PresentationInjected {
@@ -49,7 +51,7 @@ export const AssistantNodeView = memo(function AssistantNodeView({
         : turnProcess.spec.answerStep === data.step && turnProcess.spec.inlineReasoning)
       && !turnProcess.open)
   const revealProcess = useCallback(() => { turnProcess?.setOpen(true) }, [turnProcess])
-  return (
+  const markdown = (
     <AssistantMarkdown
       blocks={data.blocks}
       groupPart={groupPart}
@@ -66,5 +68,22 @@ export const AssistantNodeView = memo(function AssistantNodeView({
       mentions={mentions}
       t={t}
     />
+  )
+  const floorSeq = data.tavernFloor?.targetSeq ?? data.finalNode?.seq
+  const speaker = data.tavernFloor?.speaker
+  if (speaker === undefined && floorSeq === undefined) return markdown
+  return (
+    <div
+      data-tavern-floor-seq={floorSeq}
+      className={speaker !== undefined ? tavernCss.assistantFloorWrap : undefined}
+    >
+      {speaker !== undefined && (
+        <div className={tavernCss.assistantSpeakerHeader} data-tavern-floor-speaker={speaker.cardId}>
+          <TavernCardAvatar cardId={speaker.cardId} cardName={speaker.cardName} size="sm" />
+          <span className={tavernCss.assistantSpeakerName}>{speaker.cardName}</span>
+        </div>
+      )}
+      {markdown}
+    </div>
   )
 })
