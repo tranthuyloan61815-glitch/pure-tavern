@@ -167,7 +167,7 @@ describe('酒馆楼层回溯原子替换日志后缀', () => {
     })
     const rollback = commands.truncateToFloor(story.request)
     await expect(rollback).rejects.toMatchObject({ code: 'gateway/internal' })
-    await expect(rollback).rejects.toThrow(/重新打开.*核对/)
+    await expect(rollback).rejects.toThrow(/reopen and verify/i)
     expectOneWrite()
     await checkCommittedLog()
   })

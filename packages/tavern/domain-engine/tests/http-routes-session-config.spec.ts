@@ -220,4 +220,42 @@ describe('酒馆会话配置路由', () => {
     expect(response).toEqual({ handled: true, status: 404, json: { error: 'SESSION_NOT_FOUND' } })
     expect(await store.getSessionConfig(sessionId)).toBeNull()
   })
+
+  it.each([
+    '',
+    '   ',
+    { provider: '', model: 'm' },
+    { provider: '   ', model: 'm' },
+    { provider: 'p', model: '' },
+    { provider: 'p', model: '\t\n ' },
+  ])('设置后台模型时拒绝空白值 %j 且保留原值', async (backgroundModel) => {
+    const initial = await call('PATCH', 'settings', { backgroundModel: { provider: '  p  ', model: '  m  ' } })
+    expect(initial.status).toBe(200)
+    expect(initial.json).toMatchObject({ settings: { backgroundModel: { provider: 'p', model: 'm' } } })
+
+    const session = ctx.sessions.get(sessionId)!
+    const appendSpy = vi.spyOn(session, 'append')
+    const rejected = await call('PATCH', 'settings', { backgroundModel })
+    expect(rejected.status).toBe(400)
+    expect(rejected.json).toMatchObject({ code: 'BAD_REQUEST', error: 'Invalid field(s): backgroundModel' })
+    expect(appendSpy).not.toHaveBeenCalled()
+
+    const cleared = await call('PATCH', 'settings', { backgroundModel: null })
+    expect(cleared.status).toBe(200)
+    expect(cleared.json).toMatchObject({ settings: { backgroundModel: null } })
+  })
+
+  it.each(['PATCH', 'PUT', 'POST'])('%s settings 在没有有效识别字段时跳过事件追加并返回当前设置', async (method) => {
+    const setup = await call('PATCH', 'settings', { promptMode: 'minimal' })
+    expect(setup.status).toBe(200)
+    const session = ctx.sessions.get(sessionId)!
+    const appendSpy = vi.spyOn(session, 'append')
+
+    for (const payload of [{}, { unknownField: true }]) {
+      const response = await call(method, 'settings', payload)
+      expect(response.status).toBe(200)
+      expect(response.json).toMatchObject({ settings: { promptMode: 'minimal' } })
+    }
+    expect(appendSpy).not.toHaveBeenCalled()
+  })
 })

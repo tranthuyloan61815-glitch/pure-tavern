@@ -130,13 +130,73 @@ describe('tavern-shortcuts', () => {
       expect(Object.keys(cmd?.defaults ?? {}).sort()).toEqual([...EXPECTED_PROFILES].sort())
       expect(cmd?.defaults['web:linux']).toBeUndefined()
       for (const profile of EXPECTED_PROFILES) {
-        expect(cmd?.defaults[profile]).toEqual({ code, modifiers: ['primary', 'alt'] })
+        const expectedModifiers = id === 'tavern.newGame.open' && profile === 'web:macos'
+          ? ['primary', 'alt', 'shift']
+          : ['primary', 'alt']
+        expect(cmd?.defaults[profile]).toEqual({ code, modifiers: expectedModifiers })
       }
+      expect(cmd?.defaults['web:macos']).not.toEqual({ code: 'KeyJ', modifiers: ['primary', 'alt'] })
     }
 
     await fiber.dispose()
     expect(registered.size).toBe(0)
     expect(disposeSpy).toHaveBeenCalledTimes(5)
+  })
+
+  it('rolls back previously registered commands in reverse order when mid-batch registration throws', () => {
+    const registered: string[] = []
+    const disposed: string[] = []
+    const failure = new Error('boom during shortcut registration')
+    let effectCallback: (() => (() => void) | undefined) | undefined
+
+    const fakeScoped = {
+      shortcuts: {
+        register: (command: ShortcutCommand) => {
+          const id = String(command.id)
+          if (registered.length === 3) throw failure
+          registered.push(id)
+          return () => {
+            disposed.push(id)
+          }
+        },
+      },
+      effect: (fn: () => (() => void) | undefined) => {
+        effectCallback = fn
+      },
+    }
+    const fakeCtx = {
+      sidebarRight: {
+        mounted: createSnapshotStore<SessionId | undefined>(undefined),
+        commandTarget: () => undefined,
+        active: () => undefined,
+        isExpanded: () => false,
+        hide: vi.fn(),
+      },
+      inject: (_deps: readonly string[], callback: (scoped: typeof fakeScoped) => void) => {
+        callback(fakeScoped)
+      },
+    }
+
+    registerTavernShortcuts(fakeCtx as never, {
+      t,
+      mvuTabKind: 'tavern-mvu',
+      openMvu: vi.fn(),
+      openStudio: vi.fn(),
+      openNewGame: vi.fn(),
+      openLibrary: vi.fn(),
+    })
+
+    expect(() => effectCallback?.()).toThrow(failure)
+    expect(registered).toEqual([
+      'tavern.mvu.toggle',
+      'tavern.studio.open',
+      'tavern.newGame.open',
+    ])
+    expect(disposed).toEqual([
+      'tavern.newGame.open',
+      'tavern.studio.open',
+      'tavern.mvu.toggle',
+    ])
   })
 
   it('blocks session-scoped commands when no session is active and executes all 5 actions when available', async () => {

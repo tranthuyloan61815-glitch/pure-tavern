@@ -395,4 +395,28 @@ describe('P1-4: cross-instance read-modify-write lock coordination', () => {
     }
     expect(getSharedFileLocks().size).toBe(0)
   })
+
+  it('serializes concurrent freezeUserProfileForSession writes across two store instances', async () => {
+    const storeA = await openStore()
+    const altDir = process.platform === 'win32'
+      ? `${storeA.rootDir.toUpperCase()}\\.`
+      : `${storeA.rootDir}/.`
+    const storeB = new TavernAssetStore(altDir)
+    await storeB.ensureReady()
+    await storeA.updateUserProfile({ draftText: '并发冻结偏好', confirm: true, defaultEnabledNewGames: true })
+
+    const sessionId = 'concurrent-freeze-session'
+    const results = await Promise.all(Array.from({ length: 12 }, (_, idx) => {
+      const target = idx % 2 === 0 ? storeA : storeB
+      return target.freezeUserProfileForSession(sessionId, idx % 3 !== 0)
+    }))
+    expect(results).toHaveLength(12)
+
+    const persisted = await storeA.getSessionUserProfile(sessionId)
+    expect(persisted).not.toBeNull()
+    expect(persisted?.sessionId).toBe(sessionId)
+    expect(persisted?.frozenVersion).toBe(1)
+    expect(await readdir(join(storeA.rootDir, 'session-profiles'))).toEqual([sha256File(sessionId)])
+    expect(getSharedFileLocks().size).toBe(0)
+  })
 })

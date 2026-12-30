@@ -290,11 +290,12 @@ describe('error vocabulary', () => {
     expect(conflict).toMatchObject({
       name: 'SessionTruncationConflictError', sessionId, expectedGeneration: 1, actualGeneration: 2,
     })
+    expect(conflict.message).toBe('session "rewrite": generation conflict during rewrite (expected 1, actual 2)')
     const cause = new Error('目录同步失败')
     const uncertain = new SessionRewriteUncertainError(sessionId, 3, cause)
     expect(uncertain).toMatchObject({ name: 'SessionRewriteUncertainError', sessionId, targetGeneration: 3 })
     expect(uncertain.cause).toBe(cause)
-    expect(uncertain.message).toMatch(/第 3 代.*重新打开.*核对/)
+    expect(uncertain.message).toBe('session "rewrite": rewrite to generation 3 could not be confirmed durable; reopen and verify')
     expect(uncertain.message).not.toContain(cause.message)
   })
 

@@ -60,8 +60,9 @@ interface SessionHandle extends AsyncDisposable {
 
   /**
    * Append a contiguous batch continuing the current logical end. The first
-   * event's `seq` MUST equal the stored next-seq; committed events are never
-   * rewritten. Persistence is best-effort: on resolution the batch is
+   * event's `seq` MUST equal the stored next-seq; committed events are
+   * append-only within a generation (truncation or atomic rewrite creates a new
+   * generation). Persistence is best-effort: on resolution the batch is
    * accepted, ordered, and visible to reads on this backend instance, but
    * only a resolved {@link flush} promises it survives a crash — a backend
    * may buffer or batch physical writes behind append. Rejects with
@@ -391,7 +392,7 @@ Source: [`packages/experimental/deepseek-chat-import/src/index.ts`](../../packag
 
 Durable append-only session storage addressed through per-session handles.
 
-Storage semantics shared by every backend: events are contiguous from seq 0 and never rewritten; a torn physical tail is never returned to a reader and is truncated by the write path before its first append; reads validate current-format records only and refuse unknown vocabulary fail-closed. `append` persists best-effort; `flush` — per handle or service-wide — is the durability barrier.
+Storage semantics shared by every backend: events are contiguous from seq 0 and append-only within a generation (truncation or atomic rewrite creates a new generation); a torn physical tail is never returned to a reader and is truncated by the write path before its first append; reads validate current-format records only and refuse unknown vocabulary fail-closed. `append` persists best-effort; `flush` — per handle or service-wide — is the durability barrier.
 
 Visibility: a created session is observable through `stat`/`list`/`open` in this process from the moment `create` resolves, even while a backend defers physical materialization (a pure optimization); other processes see the session only once it materializes, and a session that never materialized before a crash never existed. `SessionHandle.flush` forces materialization.
 

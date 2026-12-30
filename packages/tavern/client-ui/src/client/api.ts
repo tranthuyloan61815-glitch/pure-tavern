@@ -244,14 +244,16 @@ export const tavernApi = {
     const bodyCopy = new Uint8Array(bytes.byteLength)
     bodyCopy.set(bytes)
     const blob = new Blob([bodyCopy.buffer], { type: 'application/octet-stream' })
-    return (await apiRequest<{ card: TavernCardRecord }>(
+    const { card } = await apiRequest<{ card: TavernCardRecord }>(
       `api/tavern/cards/import?filename=${encodeURIComponent(filename)}`,
       {
         method: 'POST',
         headers: { 'content-type': 'application/octet-stream' },
         body: blob,
       },
-    )).card
+    )
+    if (card.cardId.trim() !== '') notifyCardAvatarChange(card.cardId)
+    return card
   },
   createCard: async (input: {
     readonly name: string
@@ -800,11 +802,20 @@ export const tavernApi = {
   importScenarioBundle: async (bundle: unknown): Promise<{
     readonly scenario: TavernScenarioProfile
     readonly workspace: { readonly workspaceId: string; readonly path: string; readonly title: string }
-  }> =>
-    apiRequest('api/tavern/scenarios/import', {
+    readonly imported?: { readonly defaultCardId?: string }
+  }> => {
+    const result = await apiRequest<{
+      readonly scenario: TavernScenarioProfile
+      readonly workspace: { readonly workspaceId: string; readonly path: string; readonly title: string }
+      readonly imported?: { readonly defaultCardId?: string }
+    }>('api/tavern/scenarios/import', {
       method: 'POST',
       body: JSON.stringify(bundle),
-    }),
+    })
+    const cardId = result.scenario.defaultCardId ?? result.imported?.defaultCardId
+    if (typeof cardId === 'string' && cardId.trim() !== '') notifyCardAvatarChange(cardId)
+    return result
+  },
   exportLibraryBackup: async (options?: TavernApiRequestOptions): Promise<{
     readonly filename: string
     readonly backup: Record<string, unknown>

@@ -101,7 +101,9 @@ export async function handleSessionConfigRoutes(
       if (v !== undefined && typeof v === 'object' && !Array.isArray(v)) {
         const rec = v as Record<string, unknown>
         if (typeof rec['provider'] === 'string' && typeof rec['model'] === 'string') {
-          return { provider: rec['provider'], model: rec['model'] }
+          const provider = rec['provider'].trim()
+          const model = rec['model'].trim()
+          if (provider.length > 0 && model.length > 0) return { provider, model }
         }
       }
       return undefined
@@ -130,7 +132,7 @@ export async function handleSessionConfigRoutes(
     const injectGuides = asOptionalBoolean(body['injectGuides'])
     const injectWritingSkills = asOptionalBoolean(body['injectWritingSkills'])
     const backgroundModel = readBackgroundModel(body['backgroundModel'])
-    liveSession.append('tavern/settings-updated', {
+    const patch = {
       ...(autoCandidates !== undefined ? { autoCandidates } : {}),
       ...(mvuInjectMode !== undefined ? { mvuInjectMode } : {}),
       ...(promptMode !== undefined ? { promptMode } : {}),
@@ -140,8 +142,10 @@ export async function handleSessionConfigRoutes(
       ...(injectGuides !== undefined ? { injectGuides } : {}),
       ...(injectWritingSkills !== undefined ? { injectWritingSkills } : {}),
       ...(backgroundModel !== undefined ? { backgroundModel } : {}),
-      updatedAt: Date.now(),
-    })
+    }
+    if (Object.keys(patch).length > 0) {
+      liveSession.append('tavern/settings-updated', { ...patch, updatedAt: Date.now() })
+    }
     // oxlint-disable-next-line typescript/no-deprecated -- 返回更新后的完整设置快照
     sendJson(res, 200, { settings: resolveSessionSettings(liveSession.snapshotEvents()) })
     return true

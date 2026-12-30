@@ -5,9 +5,9 @@ import type { FileHandle } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { performance } from 'node:perf_hooks'
-import { SessionSeq, SessionId } from '@deepseek-ai/dsh-session'
+import { SessionSeq, SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
 import type { SessionEvent, SessionHeader } from '@deepseek-ai/dsh-session'
-import type { SessionPersistence } from '@deepseek-ai/dsh-session-persistence'
+import { SessionTruncationConflictError, type SessionPersistence } from '@deepseek-ai/dsh-session-persistence'
 import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import {
   generationLogPath, logPath, scanLog, sessionDir, toHeaderLine, type JsonlCompression,
@@ -764,6 +764,64 @@ describe('JsonlSessionPersistence: default Zstandard encoding', () => {
     expect(cold.events.map(e => e.seq)).toEqual([0, 1, 2, 3, 4, 5, 6, 7])
     expect(cold.events[6]).toEqual(recovered[0])
     expect(cold.events[7]).toEqual(recovered[1])
+  })
+
+  it('rejects repairAndAppend on concurrent external generation bump or non-positive truncateTo', async () => {
+    const root = await freshRoot()
+    const ctx = await mount(root)
+    const header = meta('repair-gen-conflict', '/proj')
+    vi.spyOn(ctx.logger, 'warn').mockImplementation(() => undefined)
+    await writeLog(ctx.sessionPersistence, header, oneTurnLog())
+    const path = logPath(root, header.cwd, header.id, 'zstd')
+    const recovered: SessionEvent[] = [
+      { type: 'turn/start', seq: SessionSeq(6), time: 7, data: { turn: 2 } },
+      { type: 'step/start', seq: SessionSeq(7), time: 8, data: { turn: 2, step: 1 } },
+      {
+        type: 'assistant/attempt',
+        seq: SessionSeq(8),
+        time: 9,
+        data: {
+          turn: 2,
+          step: 1,
+          stream: [{ type: 'text-chunks', time0: 9, index: 0, dt: [], texts: [deterministicNoise(300_000)] }],
+        },
+      },
+    ]
+    await appendFile(path, await tornFrame(recovered.map(e => JSON.stringify(e)).join('\n') + '\n', (decoded) => {
+      const newlines = decoded.match(/\n/g)?.length ?? 0
+      return newlines >= 2 && !decoded.endsWith('\n')
+    }))
+
+    const handle = await ctx.sessionPersistence.open(header.id, 'write')
+    const service = ctx.sessionPersistence as SessionPersistence & JsonlHandleStorage & {
+      replaceStoredLog(): Promise<void>
+    }
+    const replaceSpy = vi.spyOn(service, 'replaceStoredLog')
+    const closers: SessionEvent[] = [
+      { type: 'step/end', seq: SessionSeq(8), time: 10, data: { turn: 2, step: 1 } },
+      { type: 'turn/end', seq: SessionSeq(9), time: 11, data: { turn: 2, reason: { kind: 'interrupted' } } },
+    ]
+
+    try {
+      await expect(
+        service.persistBatch(header, closers, true, SessionLogOffset(0), { truncateTo: 0, recoveredTail: [] }),
+      ).rejects.toThrow(RangeError)
+      expect(replaceSpy).not.toHaveBeenCalled()
+
+      // Simulate an external writer bumping truncationGeneration after readWriteGeneration returns 0.
+      vi.spyOn(service, 'readWriteGeneration').mockResolvedValueOnce(0)
+      const nextGenBytes = Buffer.concat([
+        await compressZstdFrame(`${JSON.stringify(toHeaderLine({ ...header, truncationGeneration: 1 }))}\n`),
+        await compressZstdFrame(`${oneTurnLog().map(e => JSON.stringify(e)).join('\n')}\n`),
+      ])
+      await writeFile(path, nextGenBytes)
+
+      await expect(handle.append(closers)).rejects.toThrow(SessionTruncationConflictError)
+      expect(replaceSpy).not.toHaveBeenCalled()
+      expect(await readFile(path)).toEqual(nextGenBytes)
+    } finally {
+      await handle.close()
+    }
   })
 
   it('drops a frame torn in its header before it has produced plaintext', async () => {

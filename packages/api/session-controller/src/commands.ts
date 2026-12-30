@@ -598,8 +598,8 @@ export class SessionCommandController {
   }
 
   /** 执行 Epoch 保护的无墓碑物理截断并重建会话实时投影。 */
-  truncateToFloor(request: SessionTruncateToFloorRequest): Promise<SessionTruncateToFloorValue> {
-    return executeTruncateToFloor(this.ctx, this.agents, request)
+  truncateToFloor(request: SessionTruncateToFloorRequest, signal?: AbortSignal): Promise<SessionTruncateToFloorValue> {
+    return executeTruncateToFloor(this.ctx, this.agents, request, signal)
   }
 
   /** 围绕指定边界与激活 Swipe 克隆独立子分支会话。 */

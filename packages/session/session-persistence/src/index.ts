@@ -129,7 +129,8 @@ declare module '@deepseek-ai/cordis' {
  * Durable append-only session storage addressed through per-session handles.
  *
  * Storage semantics shared by every backend: events are contiguous from seq 0
- * and never rewritten; a torn physical tail is never returned to a reader and
+ * and append-only within a generation (truncation or atomic rewrite creates a
+ * new generation); a torn physical tail is never returned to a reader and
  * is truncated by the write path before its first append; reads validate
  * current-format records only and refuse unknown vocabulary fail-closed.
  * `append` persists best-effort; `flush` — per handle or service-wide — is

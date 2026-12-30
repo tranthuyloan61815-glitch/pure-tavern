@@ -278,4 +278,78 @@ describe('TavernCardWorkbenchOverlay', () => {
     pickTask('edit-resource')
     expect(screen.getByText(zh['cardWorkbench.emptyResources'])).toBeDefined()
   })
+
+  it('uses role="group" for aria-pressed task buttons', async () => {
+    stubAssets()
+    renderOverlay()
+    await waitFor(() => { expect(screen.getByRole('group', { name: zh['cardWorkbench.title'] })).toBeDefined() })
+    expect(screen.queryByRole('radiogroup')).toBeNull()
+    const editBtn = document.querySelector<HTMLButtonElement>('[data-workbench-task="edit-card"]')!
+    expect(editBtn.getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('disables controls and ignores close while launching', async () => {
+    stubAssets()
+    const deferred = Promise.withResolvers<undefined>()
+    const onClose = vi.fn()
+    const onLaunch = vi.fn(() => deferred.promise)
+    render(
+      <TavernCardWorkbenchOverlay
+        useOpen={bindSnapshotSelector(createSnapshotStore(true))}
+        useCards={bindSnapshotSelector(createSnapshotStore(CARDS))}
+        onClose={onClose}
+        onLaunch={onLaunch}
+        t={t}
+      />,
+    )
+    await waitFor(() => { expect(screen.getByRole('option', { name: '伊丽丝' })).toBeDefined() })
+    fireEvent.change(screen.getByLabelText(zh['cardWorkbench.selectCardLabel']), { target: { value: 'card-1' } })
+
+    fireEvent.click(screen.getByRole('button', { name: zh['cardWorkbench.startBtn'] }))
+    expect(onLaunch).toHaveBeenCalledOnce()
+
+    expect(screen.getByLabelText<HTMLSelectElement>(zh['cardWorkbench.selectCardLabel']).disabled).toBe(true)
+    expect(screen.getByLabelText<HTMLTextAreaElement>(zh['cardWorkbench.extraNotesLabel']).disabled).toBe(true)
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: zh['cardWorkbench.startBtn'] }).disabled).toBe(true)
+    expect(document.querySelector<HTMLButtonElement>('[data-workbench-task="blank"]')!.disabled).toBe(true)
+
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(onClose).not.toHaveBeenCalled()
+
+    await act(async () => {
+      deferred.resolve(undefined)
+      await Promise.resolve()
+    })
+    expect(onClose).toHaveBeenCalledOnce()
+  })
+
+  it('ignores stale launch resolution after the modal closes and reopens', async () => {
+    stubAssets()
+    const openStore = createSnapshotStore(true)
+    const deferred = Promise.withResolvers<undefined>()
+    const onClose = vi.fn()
+    const onLaunch = vi.fn(() => deferred.promise)
+    render(
+      <TavernCardWorkbenchOverlay
+        useOpen={bindSnapshotSelector(openStore)}
+        useCards={bindSnapshotSelector(createSnapshotStore(CARDS))}
+        onClose={onClose}
+        onLaunch={onLaunch}
+        t={t}
+      />,
+    )
+    await waitFor(() => { expect(screen.getByRole('option', { name: '伊丽丝' })).toBeDefined() })
+    fireEvent.change(screen.getByLabelText(zh['cardWorkbench.selectCardLabel']), { target: { value: 'card-1' } })
+    fireEvent.click(screen.getByRole('button', { name: zh['cardWorkbench.startBtn'] }))
+
+    act(() => { openStore.set(false) })
+    act(() => { openStore.set(true) })
+    await waitFor(() => { expect(screen.getByRole('option', { name: '伊丽丝' })).toBeDefined() })
+
+    await act(async () => {
+      deferred.resolve(undefined)
+      await Promise.resolve()
+    })
+    expect(onClose).not.toHaveBeenCalled()
+  })
 })

@@ -19,6 +19,22 @@ function generationConflict(error: SessionTruncationConflictError) {
   }, { cause: error })
 }
 
+function isAbortError(error: unknown, signal: AbortSignal): boolean {
+  const seen = new Set<unknown>()
+  let current: unknown = error
+  while (current !== undefined && current !== null && !seen.has(current)) {
+    seen.add(current)
+    if (current === signal.reason) return true
+    if (typeof current === 'object') {
+      if ('name' in current && current.name === 'AbortError') return true
+      current = 'cause' in current ? current.cause : undefined
+      continue
+    }
+    break
+  }
+  return false
+}
+
 /**
  * 在同一写锁内原子回溯楼层，确认持久化后重开原活跃会话。
  * @param ctx - 会话与存储服务。
@@ -128,7 +144,7 @@ async function truncateLocked(
       throw new RemoteError('session/writer-held', '其他写入方正在使用该会话，请稍后再试。', { sessionId })
     }
     if (error instanceof SessionTruncationConflictError) throw generationConflict(error)
-    if (signal?.aborted && error === signal.reason) throw error
+    if (signal?.aborted && isAbortError(error, signal)) throw error
     if (error instanceof SessionPersistenceNotFoundError) {
       throw new RemoteError('session/not-found', error.message, { sessionId: request.sessionId })
     }

@@ -316,7 +316,7 @@ async write(session: Session): Promise<void>
 coldSnapshot( meta: SessionHeader, inheritedEventCount: SessionLogOffset, events: readonly SessionEvent[], ): ProjectionSnapshot
 
 /**
- * 截断后取消尚未入队的旧写入，再按 KV 队列顺序清理已提交和已入队的检查点。
+ * 截断后清除该会话待触发的脏定时器并取消尚未入队的旧写入，再按 KV 队列顺序清理检查点。
  * @param id - 要清理检查点缓存的会话标识。
  */
 async invalidate(id: SessionId): Promise<void>

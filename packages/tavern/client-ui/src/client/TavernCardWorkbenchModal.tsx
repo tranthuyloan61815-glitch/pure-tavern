@@ -210,11 +210,18 @@ export function TavernCardWorkbenchModal({
   }, [open])
 
   const selectTask = (kind: CardWorkbenchTaskKind) => {
+    if (busy) return
     setTask(kind)
     setNeedTarget(false)
   }
 
+  const handleClose = () => {
+    if (busy) return
+    onClose()
+  }
+
   const handleSubmit = async () => {
+    if (busy) return
     let targetId = ''
     let targetName = ''
     let targetKind: CardWorkbenchAssetKind | undefined
@@ -252,16 +259,20 @@ export function TavernCardWorkbenchModal({
       return
     }
 
+    const submitSeq = loadSeqRef.current
     const prompt = buildCardWorkbenchPrompt({ task, targetKind, targetId, targetName, notes }, t)
     setBusy(true)
     setErrorText(null)
     try {
+      if (submitSeq !== loadSeqRef.current) return
       await onLaunch(prompt, focus)
+      if (submitSeq !== loadSeqRef.current) return
       onClose()
     } catch (error: unknown) {
+      if (submitSeq !== loadSeqRef.current) return
       setErrorText(error instanceof Error ? error.message : String(error))
     } finally {
-      setBusy(false)
+      if (submitSeq === loadSeqRef.current) setBusy(false)
     }
   }
 
@@ -269,7 +280,7 @@ export function TavernCardWorkbenchModal({
 
   const footer = (
     <div className={css.row} style={{ justifyContent: 'flex-end', width: '100%' }}>
-      <Button type="button" onClick={onClose} disabled={busy}>{t('scenario.cancel')}</Button>
+      <Button type="button" onClick={handleClose} disabled={busy}>{t('scenario.cancel')}</Button>
       <Button type="button" variant="primary" disabled={busy} onClick={() => { void handleSubmit() }}>
         {t('cardWorkbench.startBtn')}
       </Button>
@@ -279,7 +290,7 @@ export function TavernCardWorkbenchModal({
   return (
     <Modal
       open={open}
-      onClose={onClose}
+      onClose={handleClose}
       title={t('cardWorkbench.title')}
       closeLabel={t('scenario.cancel')}
       {...(css.quickStartModal !== undefined ? { className: css.quickStartModal } : {})}
@@ -291,7 +302,7 @@ export function TavernCardWorkbenchModal({
 
         <div
           className={`${css.workbenchSkillGrid} ${css.workbenchSkillGridTwoCol}`}
-          role="radiogroup"
+          role="group"
           aria-label={t('cardWorkbench.title')}
         >
           {TASK_KINDS.map((kind) => {
@@ -304,6 +315,7 @@ export function TavernCardWorkbenchModal({
                 data-workbench-task={kind}
                 data-active={selected}
                 aria-pressed={selected}
+                disabled={busy}
                 onClick={() => { selectTask(kind) }}
               >
                 <strong>{t(TASK_LABEL_KEYS[kind])}</strong>
@@ -323,6 +335,7 @@ export function TavernCardWorkbenchModal({
                 className={css.select}
                 aria-label={t('cardWorkbench.selectCardLabel')}
                 value={selectedCardId}
+                disabled={busy}
                 onChange={(e) => { setSelectedCardId(e.target.value); setNeedTarget(false) }}
               >
                 <option value="">{t('cardWorkbench.selectCardLabel')}</option>
@@ -344,6 +357,7 @@ export function TavernCardWorkbenchModal({
                 className={css.select}
                 aria-label={t('cardWorkbench.selectScriptLabel')}
                 value={selectedScriptId}
+                disabled={busy}
                 onChange={(e) => { setSelectedScriptId(e.target.value); setNeedTarget(false) }}
               >
                 <option value="">{t('cardWorkbench.selectScriptLabel')}</option>
@@ -363,6 +377,7 @@ export function TavernCardWorkbenchModal({
                 className={css.select}
                 aria-label={t('cardWorkbench.selectResourceLabel')}
                 value={selectedResourceKey}
+                disabled={busy}
                 onChange={(e) => { setSelectedResourceKey(e.target.value); setNeedTarget(false) }}
               >
                 <option value="">{t('cardWorkbench.selectResourceLabel')}</option>
@@ -395,6 +410,7 @@ export function TavernCardWorkbenchModal({
             aria-label={t('cardWorkbench.extraNotesLabel')}
             placeholder={t('cardWorkbench.extraNotesPlaceholder')}
             value={notes}
+            disabled={busy}
             onChange={(e) => { setNotes(e.target.value) }}
           />
         </label>

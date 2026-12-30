@@ -21,7 +21,10 @@ export interface TavernShortcutsOptions {
 const SHORTCUT_REGIONS: ShortcutCommand['regions'] = ['page', 'editable', 'terminal']
 
 /** Build non-conflicting default bindings across Desktop and Web profiles (omitting web:linux). */
-function buildDefaults(code: string): ShortcutCommand['defaults'] {
+function buildDefaults(
+  code: string,
+  overrides?: Partial<Record<keyof NonNullable<ShortcutCommand['defaults']>, ShortcutBinding>>,
+): ShortcutCommand['defaults'] {
   const binding: ShortcutBinding = { code, modifiers: ['primary', 'alt'] }
   return {
     'desktop:macos': binding,
@@ -29,6 +32,7 @@ function buildDefaults(code: string): ShortcutCommand['defaults'] {
     'desktop:linux': binding,
     'web:macos': binding,
     'web:windows': binding,
+    ...overrides,
   }
 }
 
@@ -89,7 +93,10 @@ export function registerTavernShortcuts(ctx: ClientContext, options: TavernShort
           id: 'tavern.newGame.open' as ShortcutCommandId,
           label: () => t('shortcut.newGame'),
           aliases: ['new game', 'tavern new game'],
-          defaults: buildDefaults('KeyJ'),
+          // Avoid Cmd+Option+J on macOS browsers where it opens the JS Console.
+          defaults: buildDefaults('KeyJ', {
+            'web:macos': { code: 'KeyJ', modifiers: ['primary', 'alt', 'shift'] },
+          }),
           regions: SHORTCUT_REGIONS,
           modals: [],
           resolve: () => ({ status: 'handled', run: openNewGame }),
@@ -113,10 +120,21 @@ export function registerTavernShortcuts(ctx: ClientContext, options: TavernShort
           resolve: () => ({ status: 'handled', run: openLibrary }),
         },
       ]
-      const disposers = commands.map(command => scoped.shortcuts.register(command))
-      return () => {
-        for (const dispose of disposers.reverse()) dispose()
+      const disposers: (() => void)[] = []
+      const disposeAll = (): void => {
+        while (disposers.length > 0) {
+          disposers.pop()?.()
+        }
       }
+      try {
+        for (const command of commands) {
+          disposers.push(scoped.shortcuts.register(command))
+        }
+      } catch (error) {
+        disposeAll()
+        throw error
+      }
+      return disposeAll
     }, 'tavern-client-ui: shortcuts')
   })
 }

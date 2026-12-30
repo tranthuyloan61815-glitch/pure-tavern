@@ -13,6 +13,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import {
   atomicWriteFile,
+  getSharedFileLocks,
   readJsonSafe,
   replaceOrAppend,
   safeId,
@@ -447,26 +448,31 @@ export async function updateUserProfileInDir(
  * @param dirs - Directories backing the session assets.
  * @param sessionId - Session identifier used to derive the snapshot file stem.
  * @param forceEnable - Override the profile's default-enabled toggle.
+ * @param fileLocks - Per-path read-modify-write queue (defaults to shared process-wide locks).
  * @returns The written snapshot.
  */
 export async function freezeUserProfileInDir(
   dirs: SessionAssetDirs,
   sessionId: string,
   forceEnable?: boolean,
+  fileLocks: FileLocks = getSharedFileLocks(),
 ): Promise<TavernSessionProfileSnapshot> {
-  const globalProfile = await getUserProfileInDir(dirs)
-  const enabled = forceEnable !== undefined
-    ? forceEnable
-    : (globalProfile.defaultEnabledNewGames && globalProfile.confirmedText.trim() !== '')
-  const snapshot: TavernSessionProfileSnapshot = {
-    sessionId,
-    frozenVersion: globalProfile.version,
-    frozenText: enabled ? globalProfile.confirmedText.trim() : '',
-    enabled,
-    frozenAt: Date.now(),
-  }
-  await atomicWriteFile(sessionAssetHashPath(dirs.sessionProfiles, sessionId), JSON.stringify(snapshot, null, 2))
-  return snapshot
+  const filePath = sessionAssetHashPath(dirs.sessionProfiles, sessionId)
+  return withFileLock(fileLocks, filePath, async () => {
+    const globalProfile = await getUserProfileInDir(dirs)
+    const enabled = forceEnable !== undefined
+      ? forceEnable
+      : (globalProfile.defaultEnabledNewGames && globalProfile.confirmedText.trim() !== '')
+    const snapshot: TavernSessionProfileSnapshot = {
+      sessionId,
+      frozenVersion: globalProfile.version,
+      frozenText: enabled ? globalProfile.confirmedText.trim() : '',
+      enabled,
+      frozenAt: Date.now(),
+    }
+    await atomicWriteFile(filePath, JSON.stringify(snapshot, null, 2))
+    return snapshot
+  })
 }
 
 /**

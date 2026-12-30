@@ -216,6 +216,46 @@ describe('avatar URL', () => {
     expect(tavernCardAvatarUrl('card-1')).toBe('./api/tavern/cards/card-1/avatar')
     expect(tavernCardAvatarUrl('a b')).toBe('./api/tavern/cards/a%20b/avatar')
   })
+
+  it('notifies avatar listeners after importCardBinary and importScenarioBundle succeed', async () => {
+    const changes: string[] = []
+    const changed = (event: Event) => {
+      if (event instanceof CustomEvent && typeof event.detail === 'string') changes.push(event.detail)
+    }
+    window.addEventListener('tavern:card-avatar-changed', changed)
+    try {
+      respondWith(200, '{"card":{"cardId":" imported-card "}}')
+      await tavernApi.importCardBinary(new Uint8Array([1, 2]), 'hero.png')
+
+      respondWith(
+        200,
+        '{"scenario":{"workspaceId":"w1","defaultCardId":" sc-card "},'
+        + '"workspace":{"workspaceId":"w1","path":"/p","title":"t"}}',
+      )
+      await tavernApi.importScenarioBundle({ format: 'test' })
+
+      respondWith(
+        200,
+        '{"scenario":{"workspaceId":"w2"},'
+        + '"workspace":{"workspaceId":"w2","path":"/p","title":"t"},'
+        + '"imported":{"defaultCardId":" imp-card "}}',
+      )
+      await tavernApi.importScenarioBundle({ format: 'test' })
+
+      respondWith(200, '{"scenario":{"workspaceId":"w3","defaultCardId":"   "},"workspace":{"workspaceId":"w3","path":"/p","title":"t"}}')
+      await tavernApi.importScenarioBundle({ format: 'test' })
+
+      respondWith(200, '{"card":{"cardId":"   "}}')
+      await tavernApi.importCardBinary(new Uint8Array([1]), 'blank.json')
+
+      respondWith(500, 'import failed')
+      await expect(tavernApi.importCardBinary(new Uint8Array([1]), 'bad.png')).rejects.toThrow('import failed')
+
+      expect(changes).toEqual(['imported-card', 'sc-card', 'imp-card'])
+    } finally {
+      window.removeEventListener('tavern:card-avatar-changed', changed)
+    }
+  })
 })
 
 describe('classic chat mapping', () => {

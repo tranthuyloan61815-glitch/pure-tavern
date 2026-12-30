@@ -305,4 +305,37 @@ describe('酒馆按楼层回溯并重开持久化会话', () => {
     expect(ctx.agents.turnBoundaryOf(restored).openTurnStartSeq).toBeNull()
     expect(restored.ownEvents().every((event, index) => event.seq === index)).toBe(true)
   })
+
+  it('在 whenIdle 后取消时保留原活跃代理且不调用 disposeAgent', async () => {
+    const { sessionId, session, cut } = await importStory()
+    const agent = ctx.agents.get(sessionId)
+    if (!agent) throw new Error('未找到活跃会话')
+    const controller = new AbortController()
+    const reason = new Error('idle-abort')
+    const dispose = vi.spyOn(agents, 'disposeAgent')
+    vi.spyOn(agent, 'whenIdle').mockImplementationOnce(async () => {
+      controller.abort(reason)
+    })
+    await expect(commands.truncateToFloor({ sessionId, retainedCount: cut }, controller.signal))
+      .rejects.toBe(reason)
+    expect(dispose).not.toHaveBeenCalled()
+    expect(ctx.agents.get(sessionId)).toBe(agent)
+    expect(live(sessionId)).toBe(session)
+  })
+
+  it.each(['AbortError', 'wrapped-cause'] as const)('提交前抛出 %s 时识别为取消并恢复原活跃代理', async (kind) => {
+    const { sessionId, cut } = await importStory()
+    const controller = new AbortController()
+    const reason = new Error('aborted-by-caller')
+    const thrown = kind === 'AbortError'
+      ? Object.assign(new Error('wrapped abort'), { name: 'AbortError' })
+      : new Error('open failed after abort', { cause: reason })
+    vi.spyOn(ctx.sessionPersistence, 'open').mockImplementationOnce(async () => {
+      controller.abort(reason)
+      throw thrown
+    })
+    await expect(commands.truncateToFloor({ sessionId, retainedCount: cut }, controller.signal))
+      .rejects.toBe(thrown)
+    expect(ctx.agents.get(sessionId)?.session).toBe(live(sessionId))
+  })
 })

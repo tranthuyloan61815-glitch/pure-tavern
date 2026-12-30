@@ -368,4 +368,44 @@ describe('TavernCardAvatar avatar availability lookup', () => {
     })
     expect(fetchMock).toHaveBeenCalledTimes(2)
   })
+
+  it('invalidates cached avatar entry when change event fires while no avatars are mounted', async () => {
+    let now = 1_000
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+
+    let hasAvatar = true
+    const fetchMock = vi.fn(() => Promise.resolve(jsonCardsResponse([{ cardId: 'studio-edited', hasAvatar }])))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const first = render(<TavernCardAvatar cardId="studio-edited" cardName="Mira" size="sm" />)
+    await waitFor(() => {
+      expect(first.container.querySelector('img')?.getAttribute('src')).toBe('./api/tavern/cards/studio-edited/avatar')
+    })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    first.unmount()
+
+    // While all chat avatars are unmounted (listeners.size === 0), avatar changes in Studio.
+    now = 5_000
+    hasAvatar = false
+    window.dispatchEvent(new CustomEvent('tavern:card-avatar-changed', { detail: ' studio-edited ' }))
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    // Remounting well inside the 300s present TTL must refetch immediately and reflect the removal.
+    const remounted = render(<TavernCardAvatar cardId="studio-edited" cardName="Mira" size="sm" />)
+    await waitFor(() => { expect(fetchMock).toHaveBeenCalledTimes(2) })
+    expect(remounted.container.querySelector('img')).toBeNull()
+    expect(remounted.container.querySelector('[data-avatar-initial="M"]')).not.toBeNull()
+    remounted.unmount()
+
+    // Uploading a new avatar while unmounted must bump ?v= and refetch immediately on remount.
+    now = 6_000
+    hasAvatar = true
+    window.dispatchEvent(new CustomEvent('tavern:card-avatar-changed', { detail: 'studio-edited' }))
+    const reloaded = render(<TavernCardAvatar cardId="studio-edited" cardName="Mira" size="sm" />)
+    await waitFor(() => {
+      expect(reloaded.container.querySelector('img')?.getAttribute('src'))
+        .toBe('./api/tavern/cards/studio-edited/avatar?v=2')
+    })
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+  })
 })

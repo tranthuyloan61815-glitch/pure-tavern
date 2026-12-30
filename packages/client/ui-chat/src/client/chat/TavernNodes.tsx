@@ -643,13 +643,12 @@ function onAvatarChange(event: Event): void {
 }
 
 function subscribeAvatarCache(listener: () => void): () => void {
+  // 保持全局监听常驻，确保聊天头像全部卸载期间触发的变更也能失效缓存。
+  window.addEventListener('tavern:card-avatar-changed', onAvatarChange)
   avatarStore.listeners.add(listener)
-  if (avatarStore.listeners.size === 1) window.addEventListener('tavern:card-avatar-changed', onAvatarChange)
-  return () => {
-    avatarStore.listeners.delete(listener)
-    if (!avatarStore.listeners.size) window.removeEventListener('tavern:card-avatar-changed', onAvatarChange)
-  }
+  return () => { avatarStore.listeners.delete(listener) }
 }
+if (typeof window !== 'undefined') window.addEventListener('tavern:card-avatar-changed', onAvatarChange)
 
 function scheduleAvatarRequest(): void {
   const { pending, entries, epoch, fetchFn } = avatarStore

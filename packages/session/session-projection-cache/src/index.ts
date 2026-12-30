@@ -110,8 +110,8 @@ export class SessionProjectionCache extends Service {
 
   private table?: KvTable<SessionId, CheckpointRecord>
   private readonly dirty = new Map<Session, DirtyState>()
-  /** 同代写入共用一个标记；换代或失效后，仍在等待日志刷盘的旧写入不能再入队。 */
-  private readonly writes = new Map<SessionId, { identity: CurrentCheckpointIdentity; pending: number }>()
+  /** 每次写入持有独立令牌；换代、失效或被后续写入取代后，仍在等待日志刷盘的旧写入不能再入队。 */
+  private readonly writes = new Map<SessionId, { identity: CurrentCheckpointIdentity }>()
 
   constructor(ctx: Context, public config: Config) {
     super(ctx, 'sessionProjectionCache')
@@ -386,27 +386,30 @@ export class SessionProjectionCache extends Service {
     if (detached === undefined) {
       throw new TypeError('projection checkpoint is not losslessly JSON-serializable (a unit state violates the plain-JSON contract)')
     }
-    const batch = pending !== undefined && identityMatches(pending.identity, identity) ? pending : { identity, pending: 0 }
-    this.writes.set(id, batch)
-    batch.pending += 1
+    const token = { identity }
+    this.writes.set(id, token)
     try {
       // 先保证取样范围内的事件已落盘；已离开会话存储的实例由持久层负责排空。
       if (session !== undefined && live === session) await this.ctx.sessions.flush(session)
-      if (this.writes.get(id) !== batch) return
+      if (this.writes.get(id) !== token) return
       await table.put(id, { identity, rows: detached as CheckpointRecord['rows'] })
     } finally {
-      batch.pending -= 1
-      if (batch.pending === 0 && this.writes.get(id) === batch) this.writes.delete(id)
+      if (this.writes.get(id) === token) this.writes.delete(id)
     }
   }
 
   /**
-   * 截断后取消尚未入队的旧写入，再按 KV 队列顺序清理已提交和已入队的检查点。
+   * 截断后清除该会话待触发的脏定时器并取消尚未入队的旧写入，再按 KV 队列顺序清理检查点。
    * @param id - 要清理检查点缓存的会话标识。
    */
   async invalidate(id: SessionId): Promise<void> {
     const table = this.table
     if (table === undefined) return
+    for (const session of this.dirty.keys()) {
+      if (session.id !== id) continue
+      this.markClean(session)
+      this.dirty.delete(session)
+    }
     this.writes.delete(id)
     await table.delete(id)
   }

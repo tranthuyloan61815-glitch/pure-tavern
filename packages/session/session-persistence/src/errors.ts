@@ -147,7 +147,7 @@ export class SessionTruncationConflictError extends Error {
     readonly expectedGeneration: number,
     readonly actualGeneration: number,
   ) {
-    super(`session "${sessionId}": generation conflict during truncation (expected ${expectedGeneration}, actual ${actualGeneration})`)
+    super(`session "${sessionId}": generation conflict during rewrite (expected ${expectedGeneration}, actual ${actualGeneration})`)
     this.name = 'SessionTruncationConflictError'
   }
 }
@@ -160,7 +160,7 @@ export class SessionRewriteUncertainError extends Error {
    * @param cause - 未能确认持久化的原始错误。
    */
   constructor(readonly sessionId: SessionId, readonly targetGeneration: number, cause: unknown) {
-    super(`会话「${sessionId}」已替换至第 ${targetGeneration} 代，但无法确认持久化，请重新打开会话并核对内容。`, { cause })
+    super(`session "${sessionId}": rewrite to generation ${targetGeneration} could not be confirmed durable; reopen and verify`, { cause })
     this.name = 'SessionRewriteUncertainError'
   }
 }

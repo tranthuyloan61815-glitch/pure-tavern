@@ -60,7 +60,7 @@ it('宽屏 MVU 自动展开与两步回滚、小说阅读模式持久化及 390�
   const basePath = `/api/tavern/sessions/${encodeURIComponent(sessionId)}`
 
   await page.getByText('开发者调试与手动变量脚本', { exact: true }).click()
-  const scriptBox = page.getByRole('textbox', { name: '$.affection += 5', exact: true })
+  const scriptBox = page.getByRole('textbox', { name: "_.add('$.affection', 5)", exact: true })
   const applyScript = button(page, '执行更新提交')
   const hpMeter = live.getByRole('progressbar', { name: '$.hp', exact: true })
 

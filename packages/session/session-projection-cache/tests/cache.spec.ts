@@ -425,6 +425,20 @@ describe('SessionProjectionCache write policy', () => {
     await expect(ctx.sessionProjectionCache.write(clean)).rejects.toThrow('not losslessly JSON-serializable')
   })
 
+  it('invalidate(id) 立即清除该会话已挂起的脏检查点定时器，不影响其他会话', async () => {
+    const { ctx, cache } = await harness({ config: { writeEveryEvents: 100, writeIntervalMs: 5000 } })
+    const write = vi.spyOn(cache, 'write').mockResolvedValue()
+    vi.useFakeTimers()
+    const target = ctx.sessions.create(SessionId('invalidate-timer'))
+    const other = ctx.sessions.create(SessionId('other-timer'))
+    write.mockClear()
+    mark(target, ['pending'])
+    mark(other, ['pending'])
+    await cache.invalidate(target.id)
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(write).toHaveBeenCalledExactlyOnceWith(other)
+  })
+
   it('plugin disposal clears armed interval timers and leaves cleaned sessions alone', async () => {
     vi.useFakeTimers()
     const { ctx, root, fiber } = await harness({ config: { writeEveryEvents: 100, writeIntervalMs: 5000 } })
@@ -835,6 +849,52 @@ describe('SessionProjectionCache cold-read seeding', () => {
     expect(cache.cachedSnapshot(current)).toEqual(expected)
     expect(cache.cachedSnapshot(original)).toBeUndefined()
     expect((await storedRecord(root, current.id))?.identity.truncationGeneration).toBe(1)
+  })
+
+  it.each(['detach', 'coldSnapshot'] as const)('同代慢速刷盘写入不能覆盖较新的 %s 检查点', async (path) => {
+    const { ctx, cache, root } = await harness()
+    const id = SessionId(`same-gen-${path}`)
+    const created = whenWritten(ctx, id)
+    const { session, owner } = await ownedSession(ctx, id)
+    await created
+    mark(session, ['old'])
+    const started = Promise.withResolvers<undefined>()
+    const release = Promise.withResolvers<undefined>()
+    let blocked = false
+    const stop = ctx.on('session/flush', async () => {
+      if (blocked) return
+      blocked = true
+      started.resolve(undefined)
+      await release.promise
+    })
+    const slowWrite = cache.write(session)
+    let expectedSeq: number
+    try {
+      await started.promise
+      const refreshed = whenWritten(ctx, id)
+      if (path === 'detach') {
+        const latest = mark(session, ['new'])
+        expectedSeq = latest.seq
+        await owner.dispose()
+      } else {
+        const newerLog = storedLog([['first'], ['new']])
+        expectedSeq = newerLog.at(-1)!.seq
+        cache.coldSnapshot(session.header, SessionLogOffset(0), newerLog)
+      }
+      await refreshed
+    } finally {
+      stop()
+      release.resolve(undefined)
+      await slowWrite
+    }
+    const barrier = headerOf(SessionId(`same-gen-barrier-${path}`))
+    const drained = whenWritten(ctx, barrier.id)
+    cache.coldSnapshot(barrier, SessionLogOffset(0), [])
+    await drained
+    expect(await storedRows(root, id)).toEqual({
+      'cache-test/marks': { ver: 1, seq: expectedSeq, val: { marks: ['new'] } },
+    })
+    if (path !== 'detach') await owner.dispose()
   })
 
   it.each(['重写', '失效'] as const)('等待刷盘的第 0 代写入不能在%s后重新落盘', async (action) => {

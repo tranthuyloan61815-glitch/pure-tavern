@@ -13,9 +13,9 @@ import { open, mkdir, link, rename, rm, stat, truncate } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { randomBytes } from 'node:crypto'
 import {
-  SessionAlreadyExistsError, SessionPersistenceNotFoundError, SessionTruncationConflictError, SessionOwnershipLostError,
-  SessionRewriteUncertainError, assertContiguous, materializeCreateHeader, validateStoredEvents, type SessionAccess,
-  type SessionHandle, type SessionHandleTruncateResult, type SessionPersistenceCreateOptions,
+  SessionAlreadyExistsError, SessionPersistenceCorruptionError, SessionPersistenceNotFoundError, SessionTruncationConflictError,
+  SessionOwnershipLostError, SessionRewriteUncertainError, assertContiguous, materializeCreateHeader, validateStoredEvents,
+  type SessionAccess, type SessionHandle, type SessionHandleTruncateResult, type SessionPersistenceCreateOptions,
   type SessionPersistenceOpenOptions,
 } from '@deepseek-ai/dsh-session-persistence'
 import { JsonlBackendTracker, JsonlSessionHandle, type StorageHandleState, type TornTailRepair } from './storage.ts'
@@ -23,7 +23,8 @@ import { SessionWriteLease } from './lease.ts'
 import { SESSION_FORMAT_VERSION, SessionLogOffset } from '@deepseek-ai/dsh-session'
 import type { SessionEvent, SessionId, SessionHeader, SessionLogOffset as SessionLogOffsetType } from '@deepseek-ai/dsh-session'
 import { eventLines, logPath, projectDir, sessionDir, SessionLogScanner, toHeaderLine, type JsonlCompression } from './format.ts'
-import { compressZstdFrame } from './zstd.ts'
+import { compressZstdFrame, decompressZstdFrame, scanZstdFrames } from './zstd.ts'
+import { assertIndependentHeaderFrame } from './migration-decoder.ts'
 import { ensureDurableDirectoryWin32, publishNewFileWin32, replaceFileWin32 } from './win32.ts'
 import { JsonlGenerationSourceChangedError, readStableJsonlFile, type JsonlPhysicalIdentity } from './generation.ts'
 import { physicalIdentity, syncDirectory, withFileHandle } from './file-io.ts'
@@ -674,6 +675,32 @@ class JsonlSessionPersistence extends JsonlLogReader {
     }
   }
 
+  /** Decode only the header generation directly from an already-stable file snapshot. */
+  private async readBufferHeaderGeneration(bytes: Buffer, expectedId: SessionId): Promise<number> {
+    let headerBytes: Buffer
+    if (this.compression === 'zstd') {
+      const { frames } = scanZstdFrames(bytes, 1)
+      const firstFrame = frames[0]
+      if (firstFrame === undefined) {
+        throw new SessionPersistenceCorruptionError(`会话「${expectedId}」缺少有效的日志头帧。`, {
+          cause: new Error('empty or header-less Zstandard session log'),
+        })
+      }
+      headerBytes = await decompressZstdFrame(bytes.subarray(firstFrame.start, firstFrame.end))
+      assertIndependentHeaderFrame(headerBytes)
+    } else {
+      const headerEnd = bytes.indexOf(0x0A)
+      if (headerEnd === -1) {
+        throw new SessionPersistenceCorruptionError(`会话「${expectedId}」缺少有效的日志头。`, {
+          cause: new Error('empty or header-less session log'),
+        })
+      }
+      headerBytes = bytes.subarray(0, headerEnd + 1)
+    }
+    const header = new SessionLogScanner(headerBytes, 'strict').finish().meta
+    return header.truncationGeneration ?? 0
+  }
+
   /** Atomically replace a torn tail with its valid prefix, recovered events, and the pending batch. */
   private async repairAndAppend(
     meta: SessionHeader,
@@ -682,8 +709,13 @@ class JsonlSessionPersistence extends JsonlLogReader {
   ): Promise<void> {
     const path = logPath(this.root, meta.cwd, meta.id, this.compression)
     const source = await readStableJsonlFile(path)
-    if (!Number.isSafeInteger(repair.truncateTo) || repair.truncateTo < 0 || repair.truncateTo > source.bytes.byteLength) {
+    if (!Number.isSafeInteger(repair.truncateTo) || repair.truncateTo <= 0 || repair.truncateTo > source.bytes.byteLength) {
       throw new RangeError(`会话「${meta.id}」的残尾修复偏移 ${repair.truncateTo} 超出当前日志长度 ${source.bytes.byteLength}`)
+    }
+    const expectedGeneration = meta.truncationGeneration ?? 0
+    const actualGeneration = await this.readBufferHeaderGeneration(source.bytes, meta.id)
+    if (actualGeneration !== expectedGeneration) {
+      throw new SessionTruncationConflictError(meta.id, expectedGeneration, actualGeneration)
     }
     const suffix = repair.recoveredTail.length === 0 ? events : repair.recoveredTail.concat(events)
     const encoded = await this.encodeEventBatch(suffix)
@@ -692,7 +724,7 @@ class JsonlSessionPersistence extends JsonlLogReader {
       typeof encoded === 'string' ? Buffer.from(encoded) : encoded,
     ])
     await this.replaceStoredLog(path, meta.id, candidate, source.identity, {
-      generation: meta.truncationGeneration ?? 0,
+      generation: expectedGeneration,
       signal: undefined,
     })
   }
