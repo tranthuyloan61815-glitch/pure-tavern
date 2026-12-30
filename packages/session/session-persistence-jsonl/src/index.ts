@@ -24,7 +24,8 @@ import {
   SessionPersistence, SessionPersistenceRevision, SessionFormatUnsupportedError,
   SessionPersistenceCorruptionError,
   SessionAlreadyExistsError, SessionPersistenceNotFoundError, SessionTruncationConflictError,
-  assertStoredId, materializeCreateHeader, sessionFormatVersionRefusal, validateStoredEvents,
+  SessionOwnershipLostError, SessionRewriteUncertainError,
+  assertContiguous, assertStoredId, materializeCreateHeader, sessionFormatVersionRefusal, validateStoredEvents,
   type SessionAccess, type SessionHandle,
   type SessionHandleReadResult, type SessionHandleTruncateResult,
   type SessionLocation, type SessionPersistenceCreateOptions,
@@ -114,6 +115,13 @@ export interface Config {
 interface GenerationHeader {
   readonly header: SessionHeader
   readonly formatStatus: NonNullable<SessionPersistenceSnapshot['formatStatus']>
+  readonly identity: JsonlPhysicalIdentity
+}
+
+/** 文件头和物理标识必须来自同一个打开的文件。 */
+interface HeaderRecord {
+  readonly text: string
+  readonly identity: JsonlPhysicalIdentity
 }
 
 /** One stored event graph whose producer has established immutable sharing. */
@@ -135,6 +143,41 @@ interface StoredLogBase extends FrozenStoredEvents {
 /** A decoded current generation that is already durable. */
 interface CurrentStoredLog extends StoredLogBase {
   readonly status: 'current'
+}
+
+interface StoredLogMetadata {
+  readonly header: SessionHeader
+  readonly inheritedEventCount: SessionLogOffsetType
+}
+
+interface RewriteOptions {
+  readonly isMaterialized: boolean
+  readonly bufferedEvents?: readonly SessionEvent[]
+  readonly expectedGeneration?: number
+  readonly signal?: AbortSignal
+}
+
+/** 已发布后只允许确认持久化，不再尝试回滚或响应取消。 */
+interface RewritePublication {
+  readonly generation: number
+  readonly signal: AbortSignal | undefined
+}
+
+function isInheritedMarker(event: SessionEvent): boolean {
+  return event.type === 'session/end-seed' && event.data.inherited === true
+}
+
+/** 继承标记可以位于序号 0；只有找不到标记时才清除种子状态。 */
+function retainedSeed(
+  prefix: readonly SessionEvent[],
+  header: SessionHeader,
+  inheritedEventCount: SessionLogOffsetType,
+): Pick<SessionHeader, 'isSeeded'> & Pick<StoredLogMetadata, 'inheritedEventCount'> {
+  if (prefix.length > inheritedEventCount) {
+    return { isSeeded: header.isSeeded, inheritedEventCount }
+  }
+  const marker = prefix.findLastIndex(isInheritedMarker)
+  return { isSeeded: marker >= 0, inheritedEventCount: SessionLogOffset(Math.max(0, marker)) }
 }
 
 /** A migrated historical generation retained until an explicit write open publishes it. */
@@ -205,6 +248,12 @@ function fileRevision(identity: JsonlPhysicalIdentity): PersistenceRevision {
     identity.mtimeNs,
     identity.ctimeNs,
   ].join(':'))
+}
+
+/** 再次确认路径仍存在；只允许同一个文件上的追加刷新长度，替换时保留读头时的版本。 */
+async function headerRevision(path: string, pinned: JsonlPhysicalIdentity): Promise<JsonlPhysicalIdentity> {
+  const current = await stat(path, { bigint: true })
+  return current.dev === pinned.dev && current.ino === pinned.ino ? current : pinned
 }
 
 /** Whether a filesystem error means absence; every non-ENOENT failure must surface. */
@@ -310,6 +359,8 @@ class JsonlSessionPersistence extends SessionPersistence {
    * revision guard.
    */
   private readonly coldLogMemo = new Map<SessionId, StoredLog>()
+  /** 兼容同步查询；写入条件始终以持锁读出的文件头为准。 */
+  private readonly observedGenerations = new Map<SessionId, number>()
   /** One joinable decode/migration operation per selected historical Session file revision. */
   private readonly migrationPreparations = new Map<SessionId, MigrationPreparation>()
 
@@ -375,7 +426,10 @@ class JsonlSessionPersistence extends SessionPersistence {
     // before its first log bytes publish (ensureLease); an unmaterialized
     // session leaves no filesystem footprint at all.
     this.tracker.registerCreated(snapshot, inheritedEventCount)
-    return this.tracker.adopt(new JsonlSessionHandle(this, snapshot.id, snapshot, 'write', { cursor: 0, materialized: false, inheritedEventCount }))
+    this.observeGeneration(snapshot)
+    return this.tracker.adopt(new JsonlSessionHandle(this, snapshot.id, snapshot, 'write', {
+      cursor: 0, materialized: false, inheritedEventCount,
+    }))
   }
 
   /**
@@ -392,7 +446,9 @@ class JsonlSessionPersistence extends SessionPersistence {
     const pending = this.tracker.pendingOf(id)
     if (access === 'read') {
       if (pending !== undefined) {
-        return this.tracker.adopt(new JsonlSessionHandle(this, id, pending.header, 'read', { cursor: 0, materialized: false, inheritedEventCount: pending.inheritedEventCount }))
+        return this.tracker.adopt(new JsonlSessionHandle(this, id, pending.header, 'read', {
+          cursor: 0, materialized: false, inheritedEventCount: pending.inheritedEventCount,
+        }))
       }
       let stored: StoredLog
       try {
@@ -496,10 +552,11 @@ class JsonlSessionPersistence extends SessionPersistence {
     const metadata = await this.readGenerationHeader(selected, id, options?.signal)
     if (metadata === undefined) return undefined
     try {
-      const identity = await stat(selected.sourcePath, { bigint: true })
+      const identity = await headerRevision(selected.sourcePath, metadata.identity)
       options?.signal?.throwIfAborted()
       return {
-        ...metadata,
+        header: metadata.header,
+        formatStatus: metadata.formatStatus,
         revision: selected.sourceVersion < SESSION_FORMAT_VERSION
           ? SessionPersistenceRevision(`${fileRevision(identity)}:${await this.historicalCorpusRevision(options?.signal)}`)
           : fileRevision(identity),
@@ -533,7 +590,7 @@ class JsonlSessionPersistence extends SessionPersistence {
     const statted = settledValues(await settleLimited(this.listLimit, artifacts, async (artifact) => {
       signal?.throwIfAborted()
       try {
-        const identity = await stat(artifact.path, { bigint: true })
+        const identity = await headerRevision(artifact.path, artifact.identity)
         signal?.throwIfAborted()
         return { artifact, identity }
       } catch (error: unknown) {
@@ -614,21 +671,7 @@ class JsonlSessionPersistence extends SessionPersistence {
         { kind: 'jsonl', path: selected.sourcePath },
       )
     }
-    const probe = fileRevision(await stat(selected.sourcePath, { bigint: true }))
-    const memoized = this.coldLogMemo.get(id)
-    if (memoized?.status === 'current' && memoized.revision === probe) {
-      this.coldLogMemo.delete(id)
-      this.coldLogMemo.set(id, memoized)
-      return memoized
-    }
-    const current = await readStableJsonlFile(selected.sourcePath, signal)
-    return this.decodeStoredLog(
-      selected.sourcePath,
-      id,
-      current.bytes,
-      fileRevision(current.identity),
-      signal,
-    )
+    return this.readStoredLog(selected.sourcePath, id, signal)
   }
 
   /** Probe the memo and otherwise decode one historical generation under backend cancellation. */
@@ -689,7 +732,10 @@ class JsonlSessionPersistence extends SessionPersistence {
       const sources = await children()
       const related = await prepareCatalogFacts(id, sources, this.compression, signal)
       for (const failure of related.failures) {
-        this.ctx.logger.warn(`${this.name}: session "${id}" catalog retained a child with unknown descriptor (raw log: ${failure.path}): ${String(failure.error)}`)
+        this.ctx.logger.warn(
+          `${this.name}: session "${id}" catalog retained a child with unknown descriptor `
+          + `(raw log: ${failure.path}): ${String(failure.error)}`,
+        )
       }
       const membership = sources.map(source => source.path).sort()
       validateRelatedSources = async () => {
@@ -801,6 +847,7 @@ class JsonlSessionPersistence extends SessionPersistence {
   async readStoredLog(path: string, expectedId: SessionId, signal?: AbortSignal): Promise<CurrentStoredLog> {
     signal?.throwIfAborted()
     const probe = fileRevision(await stat(path, { bigint: true }))
+    signal?.throwIfAborted()
     const memoized = this.coldLogMemo.get(expectedId)
     if (memoized?.status === 'current' && memoized.revision === probe) {
       this.coldLogMemo.delete(expectedId)
@@ -852,7 +899,9 @@ class JsonlSessionPersistence extends SessionPersistence {
       if (error instanceof SessionFormatUnsupportedError) {
         throw new SessionFormatUnsupportedError(`${error.message} (raw log: ${path})`, { kind: 'jsonl', path })
       }
-      throw new SessionPersistenceCorruptionError(`session "${expectedId}": stored log is corrupt: ${String(error)} (raw log: ${path})`, { cause: error })
+      throw new SessionPersistenceCorruptionError(
+        `session "${expectedId}": stored log is corrupt: ${String(error)} (raw log: ${path})`, { cause: error },
+      )
     }
     signal?.throwIfAborted()
     await this.assertStoredIdentity(path, SESSION_FORMAT_VERSION, parsed.meta, expectedId, signal)
@@ -873,6 +922,7 @@ class JsonlSessionPersistence extends SessionPersistence {
 
   /** Insert one parsed log into the bounded handoff cache. */
   private memoizeStoredLog(id: SessionId, stored: StoredLog): void {
+    this.observeGeneration(stored.meta)
     this.coldLogMemo.delete(id)
     this.coldLogMemo.set(id, stored)
     for (const oldest of this.coldLogMemo.keys()) {
@@ -947,61 +997,141 @@ class JsonlSessionPersistence extends SessionPersistence {
     this.ctx.logger.warn(`${this.name}: session "${header.id}" recovered from a torn tail; incomplete tail bytes were discarded`)
   }
 
-  /** 查询会话当前的物理截断 Epoch/Generation 代次。 */
+  /** 返回本实例已从日志头观察到的最新代次，供旧调用方同步查询。 */
   getTruncationEpoch(id: SessionId): number {
-    return this.tracker.epochOf(id)
+    return this.observedGenerations.get(id) ?? 0
   }
 
-  /**
-   * 原子将持久化文件重写为前 `retainedCount` 条有效事件并递增代次；
-   * 写入临时文件并 fsync 落盘后执行平台原生原子替换，确保崩溃时旧日志或新日志二者必居其一且不留下墓碑记录。
-   */
+  private observeGeneration(header: SessionHeader): void {
+    const generation = header.truncationGeneration ?? 0
+    if (generation > this.getTruncationEpoch(header.id)) this.observedGenerations.set(header.id, generation)
+  }
+
+  /** 持有写锁时直接核验磁盘头，不使用进程内的已观察代次。 */
+  async readStoredHeaderGeneration(path: string, expectedId: SessionId, signal?: AbortSignal): Promise<number> {
+    const current = await this.readGenerationHeader({
+      sourcePath: path, currentPath: path, sourceVersion: SESSION_FORMAT_VERSION,
+    }, expectedId, signal)
+    if (current === undefined) {
+      throw new SessionPersistenceCorruptionError(`会话「${expectedId}」缺少有效的日志头。`, {
+        cause: new Error('日志头不完整或格式无效。'),
+      })
+    }
+    return current.header.truncationGeneration ?? 0
+  }
+
+  /** 从同一份已验证的文件快照交付日志头、继承位置与事件。 */
+  async readStoredLogSnapshot(
+    path: string,
+    expectedId: SessionId,
+    signal?: AbortSignal,
+  ): Promise<SessionHandleReadResult & StoredLogMetadata> {
+    const { meta, inheritedEventCount, events, eventState } = await this.readStoredLog(path, expectedId, signal)
+    return { header: meta, inheritedEventCount, events, eventState }
+  }
+
+  /** 旧截断入口与替换入口共用一次原子提交。 */
   async truncateStoredLog(
     header: SessionHeader,
     retainedCount: number,
     inheritedEventCount: SessionLogOffsetType,
-    options?: {
-      readonly isMaterialized: boolean
-      readonly expectedGeneration?: number
-      readonly signal?: AbortSignal
-    },
+    options?: RewriteOptions,
   ): Promise<SessionHandleTruncateResult> {
-    options?.signal?.throwIfAborted()
-    const currentGeneration = this.tracker.epochOf(header.id)
-    if (options?.expectedGeneration !== undefined && options.expectedGeneration !== currentGeneration) {
-      throw new SessionTruncationConflictError(header.id, options.expectedGeneration, currentGeneration)
-    }
-    this.coldLogMemo.delete(header.id)
-    if (options?.isMaterialized === false) {
-      const generation = this.tracker.bumpEpoch(header.id)
-      return { generation, retainedCount }
+    const result = await this.rewriteStoredLog(header, retainedCount, [], inheritedEventCount, options)
+    return { generation: result.generation, retainedCount: result.retainedCount }
+  }
+
+  /** 句柄持有写锁至操作结束。旧文件及实时缓冲仅参与构造候选日志，不分步落盘。 */
+  async rewriteStoredLog(
+    header: SessionHeader,
+    retainedCount: number,
+    replacementEvents: readonly SessionEvent[],
+    inheritedEventCount: SessionLogOffsetType,
+    options?: RewriteOptions,
+  ): Promise<SessionHandleTruncateResult & StoredLogMetadata> {
+    const { signal, isMaterialized = true, bufferedEvents = [], expectedGeneration } = options ?? {}
+    signal?.throwIfAborted()
+    const { id } = header
+    if (![...this.tracker.openHandles].some(handle => handle.id === id && handle.access === 'write')) {
+      throw new SessionOwnershipLostError(id)
     }
     await this.ensureRootEncoding()
-    const path = logPath(this.root, header.cwd, header.id, this.compression)
-    const current = await this.readStoredLog(path, header.id, options?.signal)
-    if (retainedCount > current.events.length) {
-      throw new RangeError(`session "${header.id}": truncateTo(${retainedCount}) exceeds stored log length ${current.events.length}`)
+    const path = logPath(this.root, header.cwd, id, this.compression)
+    const source = isMaterialized ? await readStableJsonlFile(path, signal) : undefined
+    const current = source === undefined ? undefined
+      : await this.decodeStoredLog(path, id, source.bytes, fileRevision(source.identity), signal)
+    const previous = current?.meta ?? header
+    const actual = previous.truncationGeneration ?? 0
+    if (expectedGeneration !== undefined && expectedGeneration !== actual) {
+      throw new SessionTruncationConflictError(id, expectedGeneration, actual)
     }
-    const prefix = current.events.slice(0, retainedCount)
-    const effectiveHeader: SessionHeader = header.isSeeded && inheritedEventCount === 0
-      ? { ...header, isSeeded: false }
-      : header
-    const encoded = await this.encodeMaterialization(effectiveHeader, inheritedEventCount, prefix)
-    const tmp = await this.writeSyncedTempFile(path, encoded)
+    if (actual === Number.MAX_SAFE_INTEGER) throw new RangeError(`会话「${id}」的日志代次已达到安全整数上限。`)
+
+    const stored = current?.events ?? []
+    assertContiguous(id, bufferedEvents, stored.length)
+    const length = stored.length + bufferedEvents.length
+    if (!Number.isSafeInteger(retainedCount) || retainedCount < 0 || Object.is(retainedCount, -0) || retainedCount > length) {
+      throw new RangeError(`会话「${id}」无法从 ${length} 条事件中保留 ${retainedCount} 条。`)
+    }
+    assertContiguous(id, replacementEvents, retainedCount)
+    if (replacementEvents.some(isInheritedMarker)) throw new Error('替换事件不能写入继承标记。')
+    const prefix = retainedCount <= stored.length
+      ? stored.slice(0, retainedCount)
+      : stored.concat(bufferedEvents.slice(0, retainedCount - stored.length))
+    const seed = retainedSeed(prefix, previous, current?.inheritedEventCount ?? inheritedEventCount)
+    const generation = actual + 1
+    const next = { ...previous, isSeeded: seed.isSeeded, truncationGeneration: generation }
+    const events = prefix.concat(replacementEvents)
+    const publication = { generation, signal }
+    if (source === undefined) {
+      await this.materialize(next, seed.inheritedEventCount, events, publication)
+    } else {
+      const content = await this.encodeMaterialization(next, seed.inheritedEventCount, events, publication)
+      await this.replaceStoredLog(path, id, content, source.identity, publication)
+    }
+    return { header: next, generation, inheritedEventCount: seed.inheritedEventCount, retainedCount: events.length }
+  }
+
+  private async replaceStoredLog(
+    path: string,
+    id: SessionId,
+    content: Buffer | string,
+    identity: JsonlPhysicalIdentity,
+    publication: RewritePublication,
+  ): Promise<void> {
+    publication.signal?.throwIfAborted()
+    const tmp = await this.writeSyncedTempFile(path, content)
     try {
       if (process.platform === 'win32') {
-        await replaceFileWin32(tmp, path)
+        await replaceFileWin32(tmp, path, identity, publication.signal)
       } else {
+        const latest = await stat(path, { bigint: true })
+        if (fileRevision(latest) !== fileRevision(identity)) throw new SessionOwnershipLostError(id)
+        publication.signal?.throwIfAborted()
         await rename(tmp, path)
-        await this.syncDirPosix(dirname(path))
       }
-    } catch (error: unknown) {
-      await rm(tmp, { force: true }).catch(() => undefined)
+    } catch (error) {
+      await this.removeFailedStage(tmp, error)
       throw error
     }
-    this.coldLogMemo.delete(header.id)
-    const generation = this.tracker.bumpEpoch(header.id)
-    return { generation, retainedCount }
+    this.markPublished(id, publication)
+    await this.syncPublication(dirname(path), id, publication)
+  }
+
+  private markPublished(id: SessionId, publication?: RewritePublication): void {
+    this.coldLogMemo.delete(id)
+    if (publication === undefined) return
+    this.observedGenerations.set(id, publication.generation)
+    this.tracker.materialized(id)
+  }
+
+  private async syncPublication(dir: string, id: SessionId, publication?: RewritePublication): Promise<void> {
+    try {
+      await this.syncDirPosix(dir)
+    } catch (error) {
+      if (publication === undefined) throw error
+      throw new SessionRewriteUncertainError(id, publication.generation, error)
+    }
   }
 
   /**
@@ -1232,7 +1362,7 @@ class JsonlSessionPersistence extends SessionPersistence {
     expectedId?: SessionId,
     signal?: AbortSignal,
   ): Promise<GenerationHeader | undefined> {
-    let first: string | undefined
+    let first: HeaderRecord | undefined
     try {
       first = this.compression === 'zstd'
         ? await this.readFirstZstdLine(selected.sourcePath, signal)
@@ -1246,7 +1376,7 @@ class JsonlSessionPersistence extends SessionPersistence {
     if (first === undefined) return undefined
     let value: unknown
     try {
-      value = JSON.parse(first)
+      value = JSON.parse(first.text)
     } catch {
       return undefined
     }
@@ -1279,8 +1409,10 @@ class JsonlSessionPersistence extends SessionPersistence {
       expectedId,
       signal,
     )
+    this.observeGeneration(header)
     return {
       header,
+      identity: first.identity,
       formatStatus: result.status,
     }
   }
@@ -1293,6 +1425,7 @@ class JsonlSessionPersistence extends SessionPersistence {
     readonly cwd?: string
     readonly parentSession?: string
     readonly isSeeded: boolean
+    readonly truncationGeneration?: number
     readonly origin?: 'subagent'
     readonly delegationDepth: number
     readonly agentPreset?: string
@@ -1310,6 +1443,7 @@ class JsonlSessionPersistence extends SessionPersistence {
         ? {}
         : { parentSession: makeSessionId(header.parentSession) }),
       isSeeded: header.isSeeded,
+      ...(header.truncationGeneration === undefined ? {} : { truncationGeneration: header.truncationGeneration }),
       ...(header.origin === undefined ? {} : { origin: header.origin }),
       delegationDepth: header.delegationDepth,
       ...(header.agentPreset === undefined ? {} : { agentPreset: header.agentPreset }),
@@ -1323,17 +1457,18 @@ class JsonlSessionPersistence extends SessionPersistence {
     meta: SessionHeader,
     inheritedEventCount: SessionLogOffsetType,
     events: readonly SessionEvent[],
+    publication?: RewritePublication,
   ): Promise<void> {
     const project = projectDir(this.root, meta.cwd)
     const dir = sessionDir(this.root, meta.cwd, meta.id)
     const finalPath = logPath(this.root, meta.cwd, meta.id, this.compression)
     await this.rejectOppositeArtifact(meta.cwd, meta.id)
-    const content = await this.encodeMaterialization(meta, inheritedEventCount, events)
+    const content = await this.encodeMaterialization(meta, inheritedEventCount, events, publication)
     /* v8 ignore next -- native Windows coverage exercises this platform dispatch; Linux covers the POSIX peer */
     if (process.platform === 'win32') {
-      await this.materializeWin32(project, dir, finalPath, meta.id, content)
+      await this.materializeWin32(project, dir, finalPath, meta.id, content, publication)
     } else {
-      await this.materializePosix(project, dir, finalPath, meta.id, content)
+      await this.materializePosix(project, dir, finalPath, meta.id, content, publication)
     }
   }
 
@@ -1344,6 +1479,7 @@ class JsonlSessionPersistence extends SessionPersistence {
     finalPath: string,
     id: SessionId,
     content: Buffer | string,
+    publication?: RewritePublication,
   ): Promise<void> {
     await mkdir(this.root, { recursive: true, mode: 0o700 })
     await this.syncDirPosix(dirname(this.root))
@@ -1352,31 +1488,24 @@ class JsonlSessionPersistence extends SessionPersistence {
     await mkdir(dir, { recursive: true, mode: 0o700 })
     await this.syncDirPosix(project)
     await this.rejectExistingLog(finalPath, id)
+    publication?.signal?.throwIfAborted()
     const tmp = await this.writeSyncedTempFile(finalPath, content)
     // Publish via link()+unlink(), NOT rename(): link fails with EEXIST if the
     // final path already exists, so two processes materializing the same id
     // concurrently cannot clobber each other. rename() would silently overwrite.
-    let linked = false
     try {
+      publication?.signal?.throwIfAborted()
       await link(tmp, finalPath)
-      linked = true
-    } finally {
-      // Remove an unpublished temp on failure. After publication, defer cleanup
-      // until the directory entry is durable so cleanup cannot reject a live log.
-      /* v8 ignore next -- link failure is the TOCTOU/IO race guarded above; not reachable in test */
-      if (!linked) await rm(tmp, { force: true })
+    } catch (error) {
+      await this.removeFailedStage(tmp, error)
+      throw error
     }
-    // link() succeeded — the log is published. fsync the directory so the new
-    // entry survives a power loss: the new link is not crash-durable until the
-    // parent directory's metadata is synced.
-    await this.syncDirPosix(dir)
-    // Best-effort temp cleanup: the log is already published and durable, so a
-    // failure to remove the redundant temp hard link must NOT reject the
-    // append. Swallow only the rm failure; nothing else of consequence runs here.
+    this.markPublished(id, publication)
     try {
-      await rm(tmp, { force: true })
-    } catch {
-      /* v8 ignore next -- redundant temp link; publish already durable, rm failure is an unreachable IO edge */
+      await this.syncPublication(dir, id, publication)
+    } finally {
+      // 仅清理多余的硬链接；清理失败不改变最终路径已发布的事实，也不能掩盖同步错误。
+      await rm(tmp, { force: true }).catch(() => undefined)
     }
   }
   /* v8 ignore stop */
@@ -1388,18 +1517,22 @@ class JsonlSessionPersistence extends SessionPersistence {
     finalPath: string,
     id: SessionId,
     content: Buffer | string,
+    publication?: RewritePublication,
   ): Promise<void> {
     await ensureDurableDirectoryWin32(this.root)
     await ensureDurableDirectoryWin32(project)
     await ensureDurableDirectoryWin32(dir)
     await this.rejectExistingLog(finalPath, id)
+    publication?.signal?.throwIfAborted()
     const tmp = await this.writeSyncedTempFile(finalPath, content)
     try {
+      publication?.signal?.throwIfAborted()
       await publishNewFileWin32(tmp, finalPath)
     } catch (error) {
-      await rm(tmp, { force: true })
+      await this.removeFailedStage(tmp, error)
       throw error
     }
+    this.markPublished(id, publication)
   }
   /* v8 ignore stop */
 
@@ -1419,12 +1552,26 @@ class JsonlSessionPersistence extends SessionPersistence {
     const tmp = `${finalPath}.${randomBytes(6).toString('hex')}.tmp`
     const handle = await open(tmp, 'wx', 0o600)
     try {
-      await handle.writeFile(content)
-      await handle.sync()
-    } finally {
-      await handle.close()
+      try {
+        await handle.writeFile(content)
+        await handle.sync()
+      } finally {
+        await handle.close()
+      }
+    } catch (error) {
+      await this.removeFailedStage(tmp, error)
+      throw error
     }
     return tmp
+  }
+
+  /** 仅在独占创建成功后清理本次临时文件，并保留原始失败。 */
+  private async removeFailedStage(tmp: string, failure: unknown): Promise<void> {
+    try {
+      await rm(tmp, { force: true })
+    } catch (cleanupError) {
+      throw new AggregateError([failure, cleanupError], '日志写入失败，清理临时文件时也发生错误。')
+    }
   }
 
   /** Encode the header and first batch without combining their frame boundaries. */
@@ -1432,14 +1579,24 @@ class JsonlSessionPersistence extends SessionPersistence {
     meta: SessionHeader,
     inheritedEventCount: SessionLogOffsetType,
     events: readonly SessionEvent[],
+    publication?: RewritePublication,
   ): Promise<Buffer | string> {
+    publication?.signal?.throwIfAborted()
     const header = JSON.stringify(toHeaderLine(meta, meta.isSeeded ? inheritedEventCount : undefined)) + '\n'
-    if (events.length === 0) {
-      return this.compression === 'none' ? header : compressZstdFrame(header)
+    const body = events.length === 0 ? '' : eventLines(events) + '\n'
+    if (publication !== undefined) {
+      // 单行可编码不代表拼接后的回合关系有效。替换前按重开时的规则严格校验完整候选日志。
+      const scanner = new SessionLogScanner(Buffer.from(header), 'strict')
+      scanner.write(Buffer.from(body))
+      const candidate = scanner.finish()
+      validateStoredEvents(candidate.meta, candidate.events, this.locate(meta))
+      if (candidate.inheritedEventCount !== inheritedEventCount || candidate.events.length !== events.length) {
+        throw new Error('重写后的继承边界或事件条数与候选日志不一致。')
+      }
     }
-    const body = eventLines(events) + '\n'
     if (this.compression === 'none') return header + body
     const headerFrame = await compressZstdFrame(header)
+    if (!body) return headerFrame
     const eventFrame = await compressZstdFrame(body)
     return Buffer.concat([headerFrame, eventFrame])
   }
@@ -1453,6 +1610,8 @@ class JsonlSessionPersistence extends SessionPersistence {
   /** fsync a POSIX directory so a just-created/renamed entry is crash-durable. */
   /* v8 ignore start -- Windows uses write-through namespace operations; POSIX coverage exercises directory fsync. */
   private async syncDirPosix(dir: string): Promise<void> {
+    // Windows 的替换已通过 MOVEFILE_WRITE_THROUGH 确认，不能再用目录句柄执行 fsync。
+    if (process.platform === 'win32') return
     const handle = await open(dir, 'r')
     try {
       await handle.sync()
@@ -1526,7 +1685,7 @@ class JsonlSessionPersistence extends SessionPersistence {
    * file. Returns undefined if the file is empty or has no complete first line.
    * Reads in bounded chunks so a huge log costs only the header read.
    */
-  private async readFirstLine(path: string, signal?: AbortSignal): Promise<string | undefined> {
+  private async readFirstLine(path: string, signal?: AbortSignal): Promise<HeaderRecord | undefined> {
     signal?.throwIfAborted()
     const handle = await open(path, 'r')
     try {
@@ -1543,7 +1702,7 @@ class JsonlSessionPersistence extends SessionPersistence {
         if (nl !== -1) {
           chunks.push(slice.subarray(0, nl))
           signal?.throwIfAborted()
-          return Buffer.concat(chunks).toString('utf8')
+          return { text: Buffer.concat(chunks).toString('utf8'), identity: await handle.stat({ bigint: true }) }
         }
         chunks.push(Buffer.from(slice))
       }
@@ -1553,7 +1712,7 @@ class JsonlSessionPersistence extends SessionPersistence {
   }
 
   /** Read only the header frame; compression failures reject as corruption, while I/O and cancellation propagate. */
-  private async readFirstZstdLine(path: string, signal?: AbortSignal): Promise<string | undefined> {
+  private async readFirstZstdLine(path: string, signal?: AbortSignal): Promise<HeaderRecord | undefined> {
     signal?.throwIfAborted()
     const handle = await open(path, 'r')
     try {
@@ -1568,13 +1727,14 @@ class JsonlSessionPersistence extends SessionPersistence {
         signal?.throwIfAborted()
         content = Buffer.concat([content, chunk.subarray(0, bytesRead)])
         signal?.throwIfAborted()
+        let text: string
         try {
           const first = scanZstdFrames(content, 1).frames[0]
           if (first === undefined) continue
           const plaintext = await decompressZstdFrame(content.subarray(first.start, first.end))
           signal?.throwIfAborted()
           assertZstdHeaderFrame(plaintext)
-          return plaintext.subarray(0, -1).toString('utf8')
+          text = plaintext.subarray(0, -1).toString('utf8')
         } catch (error) {
           /* v8 ignore next -- decoder failure plus concurrent abort is timing-dependent */
           if (signal?.aborted) signal.throwIfAborted()
@@ -1583,6 +1743,7 @@ class JsonlSessionPersistence extends SessionPersistence {
             { cause: error },
           )
         }
+        return { text, identity: await handle.stat({ bigint: true }) }
       }
     } finally {
       await handle.close()

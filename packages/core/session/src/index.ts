@@ -15,7 +15,11 @@ import type { Scoped } from '@deepseek-ai/dsh-scope'
 import type { Message } from '@deepseek-ai/dsh-llm'
 import { SESSION_FORMAT_VERSION, SessionLogOffset, SessionSeq } from './types.ts'
 import type { TypertLookup } from '@deepseek-ai/dsh-typert-protocol'
-import type { CreateSessionOptions, EpochHeader, PluginRecord, PluginRecordMap, PluginRecordType, PrepareSessionOptions, RequestContext, SessionEvent, SessionEventInput, SessionEventMap, SessionEventType, SessionHeader, SessionId, SessionSeedEventState, SurfaceIntent, SurfaceEventType } from './types.ts'
+import type {
+  CreateSessionOptions, EpochHeader, PluginRecord, PluginRecordMap, PluginRecordType, PrepareSessionOptions, RequestContext,
+  SessionEvent, SessionEventInput, SessionEventMap, SessionEventType, SessionHeader, SessionId, SessionSeedEventState,
+  SurfaceIntent, SurfaceEventType,
+} from './types.ts'
 import { SurfaceManager, validateSessionEventData, validateSurfaceMetadata } from './surface.ts'
 import type { SessionSurface, SessionMessageProjection } from './surface.ts'
 import { foldRequestHeader } from './request-header.ts'
@@ -31,9 +35,15 @@ export { SessionPreparation } from './preparation.ts'
 export type { SessionPreparationOptions } from './preparation.ts'
 export type { AssistantMessage, DeveloperMessage, SystemMessage, ToolResultMessage, UserMessage } from '@deepseek-ai/dsh-llm'
 export { interruptedTurnClosers, ToolCallRecovery, TOOL_NOT_STARTED, TOOL_OUTCOME_UNKNOWN } from './repair.ts'
-export type { SessionSurface, SurfaceFoldReplacement, SurfaceFoldResult, SessionMessageProjection, SessionMessageProjectionContext } from './surface.ts'
-export { deriveEventMessage, foldSurface, isAppendSurfaceEvent, isReplacementSurfaceEvent, isSurfaceEvent, isSurfaceEligibleType } from './surface.ts'
-export { tavernMessageProjections, tavernMessageEditedProjection, tavernSwipeAddedProjection, tavernSwipeSelectedProjection } from './tavern-projections.ts'
+export type {
+  SessionSurface, SurfaceFoldReplacement, SurfaceFoldResult, SessionMessageProjection, SessionMessageProjectionContext,
+} from './surface.ts'
+export {
+  deriveEventMessage, foldSurface, isAppendSurfaceEvent, isReplacementSurfaceEvent, isSurfaceEvent, isSurfaceEligibleType,
+} from './surface.ts'
+export {
+  tavernMessageProjections, tavernMessageEditedProjection, tavernSwipeAddedProjection, tavernSwipeSelectedProjection,
+} from './tavern-projections.ts'
 export { canonicalHeader, foldRequestHeader, headerEquals } from './request-header.ts'
 export { KNOWN_SESSION_EVENT_TYPES } from './known-event-types.ts'
 
@@ -138,7 +148,13 @@ function validateSessionHeader(id: SessionId, input: unknown): SessionHeader {
   if (record.agentPreset !== undefined && typeof record.agentPreset !== 'string') {
     throw new Error('session header agentPreset must be a string')
   }
-  return deepFreeze(record as unknown as SessionHeader)
+  if (Object.hasOwn(record, 'truncationGeneration')) {
+    const generation = record.truncationGeneration
+    if (typeof generation !== 'number' || !Number.isSafeInteger(generation) || generation < 1 || Object.is(generation, -0)) {
+      throw new Error('会话头的 truncationGeneration 必须是正安全整数')
+    }
+  }
+  return deepFreeze(input as SessionHeader)
 }
 
 /** Validate and freeze one exclusively owned persistence header in place. */
@@ -738,7 +754,8 @@ export class Session {
     if (mode === 'snapshot' && this.header.isSeeded && inheritedEventCount !== this.log.length && !markedSeed) {
       throw new Error('seeded session constructor seed must equal its inherited prefix or mark its inherited cut')
     }
-    if (markedSeed && this.log.slice(inheritedEventCount + 1).some(event => event.type === 'session/end-seed' && event.data.inherited === true)) {
+    if (markedSeed && this.log.slice(inheritedEventCount + 1)
+      .some(event => event.type === 'session/end-seed' && event.data.inherited === true)) {
       throw new Error('session inherited event count must identify the final inherited marker')
     }
     this.inheritedEventCount = inheritedEventCount

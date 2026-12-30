@@ -87,7 +87,14 @@ async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
 
 /** 构造用于头像预览的受认证相对 URL。 */
 export function tavernCardAvatarUrl(cardId: string): string {
-  return `./api/tavern/cards/${encodeURIComponent(cardId)}/avatar`
+  return `./api/tavern/cards/${encodeURIComponent(cardId.trim())}/avatar`
+}
+
+// 聊天与工作室独立打包，仅在服务端确认变更后通知当前页面。
+function notifyCardAvatarChange(cardId: string): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('tavern:card-avatar-changed', { detail: cardId.trim() }))
+  }
 }
 
 /**
@@ -219,16 +226,19 @@ export const tavernApi = {
       body: JSON.stringify(input),
     })).card,
   uploadCardAvatar: async (cardId: string, bytes: Uint8Array): Promise<TavernCardRecord> => {
+    const trimmedId = cardId.trim()
     const copy = new Uint8Array(bytes.byteLength)
     copy.set(bytes)
-    return (await apiRequest<{ card: TavernCardRecord }>(
-      `api/tavern/cards/${encodeURIComponent(cardId)}/avatar`,
+    const { card } = await apiRequest<{ card: TavernCardRecord }>(
+      `api/tavern/cards/${encodeURIComponent(trimmedId)}/avatar`,
       {
         method: 'POST',
         headers: { 'content-type': 'application/octet-stream' },
         body: new Blob([copy.buffer], { type: 'application/octet-stream' }),
       },
-    )).card
+    )
+    notifyCardAvatarChange(trimmedId)
+    return card
   },
   exportCardJson: async (
     cardId: string,
@@ -251,13 +261,21 @@ export const tavernApi = {
         ...(promoteToGlobalBookName !== undefined ? { promoteToGlobalBookName } : {}),
       }),
     }),
-  deleteCard: async (cardId: string): Promise<boolean> =>
-    (await apiRequest<{ deleted: boolean }>(`api/tavern/cards/${encodeURIComponent(cardId)}`, { method: 'DELETE' })).deleted,
-  restoreCard: async (cardId: string): Promise<TavernCardRecord> =>
-    (await apiRequest<{ card: TavernCardRecord }>(`api/tavern/cards/${encodeURIComponent(cardId)}/restore`, {
+  deleteCard: async (cardId: string): Promise<boolean> => {
+    const trimmedId = cardId.trim()
+    const { deleted } = await apiRequest<{ deleted: boolean }>(`api/tavern/cards/${encodeURIComponent(trimmedId)}`, { method: 'DELETE' })
+    if (deleted) notifyCardAvatarChange(trimmedId)
+    return deleted
+  },
+  restoreCard: async (cardId: string): Promise<TavernCardRecord> => {
+    const trimmedId = cardId.trim()
+    const { card } = await apiRequest<{ card: TavernCardRecord }>(`api/tavern/cards/${encodeURIComponent(trimmedId)}/restore`, {
       method: 'POST',
       body: '{}',
-    })).card,
+    })
+    notifyCardAvatarChange(trimmedId)
+    return card
+  },
   updateCard: async (cardId: string, patch: {
     readonly name?: string
     readonly creator?: string
@@ -526,7 +544,7 @@ export const tavernApi = {
     (await apiRequest<{ authorsNote: TavernAuthorsNote }>(
       `api/tavern/sessions/${encodeURIComponent(sessionId)}/authors-note`,
     )).authorsNote,
-  updateAuthorsNote: async (sessionId: string, patch: Partial<TavernAuthorsNote>): Promise<TavernAuthorsNote> =>
+  updateAuthorsNote: async (sessionId: string, patch: Partial<Omit<TavernAuthorsNote, 'updatedAt'>>): Promise<TavernAuthorsNote> =>
     (await apiRequest<{ authorsNote: TavernAuthorsNote }>(
       `api/tavern/sessions/${encodeURIComponent(sessionId)}/authors-note`,
       { method: 'PATCH', body: JSON.stringify(patch) },
@@ -544,7 +562,10 @@ export const tavernApi = {
     (await apiRequest<{ group: TavernGroupConfig }>(
       `api/tavern/sessions/${encodeURIComponent(sessionId)}/group`,
     )).group,
-  updateGroupConfig: async (sessionId: string, patch: Partial<TavernGroupConfig>): Promise<TavernGroupConfig> =>
+  updateGroupConfig: async (
+    sessionId: string,
+    patch: Partial<Omit<TavernGroupConfig, 'sessionId' | 'updatedAt' | 'lastSpeakerCardId'>>,
+  ): Promise<TavernGroupConfig> =>
     (await apiRequest<{ group: TavernGroupConfig }>(
       `api/tavern/sessions/${encodeURIComponent(sessionId)}/group`,
       { method: 'PUT', body: JSON.stringify(patch) },

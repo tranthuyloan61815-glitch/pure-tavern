@@ -4,7 +4,8 @@
  */
 
 import { describe, expect, it } from 'vitest'
-import { SESSION_FORMAT_VERSION, SessionId } from '@deepseek-ai/dsh-session'
+import { MessageId } from '@deepseek-ai/dsh-llm'
+import { SESSION_FORMAT_VERSION, SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import {
   SessionAlreadyExistsError,
@@ -16,6 +17,8 @@ import {
   SessionPersistenceNotFoundError,
   SessionPersistenceRevision,
   SessionReadOnlyError,
+  SessionRewriteUncertainError,
+  SessionTruncationConflictError,
   assertContiguous,
   assertStoredId,
   assertVersion,
@@ -24,24 +27,24 @@ import {
   validateStoredEvents,
 } from '../src/index.ts'
 import type { SessionLocation } from '../src/index.ts'
-import { meta } from './contract.ts'
+import { meta, unvalidatedEvents } from './contract.ts'
 
 const LOCATION: SessionLocation = { kind: 'jsonl', path: '/store/session.jsonl' }
 
 /** A stored user/message event with a well-formed identified message. */
-function userMessage(seq: number): SessionEvent {
+function userMessage(seq: number): SessionEvent<'user/message'> {
   return {
     type: 'user/message',
-    seq,
+    seq: SessionSeq(seq),
     time: seq + 1,
     data: {
-      id: 'stored-user',
+      id: MessageId('stored-user'),
       role: 'user',
       content: [{ type: 'text', text: 'hi' }],
       source: { kind: 'user' },
     },
     surfaceOp: 'append',
-  } as unknown as SessionEvent
+  }
 }
 
 describe('assertStoredId', () => {
@@ -91,9 +94,11 @@ describe('assertVersion', () => {
 describe('sessionFormatVersionRefusal', () => {
   it('states the direction for newer and older stored versions', () => {
     expect(sessionFormatVersionRefusal('s', SESSION_FORMAT_VERSION + 1))
-      .toBe(`session "s" uses log format v${SESSION_FORMAT_VERSION + 1}, but this harness reads only v${SESSION_FORMAT_VERSION}: the log was written by a newer harness — upgrade the harness to open it`)
+      .toBe(`session "s" uses log format v${SESSION_FORMAT_VERSION + 1}, but this harness reads only v${SESSION_FORMAT_VERSION}: `
+        + 'the log was written by a newer harness — upgrade the harness to open it')
     expect(sessionFormatVersionRefusal('s', SESSION_FORMAT_VERSION - 1))
-      .toBe(`session "s" uses log format v${SESSION_FORMAT_VERSION - 1}, older than the supported v${SESSION_FORMAT_VERSION}, and this build ships no upgrade path for it`)
+      .toBe(`session "s" uses log format v${SESSION_FORMAT_VERSION - 1}, older than the supported v${SESSION_FORMAT_VERSION}, `
+        + 'and this build ships no upgrade path for it')
   })
 })
 
@@ -120,9 +125,9 @@ describe('validateStoredEvents', () => {
 
   it('refuses an unknown event type before adopting anything', () => {
     const m = meta('unknown-type')
-    const events = [
+    const events = unvalidatedEvents([
       { type: 'mystery/event', seq: 0, time: 1, data: {} },
-    ] as unknown as SessionEvent[]
+    ])
     expect(() => validateStoredEvents(m, events)).toThrow(SessionFormatUnsupportedError)
     expect(() => validateStoredEvents(m, events)).toThrow(
       'session "unknown-type" contains event type "mystery/event" (seq 0) unknown to this harness',
@@ -140,42 +145,42 @@ describe('validateStoredEvents', () => {
 
   it('retains an unknown event type its writer marked ignorable', () => {
     const m = meta('ignorable-unknown')
-    const events = [
+    const events = unvalidatedEvents([
       { type: 'foreign/telemetry', seq: 0, time: 1, data: {}, ignorable: true },
-    ] as unknown as SessionEvent[]
+    ])
     expect(validateStoredEvents(m, events)).toBe(events)
     expect(events[0]).toMatchObject({ type: 'foreign/telemetry', ignorable: true })
   })
 
   it('refuses the retired request/header "fallback" reason while accepting current headers', () => {
     const m = meta('retired-reason')
-    const retired = [
+    const retired = unvalidatedEvents([
       {
         type: 'request/header',
         seq: 0,
         time: 1,
         data: { header: { config: { provider: 'mock', model: 'legacy' } }, reason: 'fallback' },
       },
-    ] as unknown as SessionEvent[]
+    ])
     expect(() => validateStoredEvents(m, retired)).toThrow(SessionFormatUnsupportedError)
     expect(() => validateStoredEvents(m, retired)).toThrow(
       'session "retired-reason" contains a request/header event (seq 0) with the unsupported legacy reason "fallback"',
     )
 
-    const current = [
+    const current = unvalidatedEvents([
       {
         type: 'request/header',
         seq: 0,
         time: 1,
         data: { header: { config: { provider: 'mock', model: 'current' } }, reason: 'initial' },
       },
-    ] as unknown as SessionEvent[]
+    ])
     expect(validateStoredEvents(m, current)).toBe(current)
   })
 
   it('wraps a record validation failure as corruption with its cause', () => {
     const m = meta('damaged')
-    const events = [
+    const events = unvalidatedEvents([
       {
         type: 'user/message',
         seq: 0,
@@ -184,7 +189,7 @@ describe('validateStoredEvents', () => {
         data: { role: 'user', content: [], source: { kind: 'user' } },
         surfaceOp: 'append',
       },
-    ] as unknown as SessionEvent[]
+    ])
     let failure: unknown
     try {
       validateStoredEvents(m, events)
@@ -203,14 +208,12 @@ describe('validateStoredEvents', () => {
     // corruption.
     const m = meta('adoption-refusal')
     const passthrough = new SessionFormatUnsupportedError('refused during adoption')
-    const trap = {
-      type: 'user/message',
-      seq: 0,
-      time: 1,
+    const trap: SessionEvent<'user/message'> = {
+      ...userMessage(0),
       get data(): never {
         throw passthrough
       },
-    } as unknown as SessionEvent
+    }
     expect(() => validateStoredEvents(m, [trap])).toThrow(passthrough)
   })
 })
@@ -245,9 +248,9 @@ describe('materializeAppendBatch', () => {
       cyclic,              // circular ref
     ]
     for (const bad of badValues) {
-      const events = [
+      const events = unvalidatedEvents([
         { type: 'turn/start', seq: 0, time: 1, data: { turn: 1, extra: bad } },
-      ] as unknown as SessionEvent[]
+      ])
       expect(() => materializeAppendBatch(events)).toThrow(TypeError)
       expect(() => materializeAppendBatch(events)).toThrow(/losslessly JSON-serializable/)
     }
@@ -281,6 +284,20 @@ describe('assertContiguous', () => {
 })
 
 describe('error vocabulary', () => {
+  it('区分未写入的代次冲突与替换后持久化未确认，并保留本地错误原因', () => {
+    const sessionId = SessionId('rewrite')
+    const conflict = new SessionTruncationConflictError(sessionId, 1, 2)
+    expect(conflict).toMatchObject({
+      name: 'SessionTruncationConflictError', sessionId, expectedGeneration: 1, actualGeneration: 2,
+    })
+    const cause = new Error('目录同步失败')
+    const uncertain = new SessionRewriteUncertainError(sessionId, 3, cause)
+    expect(uncertain).toMatchObject({ name: 'SessionRewriteUncertainError', sessionId, targetGeneration: 3 })
+    expect(uncertain.cause).toBe(cause)
+    expect(uncertain.message).toMatch(/第 3 代.*重新打开.*核对/)
+    expect(uncertain.message).not.toContain(cause.message)
+  })
+
   it('carries stable names, messages, and the session id', () => {
     const id = SessionId('errored')
     const notFound = new SessionPersistenceNotFoundError(id)

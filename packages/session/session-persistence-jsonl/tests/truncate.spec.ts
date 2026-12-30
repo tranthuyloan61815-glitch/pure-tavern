@@ -4,14 +4,18 @@ import SessionStore, { SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-ses
 import type { SessionEvent, SessionHeader } from '@deepseek-ai/dsh-session'
 import {
   SessionReadOnlyError,
+  SessionRewriteUncertainError,
   SessionTruncationConflictError,
+  type SessionPersistence,
 } from '@deepseek-ai/dsh-session-persistence'
 import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
+import { readFileSync } from 'node:fs'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { logPath, toHeaderLine } from '../src/format.ts'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { logPath } from '../src/format.ts'
+import type { JsonlHandleStorage, JsonlSessionHandle } from '../src/storage.ts'
 import { meta, oneTurnLog } from '../../session-persistence/tests/contract.ts'
 
 function appendMoreEvents(startSeq: number): SessionEvent[] {
@@ -48,7 +52,7 @@ function appendMoreEvents(startSeq: number): SessionEvent[] {
   ]
 }
 
-describe.each(['none', 'zstd'] as const)('JSONL Epoch-guarded physical truncateTo (%s)', (compression) => {
+describe.each(['none', 'zstd'] as const)('JSONL 原子重写与持久化代次 (%s)', (compression) => {
   let root: string
   let ctx: Context
 
@@ -65,6 +69,23 @@ describe.each(['none', 'zstd'] as const)('JSONL Epoch-guarded physical truncateT
       if (root !== undefined) await rm(root, { recursive: true, force: true })
     }
   })
+
+  async function remount(): Promise<void> {
+    await ctx.fiber.dispose()
+    ctx = new Context()
+    await ctx.plugin(JsonlSessionPersistence, { root, compression })
+  }
+
+  function failAfterPublication(header: SessionHeader): SessionRewriteUncertainError {
+    const storage = ctx.sessionPersistence as SessionPersistence & JsonlHandleStorage
+    const publish = storage.rewriteStoredLog.bind(storage)
+    const failure = new SessionRewriteUncertainError(header.id, 1, new Error('目录同步失败'))
+    vi.spyOn(storage, 'rewriteStoredLog').mockImplementationOnce(async (...args) => {
+      await publish(...args)
+      throw failure
+    })
+    return failure
+  }
 
   it('physically truncates without tombstones, bumps generation, resets read handle prefix, and allows clean continuation', async () => {
     const m: SessionHeader = meta(`trunc-${compression}`, root)
@@ -106,6 +127,100 @@ describe.each(['none', 'zstd'] as const)('JSONL Epoch-guarded physical truncateT
     await writer.close()
   })
 
+  it('等长替换只提交一次，冷启动后拒绝旧代次，并从截断到零的新代次继续追加', async () => {
+    const header = meta('cold-rewrite', root)
+    const writer = await ctx.sessionPersistence.create(header)
+    const initial = [...oneTurnLog(), ...appendMoreEvents(6)]
+    await writer.append(initial)
+    const reader = await ctx.sessionPersistence.open(header.id, 'read')
+    expect((await reader.read()).events).toEqual(initial)
+    const storage = ctx.sessionPersistence as SessionPersistence & JsonlHandleStorage
+    const rewrite = vi.spyOn(storage, 'rewriteStoredLog')
+    const append = vi.spyOn(storage, 'persistBatch')
+    const replacement = appendMoreEvents(6).map(event => ({ ...event, time: event.time + 500 }))
+    const expected = [...initial.slice(0, 6), ...structuredClone(replacement)]
+    const pending = writer.rewriteFrom!(6, replacement, { expectedGeneration: 0 })
+    replacement[0]!.time = 999
+    await expect(pending).resolves.toEqual({ generation: 1, retainedCount: 12 })
+    expect(rewrite).toHaveBeenCalledTimes(1)
+    expect(append).not.toHaveBeenCalled()
+    expect(writer.header.truncationGeneration).toBe(1)
+    expect((await reader.read()).events).toEqual(expected)
+    expect(reader.generation).toBe(1)
+    await writer.close()
+    await reader.close()
+    await remount()
+    const reopened = await ctx.sessionPersistence.open(header.id, 'write')
+    expect(reopened.generation).toBe(1)
+    expect(reopened.header.truncationGeneration).toBe(1)
+    await expect(reopened.rewriteFrom!(0, [], { expectedGeneration: 0 })).rejects.toMatchObject({
+      name: 'SessionTruncationConflictError', expectedGeneration: 0, actualGeneration: 1,
+    })
+    expect((await reopened.read()).events).toEqual(expected)
+    await expect(reopened.truncateTo!(0, { expectedGeneration: 1 })).resolves.toEqual({ generation: 2, retainedCount: 0 })
+    expect((await reopened.read()).events).toEqual([])
+    await reopened.append(oneTurnLog())
+    await reopened.close()
+    const fresh = await ctx.sessionPersistence.open(header.id, 'read')
+    expect(fresh.header.truncationGeneration).toBe(2)
+    expect((await fresh.read()).events).toEqual(oneTurnLog())
+    await fresh.close()
+  })
+
+  it('空会话截断到零也会持久化代次，替换后按最终长度连续排队追加', async () => {
+    const header = meta('empty-rewrite', root)
+    const writer = await ctx.sessionPersistence.create(header)
+    await expect(writer.truncateTo!(0)).resolves.toEqual({ generation: 1, retainedCount: 0 })
+    const external = new Context()
+    try {
+      await external.plugin(JsonlSessionPersistence, { root, compression })
+      const reader = await external.sessionPersistence.open(header.id, 'read')
+      expect(reader.generation).toBe(1)
+      const update = writer.rewriteFrom!(0, oneTurnLog(), { expectedGeneration: 1 })
+      const append = writer.append(appendMoreEvents(6))
+      await expect(Promise.all([update, append])).resolves.toEqual([{ generation: 2, retainedCount: 6 }, undefined])
+      expect((await reader.read()).events).toHaveLength(12)
+      await writer.truncateTo!(0)
+      expect((await reader.read()).events).toEqual([])
+      expect(reader.generation).toBe(3)
+      await reader.close()
+    } finally {
+      await external.fiber.dispose()
+      await writer.close()
+    }
+  })
+
+  it('重写和截断按入队顺序检查代次与长度，冲突不影响后续操作', async () => {
+    const writer = await ctx.sessionPersistence.create(meta('rewrite-queue', root))
+    const original = oneTurnLog()
+    const replacement = appendMoreEvents(6)
+    await writer.append(original)
+    const rewrite = writer.rewriteFrom!(6, replacement, { expectedGeneration: 0 })
+    const stale = writer.truncateTo!(2, { expectedGeneration: 0 })
+    const truncate = writer.truncateTo!(8, { expectedGeneration: 1 })
+    await Promise.all([
+      expect(rewrite).resolves.toEqual({ generation: 1, retainedCount: 12 }),
+      expect(stale).rejects.toMatchObject({ name: 'SessionTruncationConflictError', expectedGeneration: 0, actualGeneration: 1 }),
+      expect(truncate).resolves.toEqual({ generation: 2, retainedCount: 8 }),
+    ])
+    expect((await writer.read()).events).toEqual([...original, ...replacement.slice(0, 2)])
+    await writer.close()
+  })
+
+  it('拒绝首条位置错误、内部跳号和越界前缀，保持代次与原日志', async () => {
+    const writer = await ctx.sessionPersistence.create(meta('bad-rewrite', root))
+    const original = oneTurnLog()
+    await writer.append(original)
+    await expect(writer.rewriteFrom!(2, original.slice(3))).rejects.toThrow(/seq mismatch/)
+    await expect(writer.rewriteFrom!(2, [original[2]!, original[4]!])).rejects.toThrow(/seq mismatch/)
+    for (const count of [-0, -1, 0.5, 7, Number.MAX_SAFE_INTEGER + 1]) {
+      await expect(writer.rewriteFrom!(count, [])).rejects.toThrow(RangeError)
+    }
+    expect(writer.generation).toBe(0)
+    expect((await writer.read()).events).toEqual(original)
+    await writer.close()
+  })
+
   it('rejects stale expectedGeneration conflicts and read-only handles', async () => {
     const m = meta(`conflict-${compression}`, root)
     const writer = await ctx.sessionPersistence.create(m)
@@ -114,6 +229,7 @@ describe.each(['none', 'zstd'] as const)('JSONL Epoch-guarded physical truncateT
 
     const reader = await ctx.sessionPersistence.open(m.id, 'read')
     await expect(reader.truncateTo!(2)).rejects.toThrow(SessionReadOnlyError)
+    await expect(reader.rewriteFrom!(0, oneTurnLog())).rejects.toThrow(SessionReadOnlyError)
 
     await writer.truncateTo!(4, { expectedGeneration: 0 })
     await expect(writer.truncateTo!(2, { expectedGeneration: 0 })).rejects.toThrow(SessionTruncationConflictError)
@@ -145,20 +261,149 @@ describe.each(['none', 'zstd'] as const)('JSONL Epoch-guarded physical truncateT
     await writeHandle.close()
   })
 
-  it('still rejects unauthorized external file shrinkage when generation did not change', async () => {
-    if (compression === 'zstd') return
+  it('发布前失败保留完整实时缓冲，重试一次提交前缀与替换事件', async () => {
+    const header = meta('buffer-retry', root)
+    const writer = await ctx.sessionPersistence.create(header) as JsonlSessionHandle
+    const storage = ctx.sessionPersistence as SessionPersistence & JsonlHandleStorage
+    const append = vi.spyOn(storage, 'persistBatch')
+    const failure = new Error('写入临时文件失败')
+    const rewrite = vi.spyOn(storage, 'rewriteStoredLog').mockRejectedValueOnce(failure)
+    const events = oneTurnLog()
+    const report = vi.fn()
+    for (const event of events) writer.enqueueLive(event, report)
+    await expect(writer.truncateTo(1)).rejects.toBe(failure)
+    expect(writer.generation).toBe(0)
+    expect((await writer.read()).events).toEqual([])
+    expect(append).not.toHaveBeenCalled()
+    const replacement = appendMoreEvents(6)
+    await expect(writer.rewriteFrom(6, replacement, { expectedGeneration: 0 })).resolves.toEqual({ generation: 1, retainedCount: 12 })
+    expect(rewrite).toHaveBeenCalledTimes(2)
+    expect(append).not.toHaveBeenCalled()
+    await writer.close()
+    const reader = await ctx.sessionPersistence.open(header.id, 'read')
+    expect((await reader.read()).events).toEqual([...events, ...replacement])
+    expect(report).not.toHaveBeenCalled()
+    await reader.close()
+  })
+
+  it('重写期间到达的实时事件在新游标后只排空一次', async () => {
+    const writer = await ctx.sessionPersistence.create(meta('during-rewrite', root)) as JsonlSessionHandle
+    const storage = ctx.sessionPersistence as SessionPersistence & JsonlHandleStorage
+    const publish = storage.rewriteStoredLog.bind(storage)
+    const original = oneTurnLog()
+    const report = vi.fn()
+    writer.enqueueLive(original[0]!, report)
+    vi.spyOn(storage, 'rewriteStoredLog').mockImplementationOnce(async (...args) => {
+      for (const event of original.slice(2)) writer.enqueueLive(event, report)
+      return publish(...args)
+    })
+    const rewrite = writer.rewriteFrom(1, [original[1]!])
+    await Promise.all([rewrite, writer.drainLive()])
+    expect((await writer.read()).events).toEqual(original)
+    expect(report).not.toHaveBeenCalled()
+    await writer.close()
+  })
+
+  it('发布前取消会保留原文件以及重写期间加入的实时事件，排空后可继续重写', async () => {
+    const header = meta('cancel-live', root)
+    const writer = await ctx.sessionPersistence.create(header) as JsonlSessionHandle
+    const events = oneTurnLog()
+    await writer.append(events.slice(0, 2))
+    const path = logPath(root, root, header.id, compression)
+    const before = await readFile(path)
+    const storage = ctx.sessionPersistence as SessionPersistence & JsonlHandleStorage
+    const publish = storage.rewriteStoredLog.bind(storage)
+    const controller = new AbortController()
+    const reason = new Error('取消替换')
+    const report = vi.fn()
+    writer.enqueueLive(events[2]!, report)
+    vi.spyOn(storage, 'rewriteStoredLog').mockImplementationOnce(async (...args) => {
+      for (const event of events.slice(3)) writer.enqueueLive(event, report)
+      controller.abort(reason)
+      return publish(...args)
+    })
+    await expect(writer.rewriteFrom(1, [], { signal: controller.signal })).rejects.toBe(reason)
+    // 同一轮事件循环内核对原文件并开始排空，避免后台定时器先行写入。
+    expect(readFileSync(path)).toEqual(before)
+    expect(writer.generation).toBe(0)
+    await writer.drainLive()
+    expect((await writer.read()).events).toEqual(events)
+    expect(report).not.toHaveBeenCalled()
+    await expect(writer.truncateTo(2, { expectedGeneration: 0 })).resolves.toEqual({ generation: 1, retainedCount: 2 })
+    await writer.close()
+  })
+
+  it('替换后屏障失败时拒绝已排队及后续写入，关闭不重放旧缓冲', async () => {
+    const header = meta('uncertain', root)
+    const writer = await ctx.sessionPersistence.create(header) as JsonlSessionHandle
+    await writer.append(oneTurnLog())
+    const storage = ctx.sessionPersistence as SessionPersistence & JsonlHandleStorage
+    const failure = failAfterPublication(header)
+    const append = vi.spyOn(storage, 'persistBatch')
+    const report = vi.fn()
+    writer.enqueueLive(appendMoreEvents(6)[0]!, report)
+    const rewrite = writer.truncateTo(0)
+    const queued = writer.append(oneTurnLog())
+    const drain = writer.drainLive()
+    await Promise.all([rewrite, queued, drain].map(pending => expect(pending).rejects.toBe(failure)))
+    await expect(writer.read()).rejects.toBe(failure)
+    await expect(writer.append([])).rejects.toBe(failure)
+    await expect(writer.flush()).rejects.toBe(failure)
+    await expect(writer.truncateTo(0)).rejects.toBe(failure)
+    await expect(writer.rewriteFrom(0, oneTurnLog())).rejects.toBe(failure)
+    expect(() => writer.generation).toThrow(failure)
+    expect(() => writer.header).toThrow(failure)
+    expect(() => writer.inheritedEventCount).toThrow(failure)
+    writer.enqueueLive(oneTurnLog()[0]!, report)
+    expect(report).toHaveBeenCalledWith(failure)
+    await writer.close()
+    expect(append).not.toHaveBeenCalled()
+    const reopened = await ctx.sessionPersistence.open(header.id, 'write')
+    expect(reopened.generation).toBe(1)
+    expect((await reopened.read()).events).toEqual([])
+    await reopened.close()
+  })
+
+  it('首次发布结果不确定时，空缓冲也不能报告排空成功，重新挂载后按物理日志恢复', async () => {
+    await ctx.plugin(SessionStore)
+    const header = meta('uncertain-first', root)
+    const writer = await ctx.sessionPersistence.create(header) as JsonlSessionHandle
+    const session = ctx.sessions.create(header.id, { meta: { cwd: root } })
+    const failure = failAfterPublication(header)
+    const events = oneTurnLog()
+    const rewrite = writer.rewriteFrom(0, events)
+    const pendingDrain = writer.drainLive()
+    await Promise.all([rewrite, pendingDrain].map(pending => expect(pending).rejects.toBe(failure)))
+    await expect(writer.drainLive()).rejects.toBe(failure)
+    await expect(writer.read()).rejects.toBe(failure)
+    const warn = vi.spyOn(ctx.logger, 'warn').mockImplementation(() => undefined)
+    try {
+      session.append('turn/start', { turn: 1 })
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('已停止接收实时事件'))
+    } finally {
+      warn.mockRestore()
+    }
+    await writer.close()
+    await remount()
+    const reopened = await ctx.sessionPersistence.open(header.id, 'write')
+    expect(reopened.generation).toBe(1)
+    expect((await reopened.read()).events).toEqual(events)
+    await reopened.close()
+  })
+
+  it('拒绝外部恢复同代次的较短日志', async () => {
     const m = meta('external-shrink', root)
     const writer = await ctx.sessionPersistence.create(m)
-    await writer.append(oneTurnLog())
-    await writer.flush()
+    const events = oneTurnLog()
+    const path = logPath(root, root, m.id, compression)
+    await writer.append(events.slice(0, 1))
+    const shorter = await readFile(path)
+    await writer.append(events.slice(1))
     await writer.close()
 
     const reader = await ctx.sessionPersistence.open(m.id, 'read')
     expect((await reader.read()).events).toHaveLength(6)
-    await writeFile(
-      logPath(root, root, m.id, 'none'),
-      [JSON.stringify(toHeaderLine(m)), JSON.stringify(oneTurnLog()[0])].join('\n') + '\n',
-    )
+    await writeFile(path, shorter)
     await expect(reader.read()).rejects.toThrow(/shrank below a previously observed prefix/)
     await reader.close()
   })
@@ -175,6 +420,8 @@ describe.each(['none', 'zstd'] as const)('JSONL Epoch-guarded physical truncateT
     const writer = await ctx.sessionPersistence.create(m, { inheritedEventCount: SessionLogOffset(4) })
     await writer.append(seededEvents)
     await writer.flush()
+    const reader = await ctx.sessionPersistence.open(m.id, 'read')
+    expect((await reader.read()).events).toHaveLength(7)
 
     // 截断在继承边界之后（保留 6 条，含 seq 4 的 end-seed），应继续保持 inheritedEventCount = 4
     const res1 = await writer.truncateTo!(6, { expectedGeneration: 0 })
@@ -187,6 +434,11 @@ describe.each(['none', 'zstd'] as const)('JSONL Epoch-guarded physical truncateT
     expect(res2).toEqual({ generation: 2, retainedCount: 2 })
     expect(writer.inheritedEventCount).toBe(SessionLogOffset(0))
     expect(writer.header.isSeeded).toBe(false)
+    expect((await reader.read()).events).toHaveLength(2)
+    expect(reader.header.isSeeded).toBe(false)
+    expect(reader.inheritedEventCount).toBe(SessionLogOffset(0))
+    expect(reader.generation).toBe(2)
+    await reader.close()
     await writer.close()
 
     const reopened = await ctx.sessionPersistence.open(m.id, 'read')

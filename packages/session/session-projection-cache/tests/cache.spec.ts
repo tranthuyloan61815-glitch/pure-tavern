@@ -149,7 +149,7 @@ async function harness(options: HarnessOptions = {}) {
   // lands the per-record tree under this tmp root.
   await ctx.plugin(Storage)
   await ctx.plugin({ name: storageJsonName, inject: storageJsonInject, apply: storageJsonApply, Config: storageJsonConfig }, { root })
-  await ctx.plugin({ name: storageDomainName, inject: storageDomainInject, apply: storageDomainApply, Config: storageDomainConfig }, { backend: 'json' })
+  await mountDomain(ctx)
   await ctx.plugin(SessionStore)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.sessionProjections.register(marksUnit(options.stateVersion))
@@ -159,6 +159,12 @@ async function harness(options: HarnessOptions = {}) {
 
 const mark = (session: Session, marks: string[]): SessionEvent =>
   session.append('cache-test/mark', { marks })
+
+async function mountDomain(ctx: Context): Promise<void> {
+  await ctx.plugin({
+    name: storageDomainName, inject: storageDomainInject, apply: storageDomainApply, Config: storageDomainConfig,
+  }, { backend: 'json' })
+}
 
 const endTurn = (session: Session): SessionEvent =>
   session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
@@ -442,7 +448,7 @@ describe('SessionProjectionCache write policy', () => {
     contexts.push(ctx)
     await ctx.plugin(Storage)
     await ctx.plugin({ name: storageJsonName, inject: storageJsonInject, apply: storageJsonApply, Config: storageJsonConfig }, { root })
-    await ctx.plugin({ name: storageDomainName, inject: storageDomainInject, apply: storageDomainApply, Config: storageDomainConfig }, { backend: 'json' })
+    await mountDomain(ctx)
     await ctx.plugin(SessionStore)
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.sessionProjections.register(marksUnit())
@@ -807,6 +813,112 @@ describe('SessionProjectionCache cold-read seeding', () => {
     return events
   }
 
+  it('等长重写后，列表拒绝旧快照，预备会话和冷读均从新日志恢复', async () => {
+    const { ctx, cache, root } = await harness()
+    const original = headerOf(SessionId('equal-length'))
+    const current = { ...original, truncationGeneration: 1 }
+    const cut = SessionLogOffset(0)
+    const written = whenWritten(ctx, original.id)
+    const previous = cache.coldSnapshot(original, cut, storedLog([['旧']]))
+    await written
+    expect(cache.cachedSnapshot(original)).toEqual(previous)
+    expect(cache.cachedSnapshot(current)).toBeUndefined()
+
+    const events = storedLog([['新']])
+    const prepared = Session.create(current.id, events, current)
+    const expected = { asOfSeq: previous.asOfSeq, values: { 'cache-test/marks': { marks: ['新'] } } }
+    expect(cache.hydratePrepared(prepared, events)).toEqual(expected)
+    expect(cache.cachedSnapshot(current)).toBeUndefined()
+    const refreshed = whenWritten(ctx, current.id)
+    expect(cache.coldSnapshot(current, cut, events)).toEqual(expected)
+    await refreshed
+    expect(cache.cachedSnapshot(current)).toEqual(expected)
+    expect(cache.cachedSnapshot(original)).toBeUndefined()
+    expect((await storedRecord(root, current.id))?.identity.truncationGeneration).toBe(1)
+  })
+
+  it.each(['重写', '失效'] as const)('等待刷盘的第 0 代写入不能在%s后重新落盘', async (action) => {
+    const { ctx, cache, root } = await harness()
+    const id = SessionId('delayed-flush')
+    const created = whenWritten(ctx, id)
+    const session = ctx.sessions.create(id)
+    await created
+    mark(session, ['旧'])
+    const started = Promise.withResolvers<undefined>()
+    const release = Promise.withResolvers<undefined>()
+    const stop = ctx.on('session/flush', async () => {
+      started.resolve(undefined)
+      await release.promise
+    })
+    const delayed = cache.write(session)
+    const current = { ...session.header, truncationGeneration: 1 }
+    try {
+      await started.promise
+      if (action === '重写') {
+        const refreshed = whenWritten(ctx, id)
+        cache.coldSnapshot(current, SessionLogOffset(0), storedLog([['新']]))
+        await refreshed
+      } else {
+        await cache.invalidate(id)
+      }
+    } finally {
+      stop()
+      release.resolve(undefined)
+      await delayed
+    }
+    expect(cache.cachedSnapshot(session.header)).toBeUndefined()
+    const record = await storedRecord(root, id)
+    if (action === '失效') {
+      expect(record).toBeUndefined()
+    } else {
+      expect(record?.identity.truncationGeneration).toBe(1)
+      expect(cache.cachedSnapshot(current)?.values['cache-test/marks']).toEqual({ marks: ['新'] })
+    }
+  })
+
+  it.each([false, true])('新检查点入队及落盘后均拒绝迟到的旧冷读（截断前有继承前缀：%s）', async (isSeeded) => {
+    const { ctx, cache, root } = await harness()
+    const original = { ...headerOf(SessionId('queued-refresh')), isSeeded }
+    // 回溯到继承标记之前会清除分支标记，但会话本身没有重建。
+    const current = { ...original, isSeeded: false, truncationGeneration: 1 }
+    const oldCut = SessionLogOffset(isSeeded ? 1 : 0)
+    const cut = SessionLogOffset(0)
+    const fresh = whenWritten(ctx, current.id)
+    const expected = cache.coldSnapshot(current, cut, storedLog([['新']]))
+    cache.coldSnapshot(original, oldCut, storedLog([['排队期间']]))
+    await fresh
+    cache.coldSnapshot(original, oldCut, storedLog([['提交之后']]))
+    // 同一存储域按入队顺序提交，等待另一条记录即可确定前面的写回均已结束。
+    const barrier = headerOf(SessionId('queue-barrier'))
+    const drained = whenWritten(ctx, barrier.id)
+    cache.coldSnapshot(barrier, cut, [])
+    await drained
+    expect(cache.cachedSnapshot(current)).toEqual(expected)
+    expect((await storedRecord(root, original.id))?.identity.truncationGeneration).toBe(1)
+
+    const recreated = headerOf(original.id, original.createdAt + 1)
+    const replaced = whenWritten(ctx, recreated.id)
+    const reset = cache.coldSnapshot(recreated, cut, storedLog([['重建']]))
+    await replaced
+    expect(cache.cachedSnapshot(recreated)).toEqual(reset)
+  })
+
+  it('实时会话已进入新代次但尚未发布检查点时，拒绝旧代次回写', async () => {
+    const { ctx, cache, root } = await harness()
+    const original = headerOf(SessionId('live-rewritten'))
+    const current = { ...original, truncationGeneration: 1 }
+    const live = Session.create(current.id, storedLog([['新']]), current)
+    const detach = ctx.sessions.enter(live)
+    try {
+      const old = Session.create(original.id, storedLog([['旧']]), original)
+      await cache.write(old)
+      expect(cache.cachedSnapshot(original)).toBeUndefined()
+      expect(await storedRecord(root, current.id)).toBeUndefined()
+    } finally {
+      detach()
+    }
+  })
+
   it('hydratePrepared seeds from a matching row and retries from the exact log on a malformed one', async () => {
     const root = await mkdtemp(join(tmpdir(), 'dsh-projcache-'))
     roots.push(root)
@@ -900,7 +1012,7 @@ describe('SessionProjectionCache cold-read seeding', () => {
     contexts.push(ctx)
     await ctx.plugin(Storage)
     await ctx.plugin({ name: storageJsonName, inject: storageJsonInject, apply: storageJsonApply, Config: storageJsonConfig }, { root })
-    await ctx.plugin({ name: storageDomainName, inject: storageDomainInject, apply: storageDomainApply, Config: storageDomainConfig }, { backend: 'json' })
+    await mountDomain(ctx)
     await ctx.plugin(SessionStore)
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.sessionProjections.register(marksUnit())

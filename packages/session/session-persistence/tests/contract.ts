@@ -22,6 +22,7 @@ import {
   SessionHandleClosedError,
   SessionPersistenceNotFoundError,
   SessionReadOnlyError,
+  SessionTruncationConflictError,
 } from '../src/index.ts'
 import type { SessionHandle, SessionPersistence } from '../src/index.ts'
 
@@ -91,26 +92,42 @@ export function oneTurnLog(): SessionEvent[] {
   ]
 }
 
+/**
+ * 仅供存储兼容性测试注入未通过当前事件词表与载荷校验的原始记录。
+ * @param records - 旧格式、未来格式或特意损坏的事件。
+ * @returns 交由存储校验器判定的原始批次，保留对象身份。
+ */
+export function unvalidatedEvents(records: {
+  type: string
+  seq: number
+  time: number
+  data: unknown
+  surfaceOp?: SessionEvent['surfaceOp']
+  ignorable?: true
+}[]): SessionEvent[] {
+  return records as SessionEvent[]
+}
+
 /** Frozen v0/v1 form of {@link oneTurnLog} with top-level raw chunk events. */
 export function releasedV1OneTurnLog(): SessionEvent[] {
   const current = oneTurnLog()
   const message = current[3] as SessionEvent<'assistant/message'>
-  return [
+  return unvalidatedEvents([
     current[0] as SessionEvent,
     current[1] as SessionEvent,
     current[2] as SessionEvent,
     { type: 'assistant/chunk', seq: SessionSeq(3), time: 3, data: {
       turn: 1, step: 1, chunk: { type: 'block-start', index: 0, blockType: 'text' },
-    } } as unknown as SessionEvent,
+    } },
     { type: 'assistant/chunk', seq: SessionSeq(4), time: 3, data: {
       turn: 1, step: 1, chunk: { type: 'text-delta', index: 0, text: 'hello' },
-    } } as unknown as SessionEvent,
+    } },
     { type: 'assistant/chunk', seq: SessionSeq(5), time: 4, data: {
       turn: 1, step: 1, chunk: { type: 'block-end', index: 0, block: { type: 'text', text: 'hello' } },
-    } } as unknown as SessionEvent,
+    } },
     { type: 'assistant/chunk', seq: SessionSeq(6), time: 4, data: {
       turn: 1, step: 1, chunk: { type: 'finish', reason: { kind: 'stop' } },
-    } } as unknown as SessionEvent,
+    } },
     { ...message, seq: SessionSeq(7), data: {
       turn: message.data.turn,
       step: message.data.step,
@@ -118,7 +135,7 @@ export function releasedV1OneTurnLog(): SessionEvent[] {
     }, sourceEventSeqs: [SessionSeq(3), SessionSeq(4), SessionSeq(5), SessionSeq(6)] } as SessionEvent,
     { ...(current[4] as SessionEvent), seq: SessionSeq(8) },
     { ...(current[5] as SessionEvent), seq: SessionSeq(9) },
-  ]
+  ])
 }
 
 
@@ -166,6 +183,64 @@ export function runPersistenceContract(name: string, make: () => Promise<Contrac
         // flush after a durable append is a satisfied barrier, not an error.
         await handle.flush()
         await handle.close()
+      } finally {
+        await dispose()
+      }
+    })
+
+    it('原子替换仅推进一次代次，结果包含新后缀，后续追加从返回的游标开始', async () => {
+      const backend = await make()
+      try {
+        const header = meta('rewrite')
+        await using writer = await backend.persistence.create(header)
+        if (!writer.rewriteFrom) return
+        const turn = oneTurnLog()
+        await writer.append([...turn, ...secondTurn()])
+        const replacement = turn.slice(4)
+        const pending = writer.rewriteFrom(4, replacement, { expectedGeneration: 0 })
+        replacement.length = 0
+        const committed = await pending
+        expect(committed).toEqual({ generation: 1, retainedCount: turn.length })
+        expect(writer.generation).toBe(committed.generation)
+        expect((await writer.read()).events).toEqual(turn)
+        if (backend.reopen) {
+          // 无需额外刷新或关闭写句柄，新的后端实例就能看到完整结果。
+          const fresh = await backend.reopen()
+          try {
+            await using reader = await fresh.persistence.open(header.id, 'read')
+            expect((await reader.read()).events).toEqual(turn)
+            expect(reader.generation).toBe(committed.generation)
+          } finally {
+            await fresh.dispose()
+          }
+        }
+        await writer.append(secondTurn(committed.retainedCount))
+        expect((await writer.read()).events).toEqual([...turn, ...secondTurn()])
+        await expect(writer.rewriteFrom(0, [], { expectedGeneration: 1 })).resolves.toEqual({ generation: 2, retainedCount: 0 })
+        expect((await writer.read()).events).toEqual([])
+      } finally {
+        await backend.dispose()
+      }
+    })
+
+    it('过期代次、越界前缀、后缀断号和提交前取消均保留原日志与代次', async () => {
+      const { persistence, dispose } = await make()
+      try {
+        const header = meta('rewrite-rejected')
+        await using writer = await persistence.create(header)
+        if (!writer.rewriteFrom) return
+        const original = oneTurnLog()
+        await writer.append(original)
+        await writer.flush()
+        const cancelled = new Error('取消替换')
+        await expect(writer.rewriteFrom(0, [], { expectedGeneration: 1 })).rejects.toBeInstanceOf(SessionTruncationConflictError)
+        await expect(writer.rewriteFrom(original.length + 1, [])).rejects.toThrow(RangeError)
+        await expect(writer.rewriteFrom(4, original.slice(5))).rejects.toThrow(/expected 4/)
+        await expect(writer.rewriteFrom(0, [], { signal: AbortSignal.abort(cancelled) })).rejects.toBe(cancelled)
+        expect(writer.generation).toBe(0)
+        await using reader = await persistence.open(header.id, 'read')
+        expect((await reader.read()).events).toEqual(original)
+        expect(reader.generation).toBe(0)
       } finally {
         await dispose()
       }
@@ -281,6 +356,7 @@ export function runPersistenceContract(name: string, make: () => Promise<Contrac
         expect(reader.access).toBe('read')
         await expect(reader.append(secondTurn())).rejects.toBeInstanceOf(SessionReadOnlyError)
         await expect(reader.flush()).rejects.toBeInstanceOf(SessionReadOnlyError)
+        if (reader.rewriteFrom) await expect(reader.rewriteFrom(0, [])).rejects.toBeInstanceOf(SessionReadOnlyError)
         // The refusals mutated nothing.
         expect((await reader.read()).events).toEqual(oneTurnLog())
         await reader.close()
@@ -300,6 +376,7 @@ export function runPersistenceContract(name: string, make: () => Promise<Contrac
         await expect(handle.read()).rejects.toBeInstanceOf(SessionHandleClosedError)
         await expect(handle.append(secondTurn())).rejects.toBeInstanceOf(SessionHandleClosedError)
         await expect(handle.flush()).rejects.toBeInstanceOf(SessionHandleClosedError)
+        if (handle.rewriteFrom) await expect(handle.rewriteFrom(0, [])).rejects.toBeInstanceOf(SessionHandleClosedError)
 
         {
           await using writer = await persistence.open(m.id, 'write')
@@ -485,9 +562,9 @@ export function runPersistenceContract(name: string, make: () => Promise<Contrac
       try {
         const m = meta('non-json')
         const handle = await persistence.create(m)
-        const bad = (extra: unknown): SessionEvent[] => [{
+        const bad = (extra: unknown): SessionEvent[] => unvalidatedEvents([{
           type: 'turn/start', seq: SessionSeq(0), time: 1, data: { turn: 1, extra },
-        }] as unknown as SessionEvent[]
+        }])
         await expect(handle.append(bad(1n))).rejects.toThrow(TypeError)
         await expect(handle.append(bad(1n))).rejects.toThrow(/losslessly JSON-serializable/)
         await expect(handle.append(bad(undefined))).rejects.toThrow(/losslessly JSON-serializable/)
@@ -508,9 +585,9 @@ export function runPersistenceContract(name: string, make: () => Promise<Contrac
         // The append side is permissive — a newer producer's event type is
         // stored verbatim…
         await handle.append(oneTurnLog())
-        await handle.append([
+        await handle.append(unvalidatedEvents([
           { type: 'mystery/event', seq: SessionSeq(6), time: 7, data: { payload: true } },
-        ] as unknown as SessionEvent[])
+        ]))
         await handle.close()
 
         // …but this build refuses to interpret the stored log: a write open

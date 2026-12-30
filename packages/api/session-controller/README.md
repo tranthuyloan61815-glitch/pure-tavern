@@ -78,7 +78,9 @@ Queue edits replace pending content with non-empty text only.
 
 `forkAtSwipe` requires a floor at or before the cut. It reads the full parent log to find later regenerated replies and edits.
 
-For `truncateToFloor`, the request’s `retainedCount` specifies the original prefix length. The controller appends later records for retained floors under the same write lock. The returned `retainedCount` includes those records and can exceed the requested count.
+For `truncateToFloor`, the request’s `retainedCount` specifies the original prefix length. Under the write lock, the controller calls `rewriteFrom` once to publish that prefix together with later revisions of retained floors. The response includes the new `generation` and the final event count, `retainedCount`, which can exceed the requested count. A backend without `rewriteFrom` refuses the operation without changing the log.
+
+Pass `expectedGeneration` to reject a stale rollback with `session/truncation-conflict`. Without it the controller uses the current log under the lock. If the server reports uncertain durability or a cleanup failure after replacement, reopen the Session and check its contents before retrying. After a successful rollback the controller reopens a previously active Session, or an inactive one if `reactivate` is true.
 
 Rebinding the greeting resets its candidates. Regeneration starts after the new card's greetings.
 

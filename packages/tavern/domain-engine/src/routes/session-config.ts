@@ -19,8 +19,16 @@ import {
   type TavernRouteContext,
 } from './shared.ts'
 
+async function readConfigUpdate({ ctx, req, res }: TavernRouteContext, sessionId: SessionId) {
+  if (ctx.sessions.get(sessionId) === undefined) {
+    sendJson(res, 404, { error: 'SESSION_NOT_FOUND' })
+    return null
+  }
+  return readBoundedJson(req, res)
+}
+
 /**
- * Handle session settings, auto-recall, Author's Note, context budget, and group cast routes.
+ * 处理会话设置与资产配置。写入仅限已加载的会话，读取配置时仍可使用默认值。
  * @param route - Shared per-request context.
  * @param sessionId - Session identifier from the request path.
  * @param resource - Second path segment beneath `sessions/:sid`.
@@ -63,7 +71,7 @@ export async function handleSessionConfigRoutes(
     return true
   }
 
-  if (resource === 'settings' && (method === 'PATCH' || method === 'PUT' || method === 'POST')) {
+  if (resource === 'settings' && segs.length === 3 && (method === 'PATCH' || method === 'PUT' || method === 'POST')) {
     const session = ctx.sessions.get(sessionId)
     if (session === undefined) { sendJson(res, 404, { error: 'SESSION_NOT_FOUND' }); return true }
     const body = await readBoundedJson(req, res)
@@ -123,7 +131,7 @@ export async function handleSessionConfigRoutes(
     return true
   }
 
-  if (resource === 'auto-recall') {
+  if (resource === 'auto-recall' && segs.length === 3) {
     if (method === 'GET') {
       const cfg = await assetStore.getSessionConfig(sessionId)
       sendJson(res, 200, {
@@ -133,7 +141,7 @@ export async function handleSessionConfigRoutes(
       return true
     }
     if (method === 'PATCH' || method === 'PUT') {
-      const body = await readBoundedJson(req, res)
+      const body = await readConfigUpdate(route, sessionId)
       if (body === null) return true
       const bad = rejectedFields(body, [
         { name: 'autoRecallRelevantFloors', read: asOptionalBoolean },
@@ -159,7 +167,7 @@ export async function handleSessionConfigRoutes(
     }
   }
 
-  if (resource === 'authors-note') {
+  if (resource === 'authors-note' && segs.length === 3) {
     if (method === 'GET') {
       const cfg = await assetStore.getSessionConfig(sessionId)
       sendJson(res, 200, {
@@ -176,7 +184,7 @@ export async function handleSessionConfigRoutes(
       return true
     }
     if (method === 'PATCH' || method === 'PUT') {
-      const body = await readBoundedJson(req, res)
+      const body = await readConfigUpdate(route, sessionId)
       if (body === null) return true
       const bad = rejectedFields(body, [
         { name: 'content', read: asOptionalString },
@@ -207,7 +215,7 @@ export async function handleSessionConfigRoutes(
     }
   }
 
-  if (resource === 'context-budget') {
+  if (resource === 'context-budget' && segs.length === 3) {
     if (method === 'GET') {
       const cfg = await assetStore.getSessionConfig(sessionId)
       sendJson(res, 200, {
@@ -222,7 +230,7 @@ export async function handleSessionConfigRoutes(
       return true
     }
     if (method === 'PATCH' || method === 'PUT') {
-      const body = await readBoundedJson(req, res)
+      const body = await readConfigUpdate(route, sessionId)
       if (body === null) return true
       const bad = rejectedFields(body, [
         { name: 'maxContextTokens', read: asOptionalNumber },
@@ -257,7 +265,7 @@ export async function handleSessionConfigRoutes(
       return true
     }
     if (segs.length === 3 && (method === 'PUT' || method === 'PATCH')) {
-      const body = await readBoundedJson(req, res)
+      const body = await readConfigUpdate(route, sessionId)
       if (body === null) return true
       const strategyReader = (v: unknown) => (
         v === 'natural' || v === 'round_robin' || v === 'manual' || v === 'random' ? v : undefined
@@ -306,8 +314,8 @@ export async function handleSessionConfigRoutes(
       sendJson(res, 200, { group: updated.groupConfig })
       return true
     }
-    if (segs[3] === 'next-speaker' && method === 'POST') {
-      const body = await readBoundedJson(req, res)
+    if (segs.length === 4 && segs[3] === 'next-speaker' && method === 'POST') {
+      const body = await readConfigUpdate(route, sessionId)
       if (body === null) return true
       const cardId = body['cardId']
       if (cardId !== null && typeof cardId !== 'string') {
@@ -315,7 +323,7 @@ export async function handleSessionConfigRoutes(
         return true
       }
       const updated = await assetStore.updateSessionConfig(sessionId, {
-        groupConfig: { nextSpeakerCardId: cardId },
+        groupConfig: { nextSpeakerCardId: cardId?.trim() || null },
       })
       sendJson(res, 200, { group: updated.groupConfig })
       return true

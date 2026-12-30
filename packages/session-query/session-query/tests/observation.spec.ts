@@ -18,8 +18,15 @@ import type {
   SessionPersistenceStatOptions,
 } from '@deepseek-ai/dsh-session-persistence'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
+import SessionProjectionCache, { type CheckpointRecord } from '@deepseek-ai/dsh-session-projection-cache'
 import { describe, expect, it, vi } from 'vitest'
 import { SessionObservationReader } from '../src/observation.ts'
+
+declare module '@deepseek-ai/dsh-session-projection/types' {
+  interface SessionProjectionMap {
+    'observation/last-text': string
+  }
+}
 
 function header(id: string): SessionHeader {
   return { version: SESSION_FORMAT_VERSION, id: SessionId(id), createdAt: 1, isSeeded: false, cwd: '/workspace' }
@@ -742,6 +749,45 @@ describe('SessionObservationReader cold path', () => {
 })
 
 describe('SessionObservationReader cold projections', () => {
+  it('等长重写切换预备会话代次，旧租约仍保留原快照，新租约不复用旧检查点', async () => {
+    const ctx = await readerContext()
+    try {
+      await ctx.plugin(SessionProjectionRegistry)
+      const apply = vi.fn((state: string, event: SessionEvent) => {
+        const part = event.type === 'user/message' ? event.data.content[0] : undefined
+        return part?.type === 'text' ? part.text : state
+      })
+      await ctx.sessionProjections.register({
+        key: 'observation/last-text', stateVersion: 1, stateSchema: z.string(), init: () => '', apply,
+        wire: { viewSchema: z.string(), view: state => state },
+      })
+      const meta = header('cold-equal-rewrite')
+      const record: CheckpointRecord = {
+        identity: { formatVersion: meta.version, createdAt: meta.createdAt, cwd: meta.cwd },
+        rows: { 'observation/last-text': { ver: 1, seq: SessionSeq(0), val: '旧消息' } },
+      }
+      // 模拟日志已替换但 KV 删除未提交；两次观察看到相同的旧记录。
+      const table = new Map([[meta.id, record]])
+      ctx.provide('storageDomain', { open: async () => ({ table: () => table, close: async () => {} }) } as never)
+      await ctx.plugin(SessionProjectionCache, { writeEveryEvents: 100, writeIntervalMs: 60_000 })
+      const store = new Map([[meta.id, { header: meta, events: [messageEvent(0, '旧消息')], revision: 'r1' }]])
+      ctx.provide('sessionPersistence', stubPersistence(store, { stat: 0, open: 0, read: 0 }))
+      const reader = new SessionObservationReader(ctx)
+      using previous = await reader.read(meta.id)
+      expect(apply).not.toHaveBeenCalled()
+      const rewritten = { ...meta, truncationGeneration: 1 }
+      store.set(meta.id, { header: rewritten, events: [messageEvent(0, '新消息')], revision: 'r2' })
+      using current = await reader.read(meta.id)
+      expect(current.header).toEqual(rewritten)
+      expect(current.cursor).toBe(previous.cursor)
+      expect(previous.projections?.values['observation/last-text']).toBe('旧消息')
+      expect(current.projections?.values['observation/last-text']).toBe('新消息')
+      expect(apply).toHaveBeenCalledOnce()
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
   it('hydrates prepared projections through the registry when no projection cache is mounted', async () => {
     const ctx = await readerContext()
     await ctx.plugin(SessionProjectionRegistry)

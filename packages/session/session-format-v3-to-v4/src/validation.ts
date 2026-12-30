@@ -1,8 +1,12 @@
 /** Native V4 metadata and generation-owned relationship validation. */
 
 import { isAbsolute } from 'node:path'
-import { SessionFormatError, SessionFormatUnsupportedMigrationError, isSessionFormatJsonObject, sessionFormatCount } from '@deepseek-ai/dsh-session-format'
-import type { SessionFormatArtifact, SessionFormatEvent, SessionFormatJsonObject, SessionFormatJsonValue } from '@deepseek-ai/dsh-session-format'
+import {
+  SessionFormatError, SessionFormatUnsupportedMigrationError, isSessionFormatJsonObject, sessionFormatCount,
+} from '@deepseek-ai/dsh-session-format'
+import type {
+  SessionFormatArtifact, SessionFormatEvent, SessionFormatJsonObject, SessionFormatJsonValue,
+} from '@deepseek-ai/dsh-session-format'
 import { assertV4DeveloperData } from './developer.ts'
 import { assertV4LifecycleRelationships } from './relationships.ts'
 import { assertV4MessageSources } from './message-sources.ts'
@@ -13,13 +17,25 @@ import { assertV4ForkResult } from './fork-result.ts'
 import { assertV4ToolResultMessage } from './tool-role.ts'
 
 /**
+ * 校验 V4 物理头和逻辑头中显式写入的截断代次。
+ * @param value - 头中存在的 truncationGeneration 字段值。
+ * @returns 已校验的正安全整数。
+ */
+export function validateTruncationGeneration(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1 || Object.is(value, -0)) {
+    throw new SessionFormatError('V4 会话头的 truncationGeneration 必须是正安全整数')
+  }
+  return value
+}
+
+/**
  * Validate the exact native V4 logical header.
  * @param header - decoded or otherwise untrusted V4 Session header candidate.
  */
 export function assertReleasedV4Header(header: unknown): void {
   if (!isSessionFormatJsonObject(header) || header['version'] !== 4) throw new SessionFormatError('expected format v4 header')
   const required = ['version', 'id', 'createdAt', 'isSeeded', 'delegationDepth']
-  const allowed = new Set([...required, 'cwd', 'parentSession', 'origin', 'agentPreset'])
+  const allowed = new Set([...required, 'cwd', 'parentSession', 'origin', 'agentPreset', 'truncationGeneration'])
   const missing = required.find(key => !Object.hasOwn(header, key))
   const unexpected = Object.keys(header).find(key => !allowed.has(key))
   if (missing !== undefined) throw new SessionFormatError(`format v4 header lacks required field ${missing}`)
@@ -27,6 +43,7 @@ export function assertReleasedV4Header(header: unknown): void {
   if (typeof header.id !== 'string') throw new SessionFormatError('format v4 header id must be a string')
   sessionFormatCount(header.createdAt, 'format v4 header createdAt')
   sessionFormatCount(header.delegationDepth, 'format v4 header delegationDepth')
+  if (Object.hasOwn(header, 'truncationGeneration')) validateTruncationGeneration(header.truncationGeneration)
   if (typeof header.isSeeded !== 'boolean') throw new SessionFormatError('format v4 header isSeeded must be boolean')
   if (header.cwd !== undefined && (typeof header.cwd !== 'string' || !isAbsolute(header.cwd))) {
     throw new SessionFormatError('format v4 header cwd must be absolute')
@@ -90,7 +107,9 @@ export function validateDeliveryAccepted(event: SessionFormatEvent, currentVersi
   if (event.type !== 'session-log-deepseek/delivery-accepted') return undefined
   const data = event.data
   if (!isSessionFormatJsonObject(data)) throw new SessionFormatError('delivery-accepted data must be an object')
-  const version = sessionFormatCount(data['sessionFormatVersion'] === undefined ? 0 : data['sessionFormatVersion'], 'delivery sessionFormatVersion')
+  const version = sessionFormatCount(
+    data['sessionFormatVersion'] === undefined ? 0 : data['sessionFormatVersion'], 'delivery sessionFormatVersion',
+  )
   if (version !== currentVersion) return undefined
   const throughSeq = sessionFormatCount(data['throughSeq'], 'delivery throughSeq')
   if (throughSeq >= event.seq) throw new SessionFormatError('delivery throughSeq must precede its marker')

@@ -508,8 +508,18 @@ export async function getSessionConfigInDir(
   return readJsonSafe<TavernSessionConfigRecord>(join(dirs.sessionConfigs, `${safeId(sessionId)}.json`))
 }
 
+const DEFAULT_AUTHORS_NOTE: TavernAuthorsNote = {
+  content: '',
+  enabled: false,
+  depth: 4,
+  role: 'system',
+  interval: 1,
+  position: 'in_chat',
+  updatedAt: 0,
+}
+
 /**
- * Merge a partial update into a session's persisted configuration record.
+ * 局部更新会话配置。作者注默认关闭，省略 enabled 时保留已有开关。
  * @param dirs - Directories backing the session assets.
  * @param fileLocks - Per-path read-modify-write queue.
  * @param sessionId - Session identifier used to derive the file stem.
@@ -530,15 +540,7 @@ export async function updateSessionConfigInDir(
     if (patch.authorsNote === null) {
       nextNote = undefined
     } else if (patch.authorsNote !== undefined) {
-      const baseNote: TavernAuthorsNote = existing?.authorsNote ?? {
-        content: '',
-        enabled: true,
-        depth: 4,
-        role: 'system',
-        interval: 1,
-        position: 'in_chat',
-        updatedAt: now,
-      }
+      const baseNote = existing?.authorsNote ?? DEFAULT_AUTHORS_NOTE
       const rawDepth = patch.authorsNote.depth ?? baseNote.depth
       const rawInterval = patch.authorsNote.interval ?? baseNote.interval
       const rawRole = patch.authorsNote.role ?? baseNote.role

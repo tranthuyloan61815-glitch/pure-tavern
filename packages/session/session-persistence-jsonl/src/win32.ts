@@ -14,6 +14,8 @@
 import { createHash } from 'node:crypto'
 import { mkdtemp, rm, stat } from 'node:fs/promises'
 import { join, parse, resolve, toNamespacedPath } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import type { JsonlPhysicalIdentity } from './generation.ts'
 
 type MoveFileExW = (existing: string, replacement: string, flags: number) => number
 type CreateSemaphoreW = (security: null, initial: number, maximum: number, name: string) => number
@@ -48,6 +50,7 @@ const ERROR_SHARING_VIOLATION = 32
 const ERROR_FILE_EXISTS = 80
 const ERROR_INVALID_NAME = 123
 const ERROR_ALREADY_EXISTS = 183
+const REPLACE_RETRY_MS = [10, 30, 90] as const
 
 let bindings: Win32Bindings | undefined
 
@@ -138,18 +141,54 @@ export async function publishNewFileWin32(existing: string, replacement: string)
   if (ok === 0) throw win32Error('MoveFileExW', api.getLastError(), existing, replacement)
 }
 
+function retryableReplaceError(error: unknown): boolean {
+  const failure = error as Partial<Win32ErrnoException> | null
+  return failure?.code === 'EBUSY' || failure?.code === 'EPERM'
+    || (failure?.code === 'EACCES' && failure.win32Code === ERROR_ACCESS_DENIED)
+}
+
 /**
- * 在 Windows 上使用 `MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH` 将已落盘同步的临时文件
- * 原子覆盖替换到目标日志路径（保证崩溃安全并直写磁盘，不做跨卷复制回退）。
+ * 在调用方的写锁内原子替换已存在的日志。仅重试临时共享冲突，目标改变即停止。
+ * @param existing - 已同步并关闭的同目录临时文件。
+ * @param replacement - 原日志路径。
+ * @param expected - 构建候选日志时的物理标识，默认取首次尝试前的标识。
+ * @param signal - 替换前或重试等待期间可取消。
  */
-export async function replaceFileWin32(existing: string, replacement: string): Promise<void> {
+export async function replaceFileWin32(
+  existing: string,
+  replacement: string,
+  expected?: JsonlPhysicalIdentity,
+  signal?: AbortSignal,
+): Promise<void> {
+  signal?.throwIfAborted()
   const api = await win32()
-  const ok = api.moveFileExW(
-    toNamespacedPath(existing),
-    toNamespacedPath(replacement),
-    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-  )
-  if (ok === 0) throw win32Error('MoveFileExW', api.getLastError(), existing, replacement)
+  const from = toNamespacedPath(existing)
+  const to = toNamespacedPath(replacement)
+  for (let attempt = 0; ; attempt += 1) {
+    signal?.throwIfAborted()
+    const current = await stat(to, { bigint: true })
+    signal?.throwIfAborted()
+    expected ??= current
+    if (current.dev !== expected.dev || current.ino !== expected.ino || current.size !== expected.size
+      || current.mtimeNs !== expected.mtimeNs || current.ctimeNs !== expected.ctimeNs) {
+      throw new Error('替换前目标日志已改变，请重新打开会话。')
+    }
+    try {
+      const ok = api.moveFileExW(from, to, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)
+      if (ok === 0) throw win32Error('MoveFileExW', api.getLastError(), existing, replacement)
+      return
+    } catch (error) {
+      const wait = REPLACE_RETRY_MS[attempt]
+      if (wait === undefined || !retryableReplaceError(error)) throw error
+      try {
+        await delay(wait, undefined, { signal })
+      } catch (delayError) {
+        // 定时器用 AbortError 包住取消原因，调用方需要收到原来的取消原因。
+        signal?.throwIfAborted()
+        throw delayError
+      }
+    }
+  }
 }
 
 /**

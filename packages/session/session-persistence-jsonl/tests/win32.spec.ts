@@ -11,10 +11,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 const MOVEFILE_WRITE_THROUGH = 0x00000008
+const MOVEFILE_REPLACE_EXISTING = 0x00000001
 const ERROR_FILE_NOT_FOUND = 2
 const ERROR_PATH_NOT_FOUND = 3
 const ERROR_ACCESS_DENIED = 5
 const ERROR_NOT_SAME_DEVICE = 17
+const ERROR_SHARING_VIOLATION = 32
 const ERROR_FILE_EXISTS = 80
 const ERROR_INVALID_NAME = 123
 const ERROR_ALREADY_EXISTS = 183
@@ -94,8 +96,113 @@ afterEach(async () => {
   vi.doUnmock('koffi')
   vi.doUnmock('node:fs/promises')
   vi.doUnmock('node:path')
+  vi.doUnmock('node:timers/promises')
   vi.resetModules()
   for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true })
+})
+
+describe('Windows 日志替换', () => {
+  async function stage() {
+    const root = await tempRoot()
+    const path = join(root, 'session.jsonl')
+    const tmp = join(root, 'candidate.tmp')
+    await writeFile(path, '原始日志')
+    await writeFile(tmp, '完整新日志')
+    const waits: number[] = []
+    vi.doMock('node:timers/promises', () => ({
+      setTimeout: async (ms: number) => { waits.push(ms) },
+    }))
+    return { path, tmp, waits }
+  }
+
+  it('只在共享冲突、原生拒绝访问和包装层 EPERM 后按上限重试', async () => {
+    const { path, tmp, waits } = await stage()
+    let calls = 0
+    const { replaceFileWin32 } = await importWithMove((from, to, flags, setLastError) => {
+      expect(flags).toBe(MOVEFILE_WRITE_THROUGH | MOVEFILE_REPLACE_EXISTING)
+      expect(readFileSync(path, 'utf8')).toBe('原始日志')
+      calls += 1
+      if (calls === 3) throw Object.assign(new Error('文件暂时被占用'), { code: 'EPERM' })
+      if (calls === 4) {
+        renameSync(stripNamespace(from), stripNamespace(to))
+        return 1
+      }
+      setLastError(calls === 1 ? ERROR_SHARING_VIOLATION : ERROR_ACCESS_DENIED)
+      return 0
+    })
+    await replaceFileWin32(tmp, path)
+    expect(waits).toEqual([10, 30, 90])
+    expect(readFileSync(path, 'utf8')).toBe('完整新日志')
+    expect(existsSync(tmp)).toBe(false)
+  })
+
+  it.each([
+    [ERROR_SHARING_VIOLATION, 'EBUSY', 4],
+    [ERROR_ACCESS_DENIED, 'EACCES', 4],
+    [ERROR_NOT_SAME_DEVICE, 'EXDEV', 1],
+    [ERROR_FILE_NOT_FOUND, 'ENOENT', 1],
+    [ERROR_PATH_NOT_FOUND, 'ENOENT', 1],
+  ] as const)('遇到原生错误 %i 时返回 %s，最多尝试 %i 次', async (win32Code, code, attempts) => {
+    const { path, tmp, waits } = await stage()
+    const move = vi.fn<MoveFileExW>((_from, _to, _flags, setLastError) => {
+      setLastError(win32Code)
+      return 0
+    })
+    const { replaceFileWin32 } = await importWithMove(move)
+    await expect(replaceFileWin32(tmp, path)).rejects.toMatchObject({ win32Code, code })
+    expect(move).toHaveBeenCalledTimes(attempts)
+    expect(waits).toEqual(attempts === 1 ? [] : [10, 30, 90])
+    expect(readFileSync(path, 'utf8')).toBe('原始日志')
+  })
+
+  it('没有明确原生错误码的 EACCES 不重试，首次发布也不重试', async () => {
+    const { path, tmp, waits } = await stage()
+    const denied = Object.assign(new Error('拒绝访问'), { code: 'EACCES' })
+    const { replaceFileWin32, publishNewFileWin32 } = await importWithMove((_from, _to, flags, setLastError) => {
+      if (flags !== MOVEFILE_WRITE_THROUGH) throw denied
+      setLastError(ERROR_SHARING_VIOLATION)
+      return 0
+    })
+    await expect(replaceFileWin32(tmp, path)).rejects.toBe(denied)
+    await expect(publishNewFileWin32(tmp, path)).rejects.toMatchObject({ code: 'EBUSY' })
+    expect(waits).toEqual([])
+  })
+
+  it('等待期间取消时保留取消原因，停止替换且不动原文件', async () => {
+    const { path, tmp } = await stage()
+    const controller = new AbortController()
+    const reason = new Error('取消会话重写')
+    const wait = vi.fn(async (_ms: number, _value: undefined, options: { signal: AbortSignal }) => {
+      expect(options.signal).toBe(controller.signal)
+      controller.abort(reason)
+      throw new DOMException('已取消', 'AbortError')
+    })
+    vi.doMock('node:timers/promises', () => ({ setTimeout: wait }))
+    const move = vi.fn<MoveFileExW>((_from, _to, _flags, setLastError) => {
+      setLastError(ERROR_SHARING_VIOLATION)
+      return 0
+    })
+    const { replaceFileWin32 } = await importWithMove(move)
+    await expect(replaceFileWin32(tmp, path, undefined, controller.signal)).rejects.toBe(reason)
+    expect(move).toHaveBeenCalledOnce()
+    expect(wait).toHaveBeenCalledExactlyOnceWith(10, undefined, { signal: controller.signal })
+    expect(readFileSync(path, 'utf8')).toBe('原始日志')
+  })
+
+  it('等待期间目标已被等长文件替换时停止重试', async () => {
+    const { path, tmp, waits } = await stage()
+    const move = vi.fn<MoveFileExW>((_from, _to, _flags, setLastError) => {
+      writeFileSync(path + '.other', '别的日志')
+      renameSync(path + '.other', path)
+      setLastError(ERROR_SHARING_VIOLATION)
+      return 0
+    })
+    const { replaceFileWin32 } = await importWithMove(move)
+    await expect(replaceFileWin32(tmp, path)).rejects.toThrow('目标日志已改变')
+    expect(move).toHaveBeenCalledOnce()
+    expect(waits).toEqual([10])
+    expect(readFileSync(path, 'utf8')).toBe('别的日志')
+  })
 })
 
 describe('Windows durable namespace helpers', () => {

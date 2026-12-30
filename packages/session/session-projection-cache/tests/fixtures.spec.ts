@@ -32,7 +32,7 @@ import {
   apply as storageDomainApply, Config as storageDomainConfig, inject as storageDomainInject, name as storageDomainName,
 } from '@deepseek-ai/dsh-storage-domain'
 import SessionProjectionCache from '../src/index.ts'
-import { checkpointRow, projectionCacheDomainSpec } from '../src/spec.ts'
+import { checkpointIdentity, checkpointRow, projectionCacheDomainSpec } from '../src/spec.ts'
 
 // Declarations must match the shipped title unit's exactly (the repo-wide
 // compile face sees both).
@@ -99,7 +99,9 @@ async function storageHarness(root: string) {
   contexts.push(ctx)
   await ctx.plugin(Storage)
   await ctx.plugin({ name: storageJsonName, inject: storageJsonInject, apply: storageJsonApply, Config: storageJsonConfig }, { root })
-  await ctx.plugin({ name: storageDomainName, inject: storageDomainInject, apply: storageDomainApply, Config: storageDomainConfig }, { backend: 'json' })
+  await ctx.plugin({
+    name: storageDomainName, inject: storageDomainInject, apply: storageDomainApply, Config: storageDomainConfig,
+  }, { backend: 'json' })
   return ctx
 }
 
@@ -134,6 +136,7 @@ async function assertRewrite(ctx: Context, root: string, id: SessionId): Promise
   expect(doc.version).toBe(projectionCacheDomainSpec.version)
   expect(doc.record.identity).toMatchObject({
     formatVersion: SESSION_FORMAT_VERSION,
+    truncationGeneration: 0,
     isSeeded: false,
     inheritedEventCount: 0,
   })
@@ -166,7 +169,7 @@ describe('checkpoint JSON preservation', () => {
     expect(JSON.stringify(restored)).toBe(JSON.stringify(rewritten))
     expect(JSON.stringify(restored.rows)).toBe(JSON.stringify(archived.record.rows))
     const onDisk = JSON.parse(await readFile(join(root, projectionCacheDomainSpec.name, 'sessions', `${id}.json`), 'utf8')) as FixtureDoc
-    expect(onDisk.version).toBe(7)
+    expect(onDisk.version).toBe(8)
     expect(JSON.stringify(onDisk.record.rows)).toBe(JSON.stringify(archived.record.rows))
   })
 
@@ -184,12 +187,36 @@ describe('checkpoint JSON preservation', () => {
     for (const val of [cyclic, { nested: { value: undefined } }, [undefined], [, 'hole'], { negativeZero: -0 }]) {
       expect(() => checkpointRow.parse({ ver: 1, seq: 0, val })).toThrow()
     }
-    const val = JSON.parse('{"__proto__":{"saved":true},"constructor":{"saved":false},"nested":{"__proto__":[null,true,4,"text"]}}') as Record<string, unknown>
+    const val = JSON.parse(
+      '{"__proto__":{"saved":true},"constructor":{"saved":false},"nested":{"__proto__":[null,true,4,"text"]}}',
+    ) as Record<string, unknown>
     expect(checkpointRow.parse({ ver: 1, seq: 0, val }).val).toBe(val)
   })
 })
 
 describe('archived version recovery', () => {
+  it.each([null, -1, 0.5, '1', Number.MAX_SAFE_INTEGER + 1])('拒绝无效的持久化截断代次 %j', (truncationGeneration) => {
+    expect(checkpointIdentity.safeParse({ createdAt: 1, truncationGeneration }).success).toBe(false)
+  })
+
+  it.each([SESSION_FORMAT_VERSION, SESSION_FORMAT_VERSION - 1])('v7 缺少代次的会话格式 %i 只为第 0 代提供标题', async (formatVersion) => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-projcache-v7-'))
+    const id = SessionId('legacy-generation')
+    const path = join(root, projectionCacheDomainSpec.name, 'sessions', `${id}.json`)
+    await mkdir(dirname(path), { recursive: true })
+    const identity = { formatVersion, createdAt: 42, isSeeded: false, inheritedEventCount: 0 }
+    const rows = { title: { ver: 1, seq: 0, val: '旧标题' } }
+    await writeFile(path, JSON.stringify({ version: 7, record: { identity, rows } }))
+    const { cache } = await harness(root)
+    const original = headerFor(id, identity)
+    const current = { ...original, truncationGeneration: 1 }
+    const title = { asOfSeq: 0, values: { title: '旧标题' } }
+    expect(cache.cachedSnapshot(original)).toEqual(formatVersion === SESSION_FORMAT_VERSION ? title : undefined)
+    expect(cache.cachedPredecessorTitle(original)).toEqual(formatVersion === SESSION_FORMAT_VERSION ? undefined : title)
+    expect(cache.cachedSnapshot(current)).toBeUndefined()
+    expect(cache.cachedPredecessorTitle(current)).toBeUndefined()
+  })
+
   it('recovers the v3 whole-unit archive through the legacy bootstrap', async () => {
     const root = await mkdtemp(join(tmpdir(), 'dsh-projcache-fx-'))
     await cp(join(FIXTURES, 'v3-single-unit.json'), join(root, `${projectionCacheDomainSpec.name}.json`))
@@ -318,7 +345,9 @@ describe('archived version recovery', () => {
     contexts.push(ctx)
     await ctx.plugin(Storage)
     await ctx.plugin({ name: storageJsonName, inject: storageJsonInject, apply: storageJsonApply, Config: storageJsonConfig }, { root })
-    await ctx.plugin({ name: storageDomainName, inject: storageDomainInject, apply: storageDomainApply, Config: storageDomainConfig }, { backend: 'json' })
+    await ctx.plugin({
+      name: storageDomainName, inject: storageDomainInject, apply: storageDomainApply, Config: storageDomainConfig,
+    }, { backend: 'json' })
     await ctx.plugin(SessionStore)
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.sessionProjections.register(titleUnit)

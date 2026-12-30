@@ -250,13 +250,8 @@ The persisted projection cache service. Opens the `session_projcache` domain at 
 
 ```ts cordis-catalog
 /**
- * The zero-I/O listing read: whole values viewed straight from the stored
- * rows (version-matching keys only) of the record bound to the caller's
- * lifecycle. The header is the only identity witness a listing holds, so
- * this face matches the lifecycle identity (`formatVersion`, `createdAt`,
- * `cwd`, `isSeeded`) and not the inherited cut: within one format
- * generation the cut is fixed at fork time, so it distinguishes no
- * lifecycle the other fields do not, and a viewed value never seeds a fold.
+ * 列表只读内存中的检查点，校验会话格式、创建时间、工作目录、继承标记和截断代次。
+ * 同一代次的继承边界固定，列表也不会用展示值继续折叠，因此无需读取日志核对继承长度。
  * The view is as stale as the last durable checkpoint but never wrong and
  * never from an unrelated log. Its `asOfSeq` is the lowest watermark among
  * the served rows: the stored record's own position, which the header
@@ -299,13 +294,9 @@ cachedPredecessorTitle(meta: SessionHeader): ProjectionSnapshot | undefined
 hydratePrepared( session: Session, events: readonly SessionEvent[], ): ProjectionSnapshot
 
 /**
- * Durably checkpoint one live session NOW (all mandatory points call
- * this; tests and carriers may too). The registry cut is snapshotted at
- * this boundary (states are live references), then the session's record is
- * replaced on the domain's write chain. NOT fail-soft — callers on the
- * fail-soft paths contain it.
- * @param session - the live session to checkpoint.
- * @returns resolution after durability and event emission.
+ * 取样时固定会话代次和投影值。日志刷盘后才提交检查点，已失效或被新代次取代的写入直接丢弃。
+ * @param session - 要保存检查点的会话。
+ * @returns 写入完成或过期时结束；刷盘或写入失败时拒绝，由调用方处理。
  */
 async write(session: Session): Promise<void>
 
@@ -325,7 +316,7 @@ async write(session: Session): Promise<void>
 coldSnapshot( meta: SessionHeader, inheritedEventCount: SessionLogOffset, events: readonly SessionEvent[], ): ProjectionSnapshot
 
 /**
- * 清理指定会话的已持久化检查点缓存（在物理截断或回滚重建前调用），防止旧高位序列污染重放。
+ * 截断后取消尚未入队的旧写入，再按 KV 队列顺序清理已提交和已入队的检查点。
  * @param id - 要清理检查点缓存的会话标识。
  */
 async invalidate(id: SessionId): Promise<void>

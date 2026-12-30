@@ -34,6 +34,7 @@ export {
   SessionPersistenceCorruptionError,
   SessionPersistenceNotFoundError,
   SessionReadOnlyError,
+  SessionRewriteUncertainError,
   SessionTruncationConflictError,
   sessionFormatVersionRefusal,
 } from './errors.ts'

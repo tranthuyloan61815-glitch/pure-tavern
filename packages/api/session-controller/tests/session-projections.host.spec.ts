@@ -157,7 +157,9 @@ function seedMessages(session: Session, count: number): void {
   }
 }
 
-const remote = async (ctx: Context) => await createSessionTestRemote(ctx, { defaultModelSelection: () => ({ provider: 'p', model: 'm' }), cwd: '/tmp' })
+const remote = async (ctx: Context) => await createSessionTestRemote(ctx, {
+  defaultModelSelection: () => ({ provider: 'p', model: 'm' }), cwd: '/tmp',
+})
 
 describe('session.history projections block', () => {
   it('keeps the v0 numeric seed cut on the wire while logical headers expose only lineage', async () => {
@@ -587,6 +589,52 @@ describe('session.list projections column', () => {
     expect(seenKeys).toBe(ctx.sessionProjections.summaryKeys())
   })
 
+  it.each([SESSION_FORMAT_VERSION, SESSION_FORMAT_VERSION - 1])('格式 %i 的旧标题在等长重写后不再出现在列表和历史中', async (formatVersion) => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-api-projcache-'))
+    const ctx = new Context()
+    try {
+      await ctx.plugin(Storage)
+      await ctx.plugin(StorageJson, { root })
+      await ctx.plugin(StorageDomain, { backend: 'json' })
+      await ctx.plugin(SessionStore)
+      await ctx.plugin(SessionProjectionRegistry)
+      await ctx.plugin(AgentRegistry)
+      await ctx.sessionProjections.register(titleProjectionDefinition)
+      const id = SessionId('cold-title-rewritten')
+      let meta: SessionHeader = { id, version: SESSION_FORMAT_VERSION, createdAt: 5, cwd: '/workspace', isSeeded: false }
+      const domain = await ctx.storageDomain.open(projectionCacheDomainSpec)
+      await domain.table('sessions').put(id, {
+        identity: { formatVersion, createdAt: meta.createdAt, cwd: meta.cwd, isSeeded: false, inheritedEventCount: SessionLogOffset(0) },
+        rows: { title: { ver: 1, seq: SessionSeq(0), val: '回滚前' } },
+      })
+      await domain.close()
+      await ctx.plugin(SessionProjectionCache, { writeEveryEvents: 100, writeIntervalMs: 60_000 })
+      const events: SessionEvent[] = [{
+        type: 'session/title', seq: SessionSeq(0), time: 6, data: { title: '回滚后', messageSeqs: [], source: { kind: 'user' } },
+      }]
+      const inspect = vi.fn(async () => ({ meta, events }))
+      ctx.provide('sessionPersistence', testSessionPersistence(ctx, { list: async () => [meta], inspect }) as never)
+      const gateway = await remote(ctx)
+      const listed = async () => {
+        const response = await gateway.list({})
+        if (!response.ok) throw new Error('会话列表请求失败')
+        expect(response.value.items).toHaveLength(1)
+        return response.value.items[0]?.projections
+      }
+      expect((await listed())?.values.title).toBe('回滚前')
+      // 模拟日志替换成功、KV 删除前进程中断，原检查点仍在缓存域中。
+      meta = { ...meta, truncationGeneration: 1 }
+      expect(await listed()).toBeUndefined()
+      expect(inspect).not.toHaveBeenCalled()
+      const snapshot = await opening(gateway, id)
+      expect(snapshot.projections).toMatchObject({ asOfSeq: 0, values: { title: '回滚后' } })
+      expect(inspect).toHaveBeenCalledOnce()
+    } finally {
+      await ctx.fiber.dispose()
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   it('keeps persisted host-only state out of a cold session.list response', async () => {
     const root = await mkdtemp(join(tmpdir(), 'dsh-api-projcache-'))
     const ctx = new Context()
@@ -765,7 +813,9 @@ describe('Session control projection frames', () => {
     const frames: SessionControlFrame[] = []
     for await (const frame of iterable) {
       frames.push(frame)
-      if (frames.filter(candidate => candidate.type === 'projection' && candidate.changes.some(change => keys.includes(change.key))).length >= count) abort.abort()
+      const matches = frames.filter(candidate =>
+        candidate.type === 'projection' && candidate.changes.some(change => keys.includes(change.key)))
+      if (matches.length >= count) abort.abort()
     }
     return frames
   }

@@ -134,6 +134,8 @@ export interface SessionHeader {
    * would replay history the model can no longer act on.
    */
   readonly agentPreset?: string
+  /** 会话日志的截断代次。省略表示第 0 代，显式值必须是正安全整数。 */
+  readonly truncationGeneration?: number
 }
 
 /**

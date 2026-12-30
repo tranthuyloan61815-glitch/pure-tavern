@@ -1,7 +1,11 @@
-import { SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
+import { Context } from '@deepseek-ai/cordis'
+import { SESSION_FORMAT_VERSION, SessionLogOffset, SessionSeq, type SessionEvent, type SessionId } from '@deepseek-ai/dsh-session'
+import { SessionRewriteUncertainError, SessionTruncationConflictError } from '@deepseek-ai/dsh-session-persistence'
+import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createHash } from 'node:crypto'
 import {
+  appendFile,
   link,
   mkdir,
   mkdtemp,
@@ -12,11 +16,11 @@ import {
   rm,
   stat,
   symlink,
+  truncate,
   writeFile,
-  type FileHandle,
 } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { basename, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import {
   JsonlGenerationSourceChangedError,
@@ -28,9 +32,10 @@ import {
   type JsonlGenerationFormatAdapter,
   type PrepareJsonlMigrationOptions,
 } from '../src/generation.ts'
-import { createJsonlGenerationTestRuntime } from '../src/testing/generation.ts'
+import { createJsonlGenerationTestRuntime, createRacingReadRuntime } from '../src/testing/generation.ts'
 import { compressZstdFrame, decompressZstdFrame, scanZstdFrames } from '../src/zstd.ts'
-import type { JsonlCompression } from '../src/format.ts'
+import { logPath, scanLog, type JsonlCompression } from '../src/format.ts'
+import { meta } from '../../session-persistence/tests/contract.ts'
 import { createSessionFormatCatalogWithChildren, sessionFormatCatalog } from '@deepseek-ai/dsh-session-format-catalog'
 import type {
   SessionFormatArtifact,
@@ -86,6 +91,188 @@ function header(version: number, id = 'generation-test'): Record<string, unknown
 
 const event0 = { type: 'turn/start', seq: 0, time: 2, data: { turn: 1 } }
 const event1 = { type: 'turn/end', seq: 1, time: 3, data: { turn: 1, reason: { kind: 'completed' } } }
+
+function firstTurn(time: number): SessionEvent {
+  return { type: 'turn/start', seq: SessionSeq(0), time, data: { turn: 1 } }
+}
+
+async function withBackend(root: string, compression: JsonlCompression, run: (ctx: Context) => Promise<void>): Promise<void> {
+  const ctx = new Context()
+  try {
+    await ctx.plugin(JsonlSessionPersistence, { root, compression })
+    await run(ctx)
+  } finally {
+    await ctx.fiber.dispose()
+  }
+}
+
+describe('JSONL 原子重写', () => {
+  it.each(['none', 'zstd'] as const)('%s 首次重写、等长替换、重挂载和截断沿用磁盘代次', async (compression) => {
+    const root = await tempRoot()
+    const input = meta('rewrite-roundtrip', root)
+    await withBackend(root, compression, async ({ sessionPersistence: backend }) => {
+      const writer = await backend.create(input)
+      expect(await writer.rewriteFrom?.(0, [firstTurn(1)], { expectedGeneration: 0 })).toEqual({
+        generation: 1, retainedCount: 1,
+      })
+      const reader = await backend.open(input.id, 'read')
+      expect((await reader.read()).events).toEqual([firstTurn(1)])
+      expect(await writer.rewriteFrom?.(0, [firstTurn(2)], { expectedGeneration: 1 })).toEqual({
+        generation: 2, retainedCount: 1,
+      })
+      expect((await reader.read()).events).toEqual([firstTurn(2)])
+      expect(reader.header.truncationGeneration).toBe(2)
+      await reader.close()
+      await writer.close()
+    })
+    await withBackend(root, compression, async ({ sessionPersistence: backend }) => {
+      expect((await backend.stat(input.id))?.header.truncationGeneration).toBe(2)
+      expect((await backend.list())[0]?.header.truncationGeneration).toBe(2)
+      const writer = await backend.open(input.id, 'write')
+      expect(writer.generation).toBe(2)
+      expect((await writer.read()).events).toEqual([firstTurn(2)])
+      await expect(writer.truncateTo?.(0, { expectedGeneration: 1 })).rejects.toBeInstanceOf(SessionTruncationConflictError)
+      expect(await writer.truncateTo?.(0, { expectedGeneration: 2 })).toEqual({ generation: 3, retainedCount: 0 })
+      await writer.close()
+      const reader = await backend.open(input.id, 'read')
+      expect(reader.header.truncationGeneration).toBe(3)
+      expect((await reader.read()).events).toEqual([])
+      await reader.close()
+    })
+  })
+
+  it.each(['none', 'zstd'] as const)('%s 拒绝回合关系无效的候选日志，保存原文件并允许重试', async (compression) => {
+    const root = await tempRoot()
+    const input = meta('rewrite-validation', root)
+    const path = logPath(root, root, input.id, compression)
+    await withBackend(root, compression, async ({ sessionPersistence: backend }) => {
+      const storage = backend as typeof backend & {
+        readStoredHeaderGeneration(path: string, expectedId: SessionId, signal?: AbortSignal): Promise<number>
+      }
+      const writer = await backend.create(input)
+      await writer.append([firstTurn(1)])
+      const before = await readFile(path)
+      expect(await storage.readStoredHeaderGeneration(path, input.id)).toBe(0)
+      const invalid: SessionEvent = { type: 'turn/start', seq: SessionSeq(0), time: 2, data: { turn: 2 } }
+      await expect(writer.rewriteFrom!(0, [invalid])).rejects.toThrow(/turn\/start/)
+      expect(await readFile(path)).toEqual(before)
+      expect(writer.generation).toBe(0)
+      await writer.rewriteFrom!(0, [firstTurn(2)], { expectedGeneration: 0 })
+      expect(await storage.readStoredHeaderGeneration(path, input.id)).toBe(1)
+      expect((await writer.read()).events).toEqual([firstTurn(2)])
+      await writer.close()
+    })
+  })
+
+  it.each(['none', 'zstd'] as const)('%s 列举期间发生替换时，旧头部与原文件版本和大小一起返回', async (compression) => {
+    const root = await tempRoot()
+    const input = meta('rewrite-list', root)
+    await withBackend(root, compression, async ({ sessionPersistence: backend }) => {
+      const writer = await backend.create(input)
+      await writer.append([firstTurn(1)])
+      const before = await backend.stat(input.id)
+      const storage = backend as typeof backend & { listArtifacts(signal?: AbortSignal): Promise<unknown[]> }
+      const list = storage.listArtifacts.bind(storage)
+      vi.spyOn(storage, 'listArtifacts').mockImplementationOnce(async (signal) => {
+        const artifacts = await list(signal)
+        await writer.truncateTo!(0)
+        return artifacts
+      })
+      expect(await backend.list()).toEqual([before])
+      const after = await backend.stat(input.id)
+      expect(after?.header.truncationGeneration).toBe(1)
+      expect(after?.revision).not.toBe(before?.revision)
+      expect(await backend.list()).toEqual([after])
+      await writer.close()
+    })
+  })
+
+  it('替换后目录同步失败时报告目标代次并保留已发布的完整日志', async () => {
+    const root = await tempRoot()
+    const input = meta('rewrite-sync', root)
+    const path = logPath(root, root, input.id, 'none')
+    await withBackend(root, 'none', async ({ sessionPersistence: backend }) => {
+      const writer = await backend.create(input)
+      await writer.append([firstTurn(1)])
+      const failure = new Error('目录同步失败')
+      const storage = backend as typeof backend & { syncDirPosix(dir: string): Promise<void> }
+      const sync = vi.spyOn(storage, 'syncDirPosix').mockRejectedValueOnce(failure)
+      const result = writer.rewriteFrom!(0, [firstTurn(2)])
+      await expect(result).rejects.toBeInstanceOf(SessionRewriteUncertainError)
+      await expect(result).rejects.toMatchObject({ sessionId: input.id, targetGeneration: 1, cause: failure })
+      expect(sync).toHaveBeenCalledWith(dirname(path))
+      expect(scanLog(await readFile(path))).toMatchObject({ meta: { truncationGeneration: 1 }, events: [firstTurn(2)] })
+      expect((await readdir(dirname(path))).some(name => name.endsWith('.tmp'))).toBe(false)
+      await writer.close()
+      const reopened = await backend.open(input.id, 'write')
+      expect(reopened.generation).toBe(1)
+      expect((await reopened.read()).events).toEqual([firstTurn(2)])
+      await reopened.close()
+    })
+  })
+
+  it('保留序号零的继承标记时仍为种子日志，删去后恢复独立日志', async () => {
+    const root = await tempRoot()
+    const input = { ...meta('rewrite-seed-zero', root), isSeeded: true }
+    await withBackend(root, 'none', async ({ sessionPersistence: backend }) => {
+      const writer = await backend.create(input, { inheritedEventCount: SessionLogOffset(0) })
+      await writer.append([{ type: 'session/end-seed', seq: SessionSeq(0), time: 1, data: { inherited: true } }])
+      await writer.truncateTo!(1)
+      expect(writer.header.isSeeded).toBe(true)
+      expect(writer.inheritedEventCount).toBe(0)
+      await writer.truncateTo!(0)
+      expect(writer.header.isSeeded).toBe(false)
+      expect((await writer.read()).events).toEqual([])
+      await writer.close()
+    })
+  })
+
+  it.each([2, 222222])('重读时路径再次替换，返回已打开文件的完整内容和物理标识（时间 %i）', async (time) => {
+    const root = await tempRoot()
+    const path = join(root, 'session.jsonl')
+    const content = (generation: number, timestamp: number) =>
+      line({ ...header(SESSION_FORMAT_VERSION), truncationGeneration: generation }) + line(firstTurn(timestamp))
+    await writeFile(path, content(1, 1))
+    const pinned = join(root, 'pinned')
+    const newer = join(root, 'newer')
+    await writeFile(pinned, content(2, time))
+    await writeFile(newer, content(3, 3))
+    const id = await stat(pinned, { bigint: true })
+    const runtime = createRacingReadRuntime(() => rename(pinned, path), async () => {
+      // Windows 不允许直接覆盖仍在读取的目标；先移走该目录项，再让原路径指向新文件。
+      if (process.platform === 'win32') await rename(path, join(root, 'previous'))
+      await rename(newer, path)
+    })
+    const result = await runtime.readStable(path)
+    expect(result.identity).toMatchObject({ ino: id.ino, dev: id.dev, size: id.size })
+    expect(scanLog(result.bytes)).toMatchObject({ meta: { truncationGeneration: 2 }, events: [firstTurn(time)] })
+    expect(await readFile(path, 'utf8')).toBe(content(3, 3))
+  })
+
+  it.each(['追加', '截短'])('固定描述符长度后并发%s时，不越过原始前缀或交付残缺快照', async (operation) => {
+    const path = join(await tempRoot(), 'session.jsonl')
+    const initial = line(header(SESSION_FORMAT_VERSION))
+    const pinned = initial + line(event0)
+    await writeFile(path, initial)
+    const runtime = createRacingReadRuntime(() => appendFile(path, line(event0)), async (handle) => {
+      const getStat = handle.stat.bind(handle)
+      vi.spyOn(handle, 'stat').mockImplementationOnce(async (options) => {
+        const identity = await getStat(options)
+        if (operation === '追加') await appendFile(path, line(event1))
+        else await truncate(path, Buffer.byteLength(initial))
+        return identity
+      })
+    })
+    if (operation === '截短') {
+      await expect(runtime.readStable(path)).rejects.toBeInstanceOf(JsonlGenerationSourceChangedError)
+    } else {
+      const result = await runtime.readStable(path)
+      expect(result.bytes.toString()).toBe(pinned)
+      expect(result.identity.size).toBe(BigInt(Buffer.byteLength(pinned)))
+      expect(await readFile(path, 'utf8')).toBe(pinned + line(event1))
+    }
+  })
+})
 
 it('preserves cancellation raised while creating a child source decoder', async () => {
   const path = join(await tempRoot(), 'session.v3.jsonl')
@@ -372,9 +559,12 @@ describe('JSONL immutable generation publication', () => {
     const source = Buffer.from(line(header(2)) + events.map(line).join(''))
     await writeFile(request.sourcePath, source)
     const prepared = await prepareJsonlMigration({ ...request, verifyCurrentFile: verifier() })
+    const message: unknown = expect.objectContaining({ role: 'system', content: [] })
+    const data: unknown = expect.objectContaining({ message })
+    const system: unknown = expect.objectContaining({ type: 'system/message', seq: 2, surfaceOp: 'append', data })
     const canonical: unknown[] = [
       events[0], events[1],
-      expect.objectContaining({ type: 'system/message', seq: 2, surfaceOp: 'append', data: expect.objectContaining({ message: expect.objectContaining({ role: 'system', content: [] }) as unknown }) as unknown }) as unknown,
+      system,
       ...events.slice(2).map(event => event.seq === 3
         ? { ...event, seq: 4, surfaceOp: { op: 'replace', startSeq: 3, endSeq: 3 }, sourceEventSeqs: [3],
           data: { ...event.data as Record<string, unknown>, source: {
@@ -388,7 +578,7 @@ describe('JSONL immutable generation publication', () => {
     await prepared.publish()
     expect(await readFile(request.sourcePath)).toEqual(source)
     const written = (await readFile(request.currentPath, 'utf8')).trimEnd().split('\n')
-      .map(row => JSON.parse(row) as unknown)
+      .map((row): unknown => JSON.parse(row))
     expect(written).toEqual([header(SESSION_FORMAT_VERSION), ...canonical])
     expect((await readdir(root)).sort()).toEqual(['session.v2.jsonl', `session.v${SESSION_FORMAT_VERSION}.jsonl`])
   })
@@ -430,7 +620,7 @@ describe('JSONL immutable generation publication', () => {
     await publication
     const [writtenHeader, ...writtenEvents] = (await readFile(request.currentPath, 'utf8')).trimEnd().split('\n')
     expect(JSON.parse(writtenHeader as string)).toEqual({ ...header(SESSION_FORMAT_VERSION), isSeeded: false })
-    expect(writtenEvents.map(row => JSON.parse(row) as unknown)).toEqual([boundaryEvent, largeEvent, finalEvent])
+    expect(writtenEvents.map((row): unknown => JSON.parse(row))).toEqual([boundaryEvent, largeEvent, finalEvent])
   })
 
   it('batches exact-threshold encoded rows without retaining a final partial write', async () => {
@@ -715,13 +905,21 @@ describe('JSONL immutable generation publication', () => {
     const failed = options(failedRoot, 'zstd', streamingAdapter())
     await writeFile(failed.sourcePath, await encodeZstd(0, [event0]))
     let writes = 0
-    const failedHandle = {
-      writeFile: async () => { if (++writes > 1) throw new Error('write failed') },
-      sync: async () => {},
-      close: async () => { throw new Error('close failed') },
-    } as unknown as FileHandle
     const failedPreparation = await createJsonlGenerationTestRuntime({
-      fs: { open: async () => failedHandle },
+      fs: {
+        async open(path, flags, mode) {
+          const handle = await open(path, flags, mode)
+          const close = handle.close.bind(handle)
+          vi.spyOn(handle, 'writeFile').mockImplementation(async () => {
+            if (++writes > 1) throw new Error('写入失败')
+          })
+          vi.spyOn(handle, 'close').mockImplementation(async () => {
+            await close()
+            throw new Error('关闭失败')
+          })
+          return handle
+        },
+      },
     }).prepare({
       ...failed,
       verifyCurrentFile: vi.fn(),
@@ -1249,7 +1447,16 @@ describe('JSONL immutable generation publication', () => {
       await writeFile(request.sourcePath, source)
       if (kind === 'different') await writeFile(request.currentPath, line(header(SESSION_FORMAT_VERSION)) + line(event1))
       if (kind === 'malformed') await writeFile(request.currentPath, '{not-json}\n')
-      if (kind === 'symlink') await symlink(request.sourcePath, request.currentPath)
+      if (kind === 'symlink') {
+        if (process.platform === 'win32') {
+          // 目录联接也需由 lstat 拒绝，且不要求 Windows 的文件符号链接特权。
+          const target = join(root, 'link-target')
+          await mkdir(target)
+          await symlink(target, request.currentPath, 'junction')
+        } else {
+          await symlink(request.sourcePath, request.currentPath)
+        }
+      }
       if (kind === 'directory') await mkdir(request.currentPath)
 
       await expect(ensureJsonlGenerationCurrent(request)).rejects.toBeInstanceOf(

@@ -2,10 +2,12 @@
  * The pure-tavern command guards and failure mappings, driven directly so each
  * refusal path runs against the exact ctx and agent shape it reads.
  */
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { Session, SessionId, SessionSeq, type SessionEvent } from '@deepseek-ai/dsh-session'
-import { SessionPersistenceNotFoundError, type SessionHandle } from '@deepseek-ai/dsh-session-persistence'
+import {
+  SessionPersistenceNotFoundError, SessionRewriteUncertainError, SessionTruncationConflictError, type SessionHandle,
+} from '@deepseek-ai/dsh-session-persistence'
 import { SessionQueryError } from '@deepseek-ai/dsh-session-query'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import {
@@ -90,15 +92,16 @@ describe('truncateToFloor failure mapping', () => {
   }
 
   /** 模拟只含一条用户消息的日志，保留该消息时待读取的后缀为空。 */
-  function persistenceWith(truncateTo: SessionHandle['truncateTo']) {
+  function persistenceWith(rewriteFrom: SessionHandle['rewriteFrom']) {
     const events = [userEvent(0)]
     const read: SessionHandle['read'] = async (offset = 0, length = events.length, options) => {
       options?.signal?.throwIfAborted()
       return { eventState: 'detached', events: structuredClone(events.slice(offset, offset + length)) }
     }
-    return {
-      open: () => Promise.resolve({ read, truncateTo, close: () => Promise.resolve() }),
+    const writer = {
+      read: vi.fn(read), rewriteFrom, truncateTo: vi.fn(), append: vi.fn(), flush: vi.fn(), close: vi.fn(async () => {}),
     }
+    return { writer, open: async () => writer }
   }
 
   const request = { sessionId, retainedCount: 1 } as const
@@ -114,9 +117,96 @@ describe('truncateToFloor failure mapping', () => {
       .rejects.toThrow(/while a turn is running/)
   })
 
-  it('refuses a backend that has no atomic truncateTo', async () => {
-    await expect(executeTruncateToFloor(truncateCtx({ persistence: persistenceWith(undefined) }), agentsStub({}), request))
-      .rejects.toThrow(/does not support atomic truncateTo/)
+  it('仅支持 truncateTo 的后端在读取和写入前拒绝回溯，仍然释放写句柄', async () => {
+    const persistence = persistenceWith(undefined)
+    const rollback = executeTruncateToFloor(truncateCtx({ persistence }), agentsStub({}), request)
+    await expect(rollback).rejects.toMatchObject({ code: 'gateway/internal' })
+    await expect(rollback).rejects.toThrow(/rewriteFrom/)
+    expect(persistence.writer.read).not.toHaveBeenCalled()
+    expect(persistence.writer.truncateTo).not.toHaveBeenCalled()
+    expect(persistence.writer.append).not.toHaveBeenCalled()
+    expect(persistence.writer.flush).not.toHaveBeenCalled()
+    expect(persistence.writer.close).toHaveBeenCalledOnce()
+  })
+
+  it('仅调用一次原子替换，传递预期代次和取消信号，直接采用存储返回的长度', async () => {
+    const { signal } = new AbortController()
+    const committed = { generation: 4, retainedCount: 1 }
+    const rewriteFrom = vi.fn(async () => committed)
+    const persistence = persistenceWith(rewriteFrom)
+    const result = await executeTruncateToFloor(truncateCtx({ persistence }), agentsStub({}), {
+      ...request, expectedGeneration: 3,
+    }, signal)
+    expect(result).toEqual(committed)
+    expect(rewriteFrom).toHaveBeenCalledExactlyOnceWith(1, [], { expectedGeneration: 3, signal })
+    expect(persistence.writer.truncateTo).not.toHaveBeenCalled()
+    expect(persistence.writer.append).not.toHaveBeenCalled()
+    expect(persistence.writer.flush).not.toHaveBeenCalled()
+  })
+
+  it('代次冲突保留冲突详情和旧投影', async () => {
+    const cache = { invalidate: vi.fn() }
+    const persistence = persistenceWith(async () => { throw new SessionTruncationConflictError(sessionId, 2, 3) })
+    await expect(executeTruncateToFloor(truncateCtx({ persistence, cache }), agentsStub({}), { ...request, expectedGeneration: 2 }))
+      .rejects.toMatchObject({
+        code: 'session/truncation-conflict', details: { sessionId, expectedGeneration: 2, actualGeneration: 3 },
+      })
+    expect(cache.invalidate).not.toHaveBeenCalled()
+  })
+
+  it('替换后无法确认持久化时清除旧投影并提示重新打开核对，不重试也不自动激活', async () => {
+    const failure = new SessionRewriteUncertainError(sessionId, 3, new Error('目录同步失败'))
+    const rewriteFrom = vi.fn(async () => { throw failure })
+    const persistence = persistenceWith(rewriteFrom)
+    const cache = { invalidate: vi.fn() }
+    const resolveAgent = vi.fn()
+    await expect(executeTruncateToFloor(truncateCtx({ persistence, cache }), { resolveAgent } as never, {
+      ...request, reactivate: true,
+    })).rejects.toMatchObject({ code: 'gateway/internal', message: failure.message })
+    expect(rewriteFrom).toHaveBeenCalledOnce()
+    expect(persistence.writer.close).toHaveBeenCalledOnce()
+    expect(cache.invalidate).toHaveBeenCalledExactlyOnceWith(sessionId)
+    expect(resolveAgent).not.toHaveBeenCalled()
+  })
+
+  it.each(['清除缓存', '关闭句柄'])('替换未确认且%s失败时仍提示核对，并在释放写锁前清除旧投影', async (stage) => {
+    const uncertain = new SessionRewriteUncertainError(sessionId, 4, new Error('目录同步失败'))
+    const rewriteFrom = vi.fn(async () => { throw uncertain })
+    const persistence = persistenceWith(rewriteFrom)
+    const cache = { invalidate: vi.fn(async () => {}) }
+    const cleanup = stage === '清除缓存' ? cache.invalidate : persistence.writer.close
+    cleanup.mockRejectedValueOnce(new Error('清理失败'))
+    await expect(executeTruncateToFloor(truncateCtx({ persistence, cache }), agentsStub({}), request))
+      .rejects.toMatchObject({ code: 'gateway/internal', message: uncertain.message })
+    expect(rewriteFrom).toHaveBeenCalledOnce()
+    expect(cache.invalidate).toHaveBeenCalledExactlyOnceWith(sessionId)
+    expect(cache.invalidate).toHaveBeenCalledBefore(persistence.writer.close)
+    expect(persistence.writer.close).toHaveBeenCalledOnce()
+  })
+
+  it('已提交但关闭失败时保留提交代次提示，不重复回溯', async () => {
+    const rewriteFrom = vi.fn(async () => ({ generation: 5, retainedCount: 0 }))
+    const persistence = persistenceWith(rewriteFrom)
+    persistence.writer.close.mockRejectedValueOnce(new Error('关闭失败'))
+    const rollback = executeTruncateToFloor(truncateCtx({ persistence }), agentsStub({}), { sessionId, retainedCount: 0 })
+    await expect(rollback).rejects.toMatchObject({ code: 'gateway/internal' })
+    await expect(rollback).rejects.toThrow(/已提交.*第 5 代.*核对/)
+    expect(persistence.writer.read).not.toHaveBeenCalled()
+    expect(rewriteFrom).toHaveBeenCalledExactlyOnceWith(0, [], {})
+  })
+
+  it('提交前取消不失效旧投影，保留取消原因并关闭句柄', async () => {
+    const controller = new AbortController()
+    const cause = new Error('取消回溯')
+    const cache = { invalidate: vi.fn() }
+    const persistence = persistenceWith(async () => {
+      controller.abort(cause)
+      throw cause
+    })
+    await expect(executeTruncateToFloor(truncateCtx({ persistence, cache }), agentsStub({}), request, controller.signal))
+      .rejects.toBe(cause)
+    expect(cache.invalidate).not.toHaveBeenCalled()
+    expect(persistence.writer.close).toHaveBeenCalledOnce()
   })
 
   it('maps a missing durable row to a not-found refusal', async () => {

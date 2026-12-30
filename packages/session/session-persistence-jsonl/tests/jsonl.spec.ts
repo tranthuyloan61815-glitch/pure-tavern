@@ -8,6 +8,7 @@ import { scheduler } from 'node:timers/promises'
 import { SESSION_FORMAT_VERSION, SessionLogOffset, SessionSeq, SessionId } from '@deepseek-ai/dsh-session'
 import type { SessionEvent, SessionHeader } from '@deepseek-ai/dsh-session'
 import type { SessionPersistence } from '@deepseek-ai/dsh-session-persistence'
+import { SessionTruncationConflictError } from '@deepseek-ai/dsh-session-persistence'
 import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import {
   assertNoRetiredHeaderFields, encodeSegment, eventLines, generationLogFilename, generationLogPath,
@@ -219,12 +220,13 @@ function migrationOneTurnLog(): SessionEvent[] {
 
 /** Expected V3 insertion for an append-only log beginning with turn/start and step/start. */
 function withMigratedEmptyHead(log: readonly SessionEvent[]): readonly unknown[] {
+  const migratedId: unknown = expect.stringMatching(/^v2-to-v3-system-[0-9a-f]{64}$/)
   return [
     ...log.slice(0, 2),
     {
       type: 'system/message', seq: 2, time: log[1]!.time, surfaceOp: 'append',
       data: { turn: 1, step: 1, message: {
-        id: expect.stringMatching(/^v2-to-v3-system-[0-9a-f]{64}$/) as unknown,
+        id: migratedId,
         role: 'system', content: [], source: { kind: 'system-prompt' },
       } },
     },
@@ -241,34 +243,18 @@ function migratedOneTurnLog(): readonly unknown[] {
 
 function releasedV1PackedPhysicalLog(header: SessionHeader): string {
   const source = migrationOneTurnLog()
-  const extraChunks: SessionEvent[] = [
-    {
-      type: 'assistant/chunk', seq: SessionSeq(5), time: 3,
-      data: { turn: 1, step: 1, chunk: { type: 'text-delta', index: 0, text: '' } },
-    } as unknown as SessionEvent,
-    {
-      type: 'assistant/chunk', seq: SessionSeq(6), time: 3,
-      data: { turn: 1, step: 1, chunk: { type: 'text-delta', index: 0, text: '' } },
-    } as unknown as SessionEvent,
-  ]
-  const events = [
-    ...source.slice(0, 5),
-    ...extraChunks,
-    ...source.slice(5).map((event): SessionEvent => ({
-      ...event,
-      seq: SessionSeq(event.seq + 2),
-      ...(event.type === 'assistant/message'
-        ? { sourceEventSeqs: [3, 4, 5, 6, 7, 8].map(SessionSeq) }
-        : {}),
-    } as SessionEvent)),
-  ]
+  const tail = source.slice(5).map(event => ({
+    ...event,
+    seq: SessionSeq(event.seq + 2),
+    ...(event.type === 'assistant/message' ? { sourceEventSeqs: [3, 4, 5, 6, 7, 8].map(SessionSeq) } : {}),
+  }))
   const packed = {
     type: 'text-chunks',
     seq0: 4,
     time0: 3,
     data: { turn: 1, step: 1, index: 0, dt: [0, 0], texts: ['hello', '', ''] },
   }
-  const rows = [...events.slice(0, 4), packed, ...events.slice(7)]
+  const rows = [...source.slice(0, 4), packed, ...tail]
   return [{ ...releasedV0Header(header), version: 1 }, ...rows]
     .map(row => JSON.stringify(row)).join('\n') + '\n'
 }
@@ -371,7 +357,15 @@ runLiveWritePathContract('jsonl', LIVE_WRITE_BATCH_MAX_DELAY_MS, async () => {
     await ctx.plugin(JsonlSessionPersistence, { root: dir, compression: 'none' })
     return ctx
   }
-  return { ctx: await mount(), remount: mount }
+  const ctx = await mount()
+  const storage = ctx.sessionPersistence as SessionPersistence & JsonlHandleStorage
+  return {
+    ctx,
+    remount: mount,
+    failNextRewrite: (failure) => {
+      vi.spyOn(storage, 'rewriteStoredLog').mockRejectedValueOnce(failure)
+    },
+  }
 })
 
 describe('JsonlSessionPersistence: format helpers', () => {
@@ -730,7 +724,9 @@ describe('JsonlSessionPersistence: immutable format generations', () => {
       __proto__: { leaf: number }
       constructor: { leaf: number }
     }
-    const data = JSON.parse('{"nested":[[{"values":[null,true,7,"text",[]],"__proto__":{"leaf":1},"constructor":{"leaf":2}}]]}') as { nested: [[NestedValue]] }
+    const data = JSON.parse(
+      '{"nested":[[{"values":[null,true,7,"text",[]],"__proto__":{"leaf":1},"constructor":{"leaf":2}}]]}',
+    ) as { nested: [[NestedValue]] }
     const header = meta(`frozen-json-v${version}`, '/work')
     const path = generationLogPath(root, header.cwd, header.id, version, 'none')
     await mkdir(dirname(path), { recursive: true })
@@ -744,8 +740,8 @@ describe('JsonlSessionPersistence: immutable format generations', () => {
       const read = await handle.read()
       expect(read.eventState).toBe('shared-frozen')
       expect(read.events).toHaveLength(1)
-      const event = read.events[0] as SessionEvent
-      const actual = event.data as unknown as typeof data
+      const event = read.events[0] as SessionEvent & { data: typeof data }
+      const actual = event.data
       const nested = actual.nested[0][0]
       expect(actual).toEqual(data)
       expect(Object.getPrototypeOf(nested)).toBe(Object.prototype)
@@ -909,7 +905,7 @@ describe('JsonlSessionPersistence: immutable format generations', () => {
     const controller = new AbortController()
     const reason = new Error('first historical waiter cancelled')
 
-    const internals = ctx.sessionPersistence as unknown as {
+    const internals = ctx.sessionPersistence as SessionPersistence & {
       migrationPreparations: Map<SessionId, { waiters: number }>
     }
     const first = ctx.sessionPersistence.open(header.id, 'read', { signal: controller.signal })
@@ -961,7 +957,7 @@ describe('JsonlSessionPersistence: immutable format generations', () => {
     await retried.close()
   })
 
-  it.each(['read', 'write'] as const)('refuses the frozen pre-step V0 fixture on %s open without publishing a successor', async (access) => {
+  it.each(['read', 'write'] as const)('以 %s 打开时拒绝首个步骤前已有展示事件的 V0 样本，不发布后继文件', async (access) => {
     const id = SessionId('released-v0-real-shapes')
     const sourcePath = historicalLogPath(root, '/work', id)
     const currentPath = rawLogPath(root, '/work', id)
@@ -972,9 +968,10 @@ describe('JsonlSessionPersistence: immutable format generations', () => {
     await writeFile(sourcePath, source)
     const before = await stat(sourcePath, { bigint: true })
 
+    const message: unknown = expect.stringContaining('surface before first step')
     await expect(ctx.sessionPersistence.open(id, access)).rejects.toMatchObject({
       name: 'SessionFormatUnsupportedError',
-      message: expect.stringContaining('surface before first step') as unknown,
+      message,
     })
     await ctx.sessionPersistence.flush()
 
@@ -998,7 +995,10 @@ describe('JsonlSessionPersistence: immutable format generations', () => {
         { type: 'turn/start', seq: 0, time: 1, data: { turn: 1 } },
         { type: 'step/start', seq: 1, time: 2, data: { turn: 1, step: 1 } },
         { type: 'user/message', seq: 2, time: 3, data: message, surfaceOp: 'append' },
-        { type: 'user/message', seq: 3, time: 4, data: { ...message, id: 'summary' }, surfaceOp: { op: 'replace', start: 2, end: 2 }, sourceEventSeqs: [2] },
+        {
+          type: 'user/message', seq: 3, time: 4, data: { ...message, id: 'summary' },
+          surfaceOp: { op: 'replace', start: 2, end: 2 }, sourceEventSeqs: [2],
+        },
         { type: 'step/end', seq: 4, time: 5, data: { turn: 1, step: 1 } },
         { type: 'turn/end', seq: 5, time: 6, data: { turn: 1, reason: { kind: 'completed' } } },
       ].map(event => JSON.stringify(event)),
@@ -1392,11 +1392,9 @@ describe('JsonlSessionPersistence: immutable format generations', () => {
     await writeFile(path, `${JSON.stringify({
       ...toHeaderLine(header), version: SESSION_FORMAT_VERSION + 1,
     })}\n`)
-    const storage = ctx.sessionPersistence as unknown as {
-      readStoredLog(path: string, expectedId: SessionId, signal?: AbortSignal): Promise<unknown>
-    }
+    const storage = ctx.sessionPersistence as SessionPersistence & JsonlHandleStorage
 
-    const failure = await storage.readStoredLog(path, header.id)
+    const failure = await storage.readStoredLogSnapshot(path, header.id)
       .then(() => undefined, (error: unknown) => error)
     expect(failure).toBeInstanceOf(Error)
     expect((failure as Error).name).toBe('SessionFormatUnsupportedError')
@@ -1411,11 +1409,9 @@ describe('JsonlSessionPersistence: immutable format generations', () => {
     const path = logPath(compressedRoot, header.cwd, header.id, 'zstd')
     await mkdir(dirname(path), { recursive: true })
     await writeFile(path, '')
-    const storage = compressed.sessionPersistence as unknown as {
-      readStoredLog(path: string, expectedId: SessionId, signal?: AbortSignal): Promise<unknown>
-    }
+    const storage = compressed.sessionPersistence as SessionPersistence & JsonlHandleStorage
     try {
-      await expect(storage.readStoredLog(path, header.id))
+      await expect(storage.readStoredLogSnapshot(path, header.id))
         .rejects.toThrow(/empty or header-less Zstandard session log/)
     } finally {
       await compressed.fiber.dispose()
@@ -1479,9 +1475,7 @@ describe('JsonlSessionPersistence: durability and crash semantics', () => {
   it('close drains a routed event that arrives while it waits for an in-flight append', async () => {
     const m = meta('late-closer', '/work')
     const handle = await ctx.sessionPersistence.create(m) as JsonlSessionHandle
-    const service = ctx.sessionPersistence as unknown as {
-      persistBatch: (...args: [SessionHeader, readonly SessionEvent[], boolean]) => Promise<void>
-    }
+    const service = ctx.sessionPersistence as SessionPersistence & JsonlHandleStorage
     const original = service.persistBatch.bind(service)
     const gate = Promise.withResolvers<undefined>()
     const entered = Promise.withResolvers<undefined>()
@@ -1514,7 +1508,7 @@ describe('JsonlSessionPersistence: durability and crash semantics', () => {
   it('service flush skips a write claim whose handle is still opening', async () => {
     const m = meta('opening-claim', '/work')
     await writeLog(ctx.sessionPersistence, m, oneTurnLog())
-    const service = ctx.sessionPersistence as unknown as {
+    const service = ctx.sessionPersistence as SessionPersistence & {
       requireStoredLog: (
         id: SessionId,
         signal?: AbortSignal,
@@ -1641,7 +1635,7 @@ describe('JsonlSessionPersistence: durability and crash semantics', () => {
     await writeLog(ctx.sessionPersistence, m, oneTurnLog())
     const handle = await ctx.sessionPersistence.open(m.id, 'read')
     try {
-      const internals = ctx.sessionPersistence as unknown as { coldLogMemo: Map<SessionId, unknown> }
+      const internals = ctx.sessionPersistence as SessionPersistence & { coldLogMemo: Map<SessionId, unknown> }
       internals.coldLogMemo.clear()
       statRace.path = rawLogPath(root, '/work', m.id)
       expect((await handle.read()).events).toEqual(oneTurnLog())
@@ -1660,7 +1654,7 @@ describe('JsonlSessionPersistence: durability and crash semantics', () => {
     await writeLog(ctx.sessionPersistence, m, oneTurnLog())
     const handle = await ctx.sessionPersistence.open(m.id, 'read')
     try {
-      const internals = ctx.sessionPersistence as unknown as { coldLogMemo: Map<SessionId, unknown> }
+      const internals = ctx.sessionPersistence as SessionPersistence & { coldLogMemo: Map<SessionId, unknown> }
       internals.coldLogMemo.clear()
       statRace.mode = 'churn'
       statRace.path = rawLogPath(root, '/work', m.id)
@@ -1842,7 +1836,7 @@ describe('JsonlSessionPersistence: durability and crash semantics', () => {
       if (!failed) { failed = true; throw new Error('simulated append fsync failure') }
       return realSync.call(this)
     })
-    const backend = ctx.sessionPersistence as unknown as {
+    const backend = ctx.sessionPersistence as SessionPersistence & {
       rollbackAppend: (path: string, size: number) => Promise<void>
     }
     const realRollback = backend.rollbackAppend.bind(backend)
@@ -1944,7 +1938,7 @@ describe('JsonlSessionPersistence: durability and crash semantics', () => {
     const m = meta('stored-revision-race')
     await writeLog(ctx.sessionPersistence, m, oneTurnLog())
     const persistence = ctx.sessionPersistence
-    const internals = persistence as unknown as {
+    const internals = persistence as SessionPersistence & {
       findLog(id: SessionId, signal?: AbortSignal): Promise<{
         sourcePath: string
         sourceVersion: number
@@ -2027,14 +2021,47 @@ describe('JsonlSessionPersistence: durability and crash semantics', () => {
     await reader.close()
   })
 
+  it('恢复旧文件时拒绝回退到更长的旧代次，保留已观察到的新日志头和完整长度', async () => {
+    const header = meta('generation-regression', '/work')
+    const writer = await ctx.sessionPersistence.create(header)
+    const original = oneTurnLog()
+    await writer.append(original)
+    const path = rawLogPath(root, header.cwd, header.id)
+    const old = await readFile(path)
+    await writer.truncateTo!(4)
+    await writer.close()
+    const current = await readFile(path)
+    const reader = await ctx.sessionPersistence.open(header.id, 'read')
+    try {
+      expect((await reader.read(1, 1)).events).toEqual(original.slice(1, 2))
+      await writeFile(path, old)
+      await expect(reader.read()).rejects.toBeInstanceOf(SessionTruncationConflictError)
+      expect(reader.header.truncationGeneration).toBe(1)
+      expect(reader.generation).toBe(1)
+      // 新句柄尚未观察过更高代次，以实际打开的文件为准，不能继承本进程的旧缓存。
+      const fresh = await ctx.sessionPersistence.open(header.id, 'read')
+      try {
+        expect(fresh.generation).toBe(0)
+        expect((await fresh.read()).events).toEqual(original)
+      } finally {
+        await fresh.close()
+      }
+      await writeFile(path, current.subarray(0, current.lastIndexOf(10, current.length - 2) + 1))
+      await expect(reader.read()).rejects.toThrow(/shrank below a previously observed prefix/)
+      await writeFile(path, current)
+      expect((await reader.read()).events).toEqual(original.slice(0, 4))
+    } finally {
+      await reader.close()
+    }
+  })
+
   it('a read handle rejects a stored log that shrank below an observed prefix', async () => {
     const m = meta('shrunk', '/work')
     await writeLog(ctx.sessionPersistence, m, oneTurnLog())
     const reader = await ctx.sessionPersistence.open(m.id, 'read')
     try {
       expect((await reader.read()).events).toHaveLength(6)
-      // Committed events are never rewritten; a shorter file is damage, not a
-      // legal state, and a handle must not silently backtrack.
+      // 同一代次的已提交前缀只能增长。
       await writeFile(rawLogPath(root, '/work', m.id), [
         JSON.stringify(toHeaderLine(m)),
         JSON.stringify(oneTurnLog()[0]),
@@ -2065,7 +2092,7 @@ describe('JsonlSessionPersistence: durability and crash semantics', () => {
   it('omits a listed artifact removed after discovery', async () => {
     const m = meta('vanishing-snapshot')
     await writeLog(ctx.sessionPersistence, m, oneTurnLog())
-    const persistence = ctx.sessionPersistence as unknown as {
+    const persistence = ctx.sessionPersistence as SessionPersistence & {
       listArtifacts(): Promise<Array<{ header: SessionHeader; path: string }>>
     }
     const listArtifacts = persistence.listArtifacts.bind(persistence)
@@ -2080,7 +2107,7 @@ describe('JsonlSessionPersistence: durability and crash semantics', () => {
   })
 
   it('surfaces non-ENOENT stat failures during listing', async () => {
-    const persistence = ctx.sessionPersistence as unknown as {
+    const persistence = ctx.sessionPersistence as SessionPersistence & {
       listArtifacts(): Promise<Array<{ header: SessionHeader; path: string }>>
     }
     const discovery = vi.spyOn(persistence, 'listArtifacts').mockResolvedValue([{
@@ -2093,7 +2120,7 @@ describe('JsonlSessionPersistence: durability and crash semantics', () => {
   })
 
   it('forwards list cancellation and awaits in-flight discovery cleanup', async () => {
-    const persistence = ctx.sessionPersistence as unknown as {
+    const persistence = ctx.sessionPersistence as SessionPersistence & {
       listArtifacts(signal?: AbortSignal): Promise<Array<{ header: SessionHeader; path: string }>>
     }
     const started = Promise.withResolvers<AbortSignal>()
@@ -2125,7 +2152,7 @@ describe('JsonlSessionPersistence: durability and crash semantics', () => {
   it('checks cancellation after an uncancellable list stat settles', async () => {
     const m = meta('snapshot-stat-cancellation')
     await writeLog(ctx.sessionPersistence, m, oneTurnLog())
-    const persistence = ctx.sessionPersistence as unknown as {
+    const persistence = ctx.sessionPersistence as SessionPersistence & {
       listArtifacts(signal?: AbortSignal): Promise<Array<{ header: SessionHeader; path: string }>>
     }
     const discovery = vi.spyOn(persistence, 'listArtifacts').mockResolvedValue([{
@@ -2504,7 +2531,7 @@ describe('JsonlSessionPersistence: nested Assistant streams', () => {
     expect(currentPath).toBe(join(dirname(sourcePath), `session.v${SESSION_FORMAT_VERSION}.jsonl`))
     const successor = (await readFile(currentPath, 'utf8')).trimEnd().split('\n')
     expect(JSON.parse(successor[0] as string)).toMatchObject({ version: SESSION_FORMAT_VERSION })
-    expect(successor.slice(1).map(row => JSON.parse(row) as unknown)).toEqual([...expected, ...secondTurn])
+    expect(successor.slice(1).map((row): unknown => JSON.parse(row))).toEqual([...expected, ...secondTurn])
     expect(await readFile(sourcePath)).toEqual(source)
     // Compact tags stay nested; physical rows contain only current event tags.
     const tags = (await readFile(rawLogPath(root, '/work', m.id), 'utf8')).split('\n').filter(Boolean)
@@ -2593,7 +2620,8 @@ describe('JsonlSessionPersistence: edge cases', () => {
   })
 
   it('create rejects non-JSON metadata and a fractional creation timestamp without reserving the id', async () => {
-    await expect(ctx.sessionPersistence.create({ ...meta('bad-meta'), extra: 1n } as unknown as SessionHeader))
+    const invalid = { ...meta('bad-meta'), extra: 1n }
+    await expect(ctx.sessionPersistence.create(invalid))
       .rejects.toThrow('session metadata must be losslessly JSON-serializable')
     await expect(ctx.sessionPersistence.create({ ...meta('fractional-created-at'), createdAt: 1.5 }))
       .rejects.toThrow('session metadata createdAt must be a non-negative safe integer')
@@ -2806,7 +2834,7 @@ describe('JsonlSessionPersistence: edge cases', () => {
   it('per-id lookup surfaces non-ENOENT storage errors', async () => {
     const blocker = join(root, 'not-a-directory')
     await writeFile(blocker, 'x')
-    const backend = ctx.sessionPersistence as unknown as { exists(path: string): Promise<boolean> }
+    const backend = ctx.sessionPersistence as SessionPersistence & { exists(path: string): Promise<boolean> }
 
     await expect(backend.exists(join(blocker, 'child.jsonl'))).rejects.toThrow(/ENOTDIR/)
   })
@@ -2836,13 +2864,14 @@ describe('JsonlSessionPersistence: edge cases', () => {
 
   it('accepts well-formed JSON values (null, booleans, nested arrays/objects)', async () => {
     const m = meta('json-ok')
-    const events = [{ type: 'user/message', seq: SessionSeq(0), time: 1, data: {
+    const data = {
       id: MessageId('json-ok'),
-      role: 'user',
-      content: [{ type: 'text', text: 'x' }],
-      source: { kind: 'user' },
+      role: 'user' as const,
+      content: [{ type: 'text' as const, text: 'x' }],
+      source: { kind: 'user' as const },
       extra: { a: null, b: true, c: [1, 2, { d: 'nested' }] },
-    }, surfaceOp: 'append' }] as unknown as SessionEvent[]
+    }
+    const events: SessionEvent[] = [{ type: 'user/message', seq: SessionSeq(0), time: 1, data, surfaceOp: 'append' }]
     await writeLog(ctx.sessionPersistence, m, events)
     expect((await readAll(ctx.sessionPersistence, m.id)).events).toEqual(events)
   })

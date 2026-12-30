@@ -18,7 +18,7 @@ import {
   TavernCardWorkbenchOverlay,
   type CardWorkbenchLaunchFocus,
 } from '../src/client/TavernCardWorkbenchModal.tsx'
-import { zh } from '../src/client/locales.ts'
+import { en, zh } from '../src/client/locales.ts'
 
 afterEach(() => {
   cleanup()
@@ -108,6 +108,17 @@ async function submit(): Promise<void> {
 }
 
 describe('buildCardWorkbenchPrompt', () => {
+  it.each([
+    ['card', 'Character card'],
+    ['script', 'Script'],
+    ['worldbook', 'Worldbook'],
+    ['preset', 'Preset'],
+  ] as const)('使用当前语言标注 %s，并保留工具参数原值', (targetKind, label) => {
+    const prompt = buildCardWorkbenchPrompt({ task: 'edit-resource', targetKind, targetId: 'item' }, makeTranslate(en))
+    expect(prompt).toContain(`${label}「item」`)
+    expect(prompt).toContain(`detailKind="${targetKind}"`)
+  })
+
   it('asks the Agent to read the target via tavern_list_assets and wait for confirmation', () => {
     const prompt = buildCardWorkbenchPrompt({
       task: 'edit-card', targetKind: 'card', targetId: 'card-1', targetName: '伊丽丝', notes: '语气更克制',

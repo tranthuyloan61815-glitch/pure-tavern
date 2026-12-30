@@ -17,6 +17,7 @@ import {
   type ZstdFrameDecoder,
 } from '../src/zstd.ts'
 import { NodePrivateZstdFrameDecoder } from '../src/zstd-private-decoder.ts'
+import type { JsonlHandleStorage } from '../src/storage.ts'
 import { PublicZstdFrameDecoder } from '../src/zstd-public-decoder.ts'
 import {
   runPersistenceContract, meta, oneTurnLog, releasedV1OneTurnLog,
@@ -262,36 +263,30 @@ describe('Zstandard frame structure', () => {
     }
   })
 
-  it('assembles private-decoder output at and beyond its reusable chunk boundary', async () => {
-    for (const length of [8, 9]) {
-      const plaintext = Buffer.alloc(length, 0x61)
-      const frame = await compressZstdFrame(plaintext)
+  it('私有解码器在缓冲区刚好写满和多出一字节时都能组装完整帧', async () => {
+    for (const extra of [0, 1]) {
       const decoder = NodePrivateZstdFrameDecoder.create()!
-      ;(decoder as unknown as { output: Buffer }).output = Buffer.allocUnsafe(8)
-      const [decoded] = Array.from(
+      const length = decoder['output'].length + extra
+      const plaintext = Buffer.alloc(length, 0x61)
+      plaintext[length - 1] = 0x62
+      const frame = await compressZstdFrame(plaintext)
+      const frames = Array.from(
         decoder.decode(frame, [{ start: 0, end: frame.length }]),
         chunk => Buffer.from(chunk),
       )
-      expect(decoded).toEqual(plaintext)
+      expect(frames).toHaveLength(1)
+      expect(frames[0]?.equals(plaintext)).toBe(true)
     }
   })
 
   it('normalizes private decoder stream failures', async () => {
-    interface PrivateDecoderInternals {
-      stream: {
-        [key: symbol]: unknown
-        emit(event: string, error: Error): boolean
-      }
-      errorKey: symbol
-    }
     const frame = await compressZstdFrame('frame\n')
     const range = [{ start: 0, end: frame.length }]
 
     const emitted = NodePrivateZstdFrameDecoder.create()!
-    const emittedInternals = emitted as unknown as PrivateDecoderInternals
     const first = new Error('first emitted decoder failure')
-    emittedInternals.stream.emit('error', first)
-    emittedInternals.stream.emit('error', new Error('later emitted decoder failure'))
+    emitted['stream'].emit('error', first)
+    emitted['stream'].emit('error', new Error('later emitted decoder failure'))
     try {
       Array.from(emitted.decode(frame, range))
       throw new Error('expected emitted decoder failure')
@@ -301,8 +296,7 @@ describe('Zstandard frame structure', () => {
 
     for (const internalFailure of [new Error('internal decoder failure'), 'not an Error']) {
       const decoder = NodePrivateZstdFrameDecoder.create()!
-      const internals = decoder as unknown as PrivateDecoderInternals
-      internals.stream[internals.errorKey] = internalFailure
+      decoder['stream'][decoder['errorKey']] = internalFailure
       try {
         Array.from(decoder.decode(frame, range))
         throw new Error('expected internal decoder failure')
@@ -535,7 +529,7 @@ describe('JsonlSessionPersistence: default Zstandard encoding', () => {
     const stream = Buffer.concat([headerFrame, eventFrame, laterFrame])
     const controller = new AbortController()
     const reason = new Error('cancel after Zstandard decode starts')
-    const reader = ctx.sessionPersistence as unknown as ZstdReaderInternals
+    const reader = ctx.sessionPersistence as SessionPersistence & ZstdReaderInternals
     vi.spyOn(performance, 'now').mockReturnValueOnce(0).mockReturnValue(501)
     const pending = reader.readZstdPrefix(stream, controller.signal)
     queueMicrotask(() => { controller.abort(reason) })
@@ -553,7 +547,7 @@ describe('JsonlSessionPersistence: default Zstandard encoding', () => {
       compressZstdFrame(`${JSON.stringify(event)}\n`)
     )))
     const stream = Buffer.concat([headerFrame, ...eventFrames])
-    const reader = ctx.sessionPersistence as unknown as ZstdReaderInternals
+    const reader = ctx.sessionPersistence as SessionPersistence & ZstdReaderInternals
     vi.spyOn(performance, 'now').mockReturnValueOnce(0).mockReturnValue(501)
 
     const prefix = await reader.readZstdPrefix(stream)
@@ -636,7 +630,9 @@ describe('JsonlSessionPersistence: default Zstandard encoding', () => {
       { type: 'turn/end', seq: SessionSeq(9), time: 11, data: { turn: 2, reason: { kind: 'interrupted' } } },
     ]
     await appendBatch(ctx.sessionPersistence, header.id, closers)
-    expect(warn).toHaveBeenCalledWith('session-persistence-jsonl: session "recover-torn" recovered from a torn tail; incomplete tail bytes were discarded')
+    expect(warn).toHaveBeenCalledWith(
+      'session-persistence-jsonl: session "recover-torn" recovered from a torn tail; incomplete tail bytes were discarded',
+    )
 
     const repaired = await readFile(path)
     expect(repaired.subarray(0, committed.length)).toEqual(committed)
@@ -645,7 +641,7 @@ describe('JsonlSessionPersistence: default Zstandard encoding', () => {
       .toEqual([...oneTurnLog(), openTurn[0]!, openTurn[1]!, ...closers])
   })
 
-  it('retries the torn-tail rewrite when its first durable write fails', async () => {
+  it.each(['append', 'rewriteFrom'] as const)('残帧恢复期间 %s 失败后可安全重试', async (operation) => {
     const root = await freshRoot()
     const ctx = await mount(root)
     const header = meta('retry-torn-rewrite', '/proj')
@@ -674,24 +670,48 @@ describe('JsonlSessionPersistence: default Zstandard encoding', () => {
     const handle = await ctx.sessionPersistence.open(header.id, 'write')
     try {
       const failure = new Error('rewrite refused')
-      const service = ctx.sessionPersistence as unknown as { persistBatch: () => Promise<void> }
-      vi.spyOn(service, 'persistBatch').mockRejectedValueOnce(failure)
+      const service = ctx.sessionPersistence as SessionPersistence & JsonlHandleStorage
       const closers: SessionEvent[] = [
         { type: 'step/end', seq: SessionSeq(8), time: 10, data: { turn: 2, step: 1 } },
         { type: 'turn/end', seq: SessionSeq(9), time: 11, data: { turn: 2, reason: { kind: 'interrupted' } } },
       ]
-      // The rewrite of the recovered records fails first; the retained repair
-      // state makes the retried append rewrite them exactly once.
-      await expect(handle.append(closers)).rejects.toBe(failure)
-      await handle.append(closers)
+      if (operation === 'append') {
+        vi.spyOn(service, 'persistBatch').mockRejectedValueOnce(failure)
+        await expect(handle.append(closers)).rejects.toBe(failure)
+        await handle.append(closers)
+      } else {
+        const before = await readFile(path)
+        const repair = vi.spyOn(service, 'truncateTornTail')
+        const append = vi.spyOn(service, 'persistBatch')
+        vi.spyOn(service, 'rewriteStoredLog').mockRejectedValueOnce(failure)
+        await expect(handle.rewriteFrom!(8, [closers[0]!])).rejects.toBe(failure)
+        expect(await readFile(path)).toEqual(before)
+        expect((await handle.read(6)).events).toEqual(recovered.slice(0, 2))
+        await expect(handle.rewriteFrom!(8, [closers[0]!])).resolves.toEqual({ generation: 1, retainedCount: 9 })
+        expect(append).not.toHaveBeenCalled()
+        await handle.append([closers[1]!])
+        expect(append).toHaveBeenCalledTimes(1)
+        expect(repair).not.toHaveBeenCalled()
+      }
     } finally {
       await handle.close()
     }
 
     const repaired = await readFile(path)
     expect(scanZstdFrames(repaired).tornStart).toBeUndefined()
-    expect(scanLog(await decodeCompleteFrames(repaired)).events.map(e => e.seq))
-      .toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9])
+    const decoded = scanLog(await decodeCompleteFrames(repaired))
+    expect(decoded.events.map(e => e.seq)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9])
+    const generation = operation === 'rewriteFrom' ? 1 : 0
+    expect(decoded.meta.truncationGeneration ?? 0).toBe(generation)
+    await ctx.fiber.dispose()
+    const restarted = await mount(root)
+    const reader = await restarted.sessionPersistence.open(header.id, 'read')
+    try {
+      expect(reader.generation).toBe(generation)
+      expect((await reader.read()).events).toEqual(decoded.events)
+    } finally {
+      await reader.close()
+    }
   })
 
   it('drops a frame torn in its header before it has produced plaintext', async () => {

@@ -20,7 +20,9 @@ import type {
   SessionId,
   SessionLogOffset as SessionLogOffsetType,
 } from '@deepseek-ai/dsh-session'
-import { parseSessionFormatLogFilename, sessionFormatLogFilename, SessionFormatUnsupportedMigrationError } from '@deepseek-ai/dsh-session-format'
+import {
+  parseSessionFormatLogFilename, sessionFormatLogFilename, SessionFormatUnsupportedMigrationError,
+} from '@deepseek-ai/dsh-session-format'
 import type { SessionFormatEvent } from '@deepseek-ai/dsh-session-format'
 import type { SessionFormatRecovery, SessionFormatRestore } from '@deepseek-ai/dsh-session-format'
 import { sessionFormatCatalog } from '@deepseek-ai/dsh-session-format-catalog'
@@ -91,10 +93,11 @@ interface HeaderLine {
   origin?: 'subagent'
   delegationDepth: number
   agentPreset?: string
+  readonly truncationGeneration?: number
 }
 
 const HEADER_REQUIRED_KEYS = ['type', 'version', 'id', 'createdAt', 'isSeeded', 'delegationDepth'] as const
-const HEADER_OPTIONAL_KEYS = ['cwd', 'parentSession', 'origin', 'agentPreset'] as const
+const HEADER_OPTIONAL_KEYS = ['cwd', 'parentSession', 'origin', 'agentPreset', 'truncationGeneration'] as const
 const HEADER_KEYS = new Set<string>([...HEADER_REQUIRED_KEYS, ...HEADER_OPTIONAL_KEYS])
 
 /**
@@ -127,10 +130,12 @@ export function toHeaderLine(
   if (!header.isSeeded && cut !== 0) {
     throw new Error('unseeded session header inherited event count must be 0')
   }
-  return sessionFormatCatalog.encodeCurrentHeader({
+  const line = sessionFormatCatalog.encodeCurrentHeader({
     ...header,
     delegationDepth: header.delegationDepth ?? 0,
-  }, cut) as unknown as HeaderLine
+  }, cut)
+  if (!isHeaderLine(line)) throw new Error('当前格式编码器返回了无效的会话头')
+  return line
 }
 
 /**
@@ -150,6 +155,7 @@ function fromHeaderLine(line: HeaderLine): SessionStorageMetadata {
       ...line.origin !== undefined ? { origin: line.origin } : {},
       delegationDepth: line.delegationDepth,
       ...line.agentPreset !== undefined ? { agentPreset: line.agentPreset } : {},
+      ...line.truncationGeneration !== undefined ? { truncationGeneration: line.truncationGeneration } : {},
     },
     inheritedEventCount: SessionLogOffset(0),
   }
@@ -157,9 +163,13 @@ function fromHeaderLine(line: HeaderLine): SessionStorageMetadata {
 
 /** Type guard: a parsed first line is a well-formed session header. */
 function isHeaderLine(value: unknown): value is HeaderLine {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  if (Object.hasOwn(value, 'truncationGeneration')) {
+    const generation = (value as { truncationGeneration?: unknown }).truncationGeneration
+    if (typeof generation !== 'number' || !Number.isSafeInteger(generation) || generation < 1 || Object.is(generation, -0)) return false
+  }
   return (
-    typeof value === 'object' && value !== null && !Array.isArray(value)
-    && HEADER_REQUIRED_KEYS.every(key => Object.hasOwn(value, key))
+    HEADER_REQUIRED_KEYS.every(key => Object.hasOwn(value, key))
     && Object.keys(value).every(key => HEADER_KEYS.has(key))
     && (value as { type?: unknown }).type === 'session'
     && typeof (value as { version?: unknown }).version === 'number'
@@ -320,7 +330,7 @@ export function eventLines(events: readonly SessionEvent[]): string {
  * @returns one physical JSON record.
  */
 export function eventLine(event: SessionEvent): string {
-  return JSON.stringify(sessionFormatCatalog.encodeCurrentEvent(event as unknown as SessionFormatEvent))
+  return JSON.stringify(sessionFormatCatalog.encodeCurrentEvent(event as SessionFormatEvent))
 }
 
 interface SessionLogScan {
@@ -469,7 +479,7 @@ export class SessionLogScanner {
     return {
       meta: this.meta,
       inheritedEventCount: SessionLogOffset(artifact.inheritedEventCount),
-      events: artifact.events as unknown as SessionEvent[],
+      events: artifact.events as SessionEvent[],
       committedBytes: this.committedBytes,
     }
   }
@@ -479,7 +489,7 @@ export class SessionLogScanner {
     this.eventLine += 1
     let decoded: unknown
     try {
-      decoded = JSON.parse(line.toString('utf8')) as unknown
+      decoded = JSON.parse(line.toString('utf8'))
     } catch {
       const issue = new Error(`corrupt session log: unparsable committed event at line ${this.eventLine}`)
       if (this.recovery === 'strict') throw issue

@@ -358,6 +358,14 @@ describe('native V3 codec and restorer', () => {
   it.each([null, [], false, { version: 2 }])('rejects non-v3 physical metadata %j', (value) => {
     expect(() => releasedV3SessionFormatCodec.decodeHeader(value)).toThrow(/format v3 physical/)
   })
+
+  it('V3 逻辑头不允许借用 V4 截断代次进行编码或恢复', () => {
+    const logical = deepFreeze({ ...header, version: 3, truncationGeneration: 1 })
+    const input = { header: logical, inheritedEventCount: 0, events: [] }
+    expect(() => { assertReleasedV3Header(logical) }).toThrow('unexpected field truncationGeneration')
+    expect(() => releasedV3SessionFormatCodec.encodeHeader(logical, 0)).toThrow('unexpected field truncationGeneration')
+    expect(() => restoreReleasedV3Artifact(input, new Set())).toThrow('unexpected field truncationGeneration')
+  })
 })
 
 

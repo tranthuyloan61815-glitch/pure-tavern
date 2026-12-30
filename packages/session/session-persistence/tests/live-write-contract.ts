@@ -13,7 +13,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import { appendPluginRecord, pluginRecordOf, SessionId } from '@deepseek-ai/dsh-session'
-import type { SessionEvent } from '@deepseek-ai/dsh-session'
+import type { SessionEvent, SessionHeader, SessionLogOffset } from '@deepseek-ai/dsh-session'
 import type { SessionPersistence } from '../src/index.ts'
 
 declare module '@deepseek-ai/dsh-session/types' {
@@ -28,6 +28,15 @@ export interface LiveWriteBackend {
   readonly ctx: Context
   /** Mount a FRESH context over the SAME storage, as after a process restart. */
   readonly remount: () => Promise<Context>
+  /** 只让下一次发布在替换旧日志之前失败。 */
+  readonly failNextRewrite: (failure: Error) => void
+}
+
+/** 测试通过后端批量写入入口注入故障，避免拦截句柄的公开追加方法。 */
+function batchStorage(ctx: Context) {
+  return ctx.sessionPersistence as SessionPersistence & {
+    persistBatch(header: SessionHeader, events: readonly SessionEvent[], materialized: boolean, inherited: SessionLogOffset): Promise<void>
+  }
 }
 
 async function readAll(persistence: SessionPersistence, id: ReturnType<typeof SessionId>): Promise<readonly SessionEvent[]> {
@@ -114,6 +123,34 @@ export function runLiveWritePathContract(
       await restarted.fiber.dispose()
     })
 
+    it('重写发布失败后仍按首条缓冲事件的原定时间自动排空', async ({ task, signal }) => {
+      const { ctx, failNextRewrite } = await make()
+      const session = ctx.sessions.create(SessionId('rewrite-deadline'))
+      const handle = await ctx.sessionPersistence.create(session.header)
+      await handle.flush()
+      const failure = new Error('临时写入失败')
+      failNextRewrite(failure)
+      const persist = vi.spyOn(batchStorage(ctx), 'persistBatch')
+      vi.useFakeTimers()
+      try {
+        session.append('turn/start', { turn: 1 })
+        await vi.advanceTimersByTimeAsync(batchDelayMs - 1)
+        await expect(handle.rewriteFrom!(0, [])).rejects.toBe(failure)
+        session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+        expect(persist).not.toHaveBeenCalled()
+        await vi.advanceTimersByTimeAsync(1)
+        expect(persist).toHaveBeenCalledTimes(1)
+      } finally {
+        vi.useRealTimers()
+      }
+      await expect.poll(async () => {
+        signal.throwIfAborted()
+        return (await readAll(ctx.sessionPersistence, session.id)).map(event => event.seq)
+      }, { timeout: task.timeout }).toEqual([0, 1])
+      await handle.close()
+      await ctx.fiber.dispose()
+    })
+
     it('session/flush drains immediately and surfaces a retained background failure', async () => {
       const { ctx } = await make()
       const session = ctx.sessions.create(SessionId('flush-surfaces'))
@@ -122,7 +159,7 @@ export function runLiveWritePathContract(
       const failure = new Error('backend write refused')
       // Inject at the service's storage primitive: the routed drain writes
       // through the handle's internal chain, not the public append.
-      const persist = vi.spyOn(ctx.sessionPersistence as unknown as { persistBatch: () => Promise<void> }, 'persistBatch')
+      const persist = vi.spyOn(batchStorage(ctx), 'persistBatch')
         .mockRejectedValue(failure)
 
       vi.useFakeTimers()
@@ -150,9 +187,7 @@ export function runLiveWritePathContract(
       const failing = ctx.sessions.create(SessionId('flush-all-failing'))
       const healthyHandle = await ctx.sessionPersistence.create(healthy.header)
       const failingHandle = await ctx.sessionPersistence.create(failing.header)
-      const service = ctx.sessionPersistence as unknown as {
-        persistBatch: (header: { id: string }, ...rest: unknown[]) => Promise<void>
-      }
+      const service = batchStorage(ctx)
       const original = service.persistBatch.bind(service)
       const failure = new Error('backend write refused')
       const persist = vi.spyOn(service, 'persistBatch').mockImplementation((header, ...rest) =>
@@ -237,7 +272,7 @@ export function runLiveWritePathContract(
       const session = ctx.sessions.create(SessionId('close-drain-fails'))
       const handle = await ctx.sessionPersistence.create(session.header)
       const failure = new Error('storage refused the drain')
-      vi.spyOn(ctx.sessionPersistence as unknown as { persistBatch: () => Promise<void> }, 'persistBatch')
+      vi.spyOn(batchStorage(ctx), 'persistBatch')
         .mockRejectedValue(failure)
       session.append('turn/start', { turn: 1 })
       await expect(handle.close()).rejects.toBe(failure)
@@ -251,7 +286,7 @@ export function runLiveWritePathContract(
       const { ctx } = await make()
       const session = ctx.sessions.create(SessionId('close-drain-string'))
       const handle = await ctx.sessionPersistence.create(session.header)
-      vi.spyOn(ctx.sessionPersistence as unknown as { persistBatch: () => Promise<void> }, 'persistBatch')
+      vi.spyOn(batchStorage(ctx), 'persistBatch')
         // oxlint-disable-next-line typescript/prefer-promise-reject-errors -- the non-Error arm is the case under test.
         .mockImplementation(() => Promise.reject('backend string refusal'))
       session.append('turn/start', { turn: 1 })
@@ -259,12 +294,12 @@ export function runLiveWritePathContract(
       await ctx.fiber.dispose()
     })
 
-    it('a failed drain retains order, quiets the timer, and recovers exactly once', async () => {
-      const { ctx } = await make()
+    it('后台排空失败后，重写失败不会重启定时器，显式刷新只按顺序写入一次', async () => {
+      const { ctx, failNextRewrite } = await make()
       const session = ctx.sessions.create(SessionId('retained-order'))
       const handle = await ctx.sessionPersistence.create(session.header)
       const warned = vi.spyOn(ctx.logger, 'warn').mockImplementation(() => undefined)
-      const host = ctx.sessionPersistence as unknown as { persistBatch: (...args: unknown[]) => Promise<void> }
+      const host = batchStorage(ctx)
       // Materialize under real timers first: the write lock is acquired ahead
       // of the first materializing write, and that real I/O must not sit
       // inside the fake-timer window below.
@@ -273,19 +308,24 @@ export function runLiveWritePathContract(
       const persist = vi.spyOn(host, 'persistBatch').mockRejectedValue(new Error('first drain refused'))
 
       vi.useFakeTimers()
-      session.append('turn/start', { turn: 1 })
-      session.append('step/start', { turn: 1, step: 1 })
-      await vi.advanceTimersByTimeAsync(batchDelayMs)
-      // Events arriving after the failure join the retained queue, and no new
-      // timer fires while the automatic path is paused.
-      session.append('step/end', { turn: 1, step: 1 })
-      session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
-      await vi.advanceTimersByTimeAsync(batchDelayMs * 4)
-      vi.useRealTimers()
+      try {
+        session.append('turn/start', { turn: 1 })
+        session.append('step/start', { turn: 1, step: 1 })
+        await vi.advanceTimersByTimeAsync(batchDelayMs)
+        session.append('step/end', { turn: 1, step: 1 })
+        const failure = new Error('临时文件同步失败')
+        failNextRewrite(failure)
+        await expect(handle.truncateTo!(1)).rejects.toBe(failure)
+        session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+        await vi.advanceTimersByTimeAsync(batchDelayMs * 4)
+      } finally {
+        vi.useRealTimers()
+      }
       expect(persist).toHaveBeenCalledTimes(1)
 
       persist.mockImplementation(real)
       await expect(ctx.sessions.flush(session)).resolves.toBe(true)
+      expect(persist).toHaveBeenCalledTimes(2)
       expect((await readAll(ctx.sessionPersistence, session.id)).map(event => event.seq)).toEqual([0, 1, 2, 3])
       warned.mockRestore()
       await handle.close()

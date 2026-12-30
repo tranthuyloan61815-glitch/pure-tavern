@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'vitest'
+import { snapshotSessionFormatJson } from '@deepseek-ai/dsh-session-format'
 import type { SessionFormatEvent } from '@deepseek-ai/dsh-session-format'
-import { createSessionFormatCatalogWithChildren, historicalSessionFormatCatalog, sessionFormatCatalog } from '../src/index.ts'
+import { releasedV3SessionFormatCodec } from '@deepseek-ai/dsh-session-format-v2-to-v3'
+import {
+  createSessionFormatCatalogWithChildren, historicalSessionFormatCatalog, sessionFormatCatalog, SessionFormatUnsupportedMigrationError,
+} from '../src/index.ts'
 import { currentSessionMessageProjections } from '../src/message-projections.ts'
 import { MESSAGE_PROJECTION_EVENT_TYPES } from '@deepseek-ai/dsh-session/src/known-event-types.ts'
-import { validateInstalledCurrentSessionArtifact } from '../src/current.ts'
+import { validateInstalledCurrentSessionArtifact, validateInstalledCurrentSessionHeader } from '../src/current.ts'
 import { SESSION_FORMAT_VERSION, Session, SessionId } from '@deepseek-ai/dsh-session'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 
@@ -16,14 +20,82 @@ function deepFreeze<T>(value: T): T {
 }
 
 describe('first-party Session format catalog', () => {
+  const currentHeader = { version: 4, id: 'generation', createdAt: 1, isSeeded: false, delegationDepth: 0 }
+
+  it.each([undefined, 1, 42, Number.MAX_SAFE_INTEGER])('V4 只读头与完整恢复保留相同的截断代次：%s', (truncationGeneration) => {
+    const logical = truncationGeneration === undefined ? currentHeader : { ...currentHeader, truncationGeneration }
+    const line = sessionFormatCatalog.encodeCurrentHeader(logical, 0)
+    expect(line).toStrictEqual({ type: 'session', ...logical })
+    expect(sessionFormatCatalog.readHeader(line)).toStrictEqual({
+      status: 'current', storedVersion: 4, targetVersion: 4, header: logical,
+    })
+    const restore = sessionFormatCatalog.createRestore(line, { recovery: 'strict', validation: 'current' })
+    expect(restore.finish().header).toStrictEqual(logical)
+  })
+
+  it.each([undefined, 1])('V3 编解码器与历史目录拒绝真实 V4 编码头，截断代次：%s', (truncationGeneration) => {
+    const logical = truncationGeneration === undefined ? currentHeader : { ...currentHeader, truncationGeneration }
+    const line = deepFreeze(sessionFormatCatalog.encodeCurrentHeader(logical, 0))
+    expect(line).toStrictEqual({ type: 'session', ...logical })
+    expect(() => releasedV3SessionFormatCodec.decodeHeader(line)).toThrow(/format v3 physical/)
+    expect(historicalSessionFormatCatalog.readHeader(line)).toMatchObject({
+      status: 'unsupported', storedVersion: 4, targetVersion: 3,
+    })
+    for (const recovery of ['strict', 'recoverable'] as const) {
+      expect(() => releasedV3SessionFormatCodec.createDecoder(line, recovery)).toThrow(/format v3 physical/)
+      expect(() => historicalSessionFormatCatalog.createRestore(line, { recovery, validation: 'current' }).finish())
+        .toThrow(SessionFormatUnsupportedMigrationError)
+    }
+  })
+
+  it.for([0, -0, -1, 1.5, '1', NaN, Infinity, Number.MAX_SAFE_INTEGER + 1, null, undefined, true, false, {}, [], [1]])(
+    '目录和核心会话均拒绝非法截断代次：%s', (truncationGeneration) => {
+      const fields: Record<string, unknown> = { truncationGeneration }
+      const logical = { ...currentHeader, ...fields }
+      const line = { type: 'session', ...logical }
+      expect(sessionFormatCatalog.readHeader(line)).toMatchObject({ status: 'malformed', storedVersion: 4 })
+      expect(() => sessionFormatCatalog.createRestore(line, { recovery: 'recoverable', validation: 'transformed' }))
+        .toThrow('truncationGeneration')
+      expect(() => { validateInstalledCurrentSessionHeader(logical) }).toThrow('truncationGeneration')
+    },
+  )
+
+  it.each([0, 1, 2, 3])('V%i 旧头迁移不改写源字节，不补写代次，也不接受 V4 新字段', (version) => {
+    const source = deepFreeze({
+      type: 'session', version, id: 'generation', createdAt: 1, delegationDepth: 0,
+      ...(version >= 2 ? { isSeeded: false } : {}),
+    })
+    const before = JSON.stringify(source)
+    const catalog = createSessionFormatCatalogWithChildren([])
+    expect(catalog.readHeader(source)).toStrictEqual({
+      status: 'migration-required', storedVersion: version, targetVersion: 4, header: currentHeader,
+    })
+    const restored = catalog.createRestore(source, { recovery: 'strict', validation: 'current' }).finish()
+    expect(restored.header).toStrictEqual(currentHeader)
+    expect(JSON.stringify(source)).toBe(before)
+    const invalid = deepFreeze({ ...source, truncationGeneration: 1 })
+    const invalidBefore = JSON.stringify(invalid)
+    expect(catalog.readHeader(invalid)).toMatchObject({ status: 'malformed', storedVersion: version })
+    for (const recovery of ['strict', 'recoverable'] as const) {
+      for (const validation of ['current', 'transformed'] as const) {
+        expect(() => catalog.createRestore(invalid, { recovery, validation }).finish()).toThrow('truncationGeneration')
+        expect(JSON.stringify(invalid)).toBe(invalidBefore)
+      }
+    }
+  })
+
   it('supplies every required current message interpreter and validates its durable references', () => {
     expect(currentSessionMessageProjections.map(projection => projection.type).sort())
       .toEqual([...MESSAGE_PROJECTION_EVENT_TYPES].sort())
     const session = Session.create(SessionId('projection-catalog'))
-    session.append('user/message', createUserMessage({ content: [{ type: 'text', text: 'no image' }], source: { kind: 'user' } }), { surfaceOp: 'append' })
+    const message = createUserMessage({ content: [{ type: 'text', text: 'no image' }], source: { kind: 'user' } })
+    const event = session.append('user/message', message, { surfaceOp: 'append' })
     const artifact = {
       header: { ...session.header, delegationDepth: 0 }, inheritedEventCount: 0,
-      events: [...session.snapshotEvents() as unknown as SessionFormatEvent[], { type: 'image/offload', seq: 1, time: 0, data: { targets: [{ seq: 0, imageIndexes: [0] }] } }],
+      events: [
+        snapshotSessionFormatJson(event) as SessionFormatEvent,
+        { type: 'image/offload', seq: 1, time: 0, data: { targets: [{ seq: 0, imageIndexes: [0] }] } },
+      ],
     }
     expect(() => { validateInstalledCurrentSessionArtifact(artifact) }).toThrow(/image index 0 does not exist/)
   })
@@ -176,10 +248,12 @@ describe('first-party Session format catalog', () => {
       { type: 'step/start', seq: 1, time: 10, data: { turn: 1, step: 1 } },
       { type: 'user/message', seq: 2, time: 11, data: message(oldId), surfaceOp: 'append' },
       { type: 'user/message', seq: 3, time: 12, data: message(newId), surfaceOp: 'append' },
-      { type: 'agent/inbox/spliced', seq: 4, time: 13, data: { target: 'next-turn', start: 0, inserted: [message(oldId), message(newId)] } },
+      { type: 'agent/inbox/spliced', seq: 4, time: 13,
+        data: { target: 'next-turn', start: 0, inserted: [message(oldId), message(newId)] } },
       { type: 'tool/code-dispatch-start', seq: 5, time: 14, data: dispatch },
       { type: 'tool/code-dispatch', seq: 6, time: 15, data: { ...dispatch, isError: false, content: [{ type: 'text', text: childId }] } },
-      { type: 'user/message', seq: 7, time: 16, data: message('tools-code-mode:replacement'), sourceEventSeqs: [2, 3], surfaceOp: { op: 'replace', start: 2, end: 3 } },
+      { type: 'user/message', seq: 7, time: 16, data: message('tools-code-mode:replacement'),
+        sourceEventSeqs: [2, 3], surfaceOp: { op: 'replace', start: 2, end: 3 } },
       { type: 'step/end', seq: 8, time: 17, data: { turn: 1, step: 1 } },
       { type: 'turn/end', seq: 9, time: 17, data: { turn: 1, reason: { kind: 'completed' } } },
     ])
@@ -196,7 +270,8 @@ describe('first-party Session format catalog', () => {
       { ...rows[4], seq: 5, data: { target: 'next-turn', start: 0, inserted: [renamedMessage(oldId), renamedMessage(newId)] } },
       { ...rows[5], seq: 6, type: 'tool/ptc-dispatch-start' },
       { ...rows[6], seq: 7, type: 'tool/ptc-dispatch' },
-      { ...rows[7], seq: 8, sourceEventSeqs: [3, 4], surfaceOp: { op: 'replace', startSeq: 3, endSeq: 4 }, data: renamedMessage('tools-code-mode:replacement') },
+      { ...rows[7], seq: 8, sourceEventSeqs: [3, 4], surfaceOp: { op: 'replace', startSeq: 3, endSeq: 4 },
+        data: renamedMessage('tools-code-mode:replacement') },
       { ...rows[8], seq: 9 }, { ...rows[9], seq: 10 },
     ]
     expect(artifact).toEqual({
@@ -213,13 +288,15 @@ describe('first-party Session format catalog', () => {
     expect(JSON.stringify({ currentHeader, currentRows })).toBe(encodedBefore)
   })
 
-  it.each(['current', 'transformed'] as const)('rejects obsolete required tags in V3 input with %s validation and retains ignorable tags', (validation) => {
+  it.each(['current', 'transformed'] as const)('V3 %s 校验拒绝废弃的必需标签并保留可忽略标签', (validation) => {
     const header = deepFreeze({ type: 'session', version: 3, id: 'native-ptc', createdAt: 1, isSeeded: false, delegationDepth: 0 })
     for (const type of ['tool/code-dispatch-start', 'tool/code-dispatch']) {
       const required = deepFreeze({ type, seq: 0, time: 1, data: null })
       const rejected = createSessionFormatCatalogWithChildren([]).createRestore(header, { recovery: 'strict', validation })
       expect(() => { rejected.decodeRow(required) }).toThrow(/unknown event type/)
-      const ignorable = deepFreeze({ ...required, ignorable: true, data: { text: 'tools-code-mode', source: { kind: 'plugin', plugin: 'tools-code-mode' } } })
+      const ignorable = deepFreeze({
+        ...required, ignorable: true, data: { text: 'tools-code-mode', source: { kind: 'plugin', plugin: 'tools-code-mode' } },
+      })
       const accepted = createSessionFormatCatalogWithChildren([]).createRestore(header, { recovery: 'strict', validation })
       accepted.decodeRow(ignorable)
       expect(accepted.finish().events).toEqual([{ ...ignorable, type: `plugin:${type}` }])
@@ -299,7 +376,8 @@ describe('historical child prerequisite catalog', () => {
     for (const validation of ['current', 'transformed'] as const) {
       const restored = historicalSessionFormatCatalog.createRestore(header, { recovery: 'strict', validation }).finish()
       expect(restored.header.version).toBe(3)
-      expect(historicalSessionFormatCatalog.createRestore({ ...header, version: 3 }, { recovery: 'strict', validation }).finish()).toEqual(restored)
+      const reopened = historicalSessionFormatCatalog.createRestore({ ...header, version: 3 }, { recovery: 'strict', validation })
+      expect(reopened.finish()).toEqual(restored)
     }
   })
 })

@@ -7,7 +7,9 @@ import { assertReleasedV4Header, assertV4RowAdmission, releasedV4SessionFormatCo
 
 const header = { version: 4, id: 'parent', createdAt: 1, isSeeded: false, delegationDepth: 0 }
 const fact: SessionFormatEvent = { type: 'feedback/record', seq: 0, time: 1, data: { text: 'retained' } }
-const catalog: SessionFormatEvent = { type: 'subagent/catalog', seq: 0, time: 1, data: { version: 0, childId: 'child', childCreatedAt: 2, mode: 'one-shot' } }
+const catalog: SessionFormatEvent = {
+  type: 'subagent/catalog', seq: 0, time: 1, data: { version: 0, childId: 'child', childCreatedAt: 2, mode: 'one-shot' },
+}
 const types = new Set(['subagent/catalog', 'feedback/record', 'session-log-deepseek/delivery-accepted', 'session/end-seed'])
 const delivery = (version: number | undefined, sessionId = header.id): SessionFormatEvent => ({
   type: 'session-log-deepseek/delivery-accepted', seq: 1, time: 2,
@@ -19,6 +21,36 @@ function restore(events: readonly SessionFormatEvent[], sourceHeader = header) {
 }
 
 describe('V4 framing and restoration', () => {
+  it.each([undefined, 1, 42, Number.MAX_SAFE_INTEGER])('V4 编解码保留截断代次及其缺省状态：%s', (truncationGeneration) => {
+    const logical = Object.freeze(truncationGeneration === undefined ? header : { ...header, truncationGeneration })
+    const physical = releasedV4SessionFormatCodec.encodeHeader(logical, 0)
+    expect(physical).toStrictEqual({ type: 'session', ...logical })
+    expect(releasedV4SessionFormatCodec.decodeHeader(physical)).toStrictEqual(logical)
+    expect(releasedV4SessionFormatCodec.createDecoder(physical, 'strict').header).toStrictEqual(logical)
+  })
+
+  it.for([0, -0, -1, 1.5, '1', NaN, Infinity, Number.MAX_SAFE_INTEGER + 1, null, undefined, true, false, {}, [], [1]])(
+    'V4 拒绝非法代次，尾部恢复也不能绕过校验：%s', (truncationGeneration) => {
+      const physical = { type: 'session', ...header, truncationGeneration }
+      expect(() => releasedV4SessionFormatCodec.decodeHeader(physical)).toThrow('truncationGeneration')
+      expect(() => releasedV4SessionFormatCodec.createDecoder(physical, 'strict')).toThrow('truncationGeneration')
+      expect(() => releasedV4SessionFormatCodec.createDecoder(physical, 'recoverable')).toThrow('truncationGeneration')
+    },
+  )
+
+  it('仅 V4 接受截断代次，并继续拒绝其他未知字段', () => {
+    const v2 = { ...header, version: 2, truncationGeneration: 1 }
+    const physical = { type: 'session', ...v2 }
+    expect(() => releasedV2SessionFormatCodec.decodeHeader(physical)).toThrow('unexpected field truncationGeneration')
+    expect(() => releasedV2SessionFormatCodec.createDecoder(physical, 'strict')).toThrow('unexpected field truncationGeneration')
+    expect(() => releasedV2SessionFormatCodec.encodeHeader(v2, 0)).toThrow('unexpected field truncationGeneration')
+    const extra = { ...header, truncationGeneration: 1, extra: true }
+    const candidate = { type: 'session', ...extra }
+    expect(() => releasedV4SessionFormatCodec.decodeHeader(candidate)).toThrow('unexpected field extra')
+    expect(() => releasedV4SessionFormatCodec.createDecoder(candidate, 'strict')).toThrow('unexpected field extra')
+    expect(() => releasedV4SessionFormatCodec.encodeHeader(extra, 0)).toThrow('unexpected field extra')
+  })
+
   it('reuses released V2 physical framing and round trips native V4 rows', () => {
     const physical = releasedV4SessionFormatCodec.encodeHeader(header, 0)
     expect(physical).toEqual({ type: 'session', ...header })
@@ -70,7 +102,10 @@ describe('V4 framing and restoration', () => {
 
   it('retains predecessor and future delivery generations without activating their watermarks', () => {
     for (const version of [undefined, 0, 1, 2, 3, 5]) {
-      const marker = { ...delivery(version, 'foreign'), data: { ...delivery(version).data as SessionFormatJsonObject, sessionId: 'foreign', throughSeq: 500 } }
+      const marker = {
+        ...delivery(version, 'foreign'),
+        data: { ...delivery(version).data as SessionFormatJsonObject, sessionId: 'foreign', throughSeq: 500 },
+      }
       expect(restore([fact, marker]).events[1]).toBe(marker)
     }
     const current = delivery(4)
@@ -129,8 +164,16 @@ describe('V4 framing and restoration', () => {
   })
 
   it('refuses wrapper-shaped and malformed native tool results before recovery', () => {
-    const wrapper = { type: 'tool/result', seq: 0, time: 1, data: { message: { id: 'result', role: 'user', source: { kind: 'tool', callId: 'call' }, content: [] } } }
-    const malformed = { type: 'tool/result', seq: 0, time: 1, data: { message: { id: 'result', role: 'tool', source: { kind: 'tool', callId: 'call' }, toolCallId: 'call', content: [], isError: 'yes' } } }
+    const wrapper = {
+      type: 'tool/result', seq: 0, time: 1,
+      data: { message: { id: 'result', role: 'user', source: { kind: 'tool', callId: 'call' }, content: [] } },
+    }
+    const malformed = {
+      type: 'tool/result', seq: 0, time: 1,
+      data: { message: {
+        id: 'result', role: 'tool', source: { kind: 'tool', callId: 'call' }, toolCallId: 'call', content: [], isError: 'yes',
+      } },
+    }
     for (const row of [wrapper, malformed]) {
       expect(() => { assertV4RowAdmission(row) }).toThrow()
       const decoder = releasedV4SessionFormatCodec.createDecoder({ type: 'session', ...header }, 'recoverable')

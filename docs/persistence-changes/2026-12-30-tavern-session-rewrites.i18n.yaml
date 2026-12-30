@@ -1,0 +1,28 @@
+# Bilingual-pair consistency record for 2026-12-30-tavern-session-rewrites.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write docs/persistence-changes/2026-12-30-tavern-session-rewrites.md
+/:
+  en: 3d5a424ae7d7e46b
+  zh: c22a8e4a62d8cc1a
+/2026-12-30-tavern-session-rewrites:
+  en: a088fc3c2d68b461
+  zh: 9317bc1b6e0ba89b
+/2026-12-30-tavern-session-rewrites/summary:
+  en: c39616bce8bb16c8
+  zh: 46e495a72e884dfe
+/2026-12-30-tavern-session-rewrites/table-of-contents:
+  en: 6cf314a069ceb451
+  zh: 9adff678e9ecab3b
+/2026-12-30-tavern-session-rewrites/declaration:
+  en: 6907136f28e48c90
+  zh: 02f8298485f3d8e7
+/2026-12-30-tavern-session-rewrites/compatibility:
+  en: 555ffed01b82b540
+  zh: 1ea3f6cac31af8e0
+/2026-12-30-tavern-session-rewrites/verification:
+  en: 19e79d579c56e3e1
+  zh: 2ba989110c55fb3e
+/2026-12-30-tavern-session-rewrites/dev-note:
+  en: b75c8458928b72b9
+  zh: 003ba4e17b4b5269

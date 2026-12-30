@@ -23,6 +23,8 @@ export interface SessionFormatHeader extends SessionFormatJsonObject {
   readonly origin?: 'subagent'
   readonly delegationDepth: number
   readonly agentPreset?: string
+  /** 仅 V4 支持显式截断代次，须为正安全整数；省略表示第 0 代。 */
+  readonly truncationGeneration?: number
 }
 
 /** One decoded logical Session event. */

@@ -38,12 +38,13 @@ import {
 } from '@deepseek-ai/dsh-session/fork'
 import {
   SessionPersistenceNotFoundError,
+  SessionRewriteUncertainError,
   SessionTruncationConflictError,
 } from '@deepseek-ai/dsh-session-persistence'
 import { SessionQueryError, type SessionObservation } from '@deepseek-ai/dsh-session-query'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import type { Workspace } from '@deepseek-ai/dsh-workspace'
-import type { ApiSessionAgentController } from './agent.ts'
+import { ApiSessionCwdConflict, type ApiSessionAgentController } from './agent.ts'
 import type {
   SessionBindCardRequest,
   SessionBindCardValue,
@@ -426,12 +427,21 @@ export async function executeEditMessage(
   })
 }
 
-/** 在同一写锁内按楼层回溯，返回前缀与保留楼层追加记录的总长度，随后重开原活跃会话。 */
+/**
+ * 在同一写锁内原子回溯楼层，确认持久化后重开原活跃会话。
+ * @param ctx - 会话与存储服务。
+ * @param agents - 管理活跃会话的控制器。
+ * @param request - 保留前缀、预期代次与重开选项。
+ * @param signal - 主机侧可选的提交前取消信号。
+ * @returns 已提交的代次与包含保留楼层修订的事件总数。
+ */
 export async function executeTruncateToFloor(
   ctx: Context,
   agents: ApiSessionAgentController,
   request: SessionTruncateToFloorRequest,
+  signal?: AbortSignal,
 ): Promise<SessionTruncateToFloorValue> {
+  signal?.throwIfAborted()
   if (!Number.isSafeInteger(request.retainedCount) || request.retainedCount < 0) {
     throw new RemoteError('gateway/bad-request', 'retainedCount must be a non-negative safe integer', {})
   }
@@ -451,40 +461,47 @@ export async function executeTruncateToFloor(
     await agents.disposeAgent(request.sessionId)
   }
 
-  let result: SessionTruncateToFloorValue
+  let result: SessionTruncateToFloorValue | SessionRewriteUncertainError | undefined
   try {
-    const writer = await persistence.open(request.sessionId, 'write')
+    const { sessionId, retainedCount, expectedGeneration } = request
+    const options = signal === undefined ? {} : { signal }
+    const writer = await persistence.open(sessionId, 'write', options)
     try {
-      if (writer.truncateTo === undefined) {
-        throw new RemoteError('gateway/internal', 'active persistence backend does not support atomic truncateTo', {})
+      if (writer.rewriteFrom === undefined) {
+        throw new RemoteError('gateway/internal', '当前存储后端不支持原子回溯（rewriteFrom），未修改会话日志。', {})
       }
-      const overlays = request.retainedCount === 0 ? []
-        : buildTavernRollbackTail((await writer.read(request.retainedCount)).events, request.retainedCount)
-      const prefix = await writer.truncateTo(request.retainedCount, {
-        ...(request.expectedGeneration === undefined ? {} : { expectedGeneration: request.expectedGeneration }),
-      })
+      const suffix = retainedCount === 0 ? [] : (await writer.read(retainedCount, undefined, options)).events
+      const replacementEvents = buildTavernRollbackTail(suffix, retainedCount)
       try {
-        if (overlays.length > 0) {
-          await writer.append(overlays)
-          await writer.flush()
-        }
-        result = { generation: prefix.generation, retainedCount: prefix.retainedCount + overlays.length }
-      } finally {
-        // 截断已提交，即使追加失败也不能再使用旧代次的投影。
-        await ctx.get('sessionProjectionCache')?.invalidate(request.sessionId)
+        result = await writer.rewriteFrom(retainedCount, replacementEvents, {
+          ...options,
+          ...(expectedGeneration === undefined ? {} : { expectedGeneration }),
+        })
+      } catch (error) {
+        if (!(error instanceof SessionRewriteUncertainError)) throw error
+        result = error
       }
+      // 两种结果都已替换日志；释放写锁之前清除旧投影。
+      await ctx.get('sessionProjectionCache')?.invalidate(sessionId)
+      if (result instanceof SessionRewriteUncertainError) throw result
     } finally {
       await writer.close()
     }
   } catch (error: unknown) {
+    // 清理失败不能把已经发生的替换误报为未提交，尤其不能掩盖需要核对日志的情形。
+    if (result instanceof SessionRewriteUncertainError) throw new RemoteError('gateway/internal', result.message, {})
+    if (result !== undefined) {
+      throw new RemoteError('gateway/internal', `回溯已提交至第 ${result.generation} 代，但清理失败，请重新打开会话并核对内容。`, {})
+    }
     if (error instanceof RemoteError) throw error
     if (error instanceof SessionTruncationConflictError) {
       throw new RemoteError('session/truncation-conflict', error.message, {
-        sessionId: request.sessionId,
+        sessionId: error.sessionId,
         expectedGeneration: error.expectedGeneration,
         actualGeneration: error.actualGeneration,
       })
     }
+    if (signal?.aborted && error === signal.reason) throw error
     if (error instanceof SessionPersistenceNotFoundError) {
       throw new RemoteError('session/not-found', error.message, { sessionId: request.sessionId })
     }
@@ -594,7 +611,14 @@ export async function executeForkAtSwipe(
   return { sessionId: childId }
 }
 
-/** 将 SillyTavern 经典聊天记录（JSON/JSONL）无损批量导入为原生纯酒馆会话事件流。 */
+/**
+ * 将经典聊天记录导入空会话；原会话已有对话时另建会话。
+ * @param ctx - 提供会话、工作区和持久化服务。
+ * @param agents - 负责认领或新建会话。
+ * @param defaultCwd - 未指定目录也没有可继承目录时使用的路径。
+ * @param request - 待导入的开场白、聊天记录和可选的目标会话。
+ * @returns 实际写入的会话标识及导入条数。
+ */
 export async function executeImportClassicChat(
   ctx: Context,
   agents: ApiSessionAgentController,
@@ -605,13 +629,30 @@ export async function executeImportClassicChat(
     throw new RemoteError('gateway/bad-request', 'importClassicChat requires at least one greeting or message', {})
   }
   const format = request.format ?? 'jsonl'
-  const cwd = request.cwd ?? defaultCwd
+  const { sessionId } = request
+  let workspace: Workspace | undefined
+  let cwd = request.cwd
+  if (cwd === undefined && sessionId !== undefined) {
+    workspace = ctx.workspaceRegistry.list().find(entry => entry.sessionIds.includes(sessionId))
+    // 复用会话要求目录字符串完全相同；工作区路径经过规范化，可能与会话头中的原始写法不同。
+    cwd = ctx.agents.get(sessionId)?.session.header.cwd
+      ?? (await ctx.get('sessionPersistence')?.stat(sessionId))?.header.cwd
+      ?? workspace?.path
+  }
+  const placement = {
+    cwd: cwd ?? defaultCwd,
+    reusable: (id: SessionId) => !ctx.workspaceRegistry.archivedSessionIds.includes(id),
+  }
   const created = await agents.createSession({
-    ...(request.sessionId === undefined ? {} : { sessionId: request.sessionId }),
-    cwd,
-    reusable: id => !ctx.workspaceRegistry.archivedSessionIds.includes(id),
+    ...placement,
+    ...(sessionId === undefined ? {} : { sessionId }),
+  }).catch((error: unknown) => {
+    // 显式改选目录时另建会话，不能把原标识迁到其他目录。
+    if (request.cwd !== undefined && error instanceof ApiSessionCwdConflict) return agents.createSession(placement)
+    throw error
   })
   const agent = created.agent
+  if (workspace !== undefined && agent.id !== sessionId) await workspace.attachSession(agent.id)
   let turnCounter = 0
 
   const importedCount = await agent.runMaintenance(() => {

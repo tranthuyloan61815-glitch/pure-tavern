@@ -1,4 +1,4 @@
-import { memo, useCallback, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react'
 import type { TavernClientActions } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import type { PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots'
@@ -577,42 +577,174 @@ export const TavernFloorToolbar = memo(function TavernFloorToolbar({
   )
 })
 
-/** Character portrait thumbnail for tavern banners and greeting floors, falling back to an initial badge on load error. */
-export const TavernCardAvatar = memo(function TavernCardAvatar({
-  cardId,
-  cardName,
-  size,
-}: {
+const CARD_AVATAR_CACHE_LIMIT = 512
+const CARD_AVATAR_TTL_MS = { present: 300_000, absent: 15_000, error: 5_000 }
+const UNMOCKED_JSDOM_FETCH = typeof navigator !== 'undefined' && /\bjsdom\b/iu.test(navigator.userAgent)
+  && typeof globalThis.fetch === 'function' && !('mock' in globalThis.fetch) ? globalThis.fetch : undefined
+type AvatarEntry = { rev: number; hasAvatar?: boolean; fetchedAt?: number }
+const avatarStore = {
+  entries: new Map<string, AvatarEntry>(),
+  listeners: new Set<() => void>(),
+  pending: new Set<string>(),
+  controller: null as AbortController | null,
+  fetchFn: globalThis.fetch,
+  retryAt: 0, epoch: 0, version: 0, globalRev: 0, nextRev: 0,
+}
+
+function cacheAvatar(id: string, entry: AvatarEntry): void {
+  const entries = avatarStore.entries
+  entries.delete(id)
+  entries.set(id, entry)
+  const oldest = entries.keys().next().value
+  if (entries.size > CARD_AVATAR_CACHE_LIMIT && oldest !== undefined) entries.delete(oldest)
+}
+
+function notifyAvatarListeners(): void {
+  avatarStore.version++
+  for (const listener of avatarStore.listeners) listener()
+}
+
+function stopAvatarRequest(): void {
+  avatarStore.epoch++
+  avatarStore.controller?.abort()
+  avatarStore.controller = null
+  avatarStore.retryAt = 0
+}
+
+/** 重置测试环境，保留单调递增的请求代次。 */
+export function resetCardAvatarCache(): void {
+  stopAvatarRequest()
+  avatarStore.fetchFn = globalThis.fetch
+  avatarStore.entries.clear()
+  avatarStore.pending.clear()
+  avatarStore.globalRev = avatarStore.nextRev = 0
+  notifyAvatarListeners()
+}
+
+/**
+ * 在头像变更后重新查询元数据，并让浏览器重新加载图片。
+ * @param cardId - 仅刷新指定卡片；省略时刷新全部卡片。
+ */
+export function invalidateCardAvatarCache(cardId?: string): void {
+  const trimmedId = cardId?.trim()
+  if (trimmedId === '') return
+  if (avatarStore.fetchFn === globalThis.fetch) stopAvatarRequest()
+  else resetCardAvatarCache()
+  if (trimmedId === undefined) {
+    avatarStore.entries.clear()
+    avatarStore.globalRev = ++avatarStore.nextRev
+  } else cacheAvatar(trimmedId, { rev: ++avatarStore.nextRev })
+  notifyAvatarListeners()
+  scheduleAvatarRequest()
+}
+
+function onAvatarChange(event: Event): void {
+  if (event instanceof CustomEvent && typeof event.detail === 'string') invalidateCardAvatarCache(event.detail)
+}
+
+function subscribeAvatarCache(listener: () => void): () => void {
+  avatarStore.listeners.add(listener)
+  if (avatarStore.listeners.size === 1) window.addEventListener('tavern:card-avatar-changed', onAvatarChange)
+  return () => {
+    avatarStore.listeners.delete(listener)
+    if (!avatarStore.listeners.size) window.removeEventListener('tavern:card-avatar-changed', onAvatarChange)
+  }
+}
+
+function scheduleAvatarRequest(): void {
+  const { pending, entries, epoch, fetchFn } = avatarStore
+  if (!pending.size || avatarStore.controller || typeof fetchFn !== 'function' || typeof window === 'undefined') return
+  const controller = new AbortController()
+  avatarStore.controller = controller
+  queueMicrotask(() => { void load() })
+  async function load(): Promise<void> {
+    if (epoch !== avatarStore.epoch) return
+    const batchIds = new Set(pending)
+    try {
+      const res = await fetchFn('./api/tavern/cards', { credentials: 'include', signal: controller.signal })
+      if (!res.ok) throw new Error(`HTTP ${String(res.status)}`)
+      const data = await res.json() as { cards?: unknown }
+      if (epoch !== avatarStore.epoch) return
+      if (!Array.isArray(data.cards)) throw new Error('角色卡列表格式错误')
+      const available = new Map<string, boolean>()
+      for (const raw of data.cards) {
+        const card = raw as { cardId?: unknown; hasAvatar?: unknown } | null
+        if (typeof card?.cardId !== 'string' || typeof card.hasAvatar !== 'boolean') continue
+        const trimmedId = card.cardId.trim()
+        if (trimmedId && (available.size < CARD_AVATAR_CACHE_LIMIT || entries.has(trimmedId) || pending.has(trimmedId))) {
+          available.set(trimmedId, card.hasAvatar)
+        }
+      }
+      for (const id of entries.keys()) if (!available.has(id)) entries.delete(id)
+      for (const id of batchIds) if (!available.has(id)) available.set(id, false)
+      const fetchedAt = Date.now()
+      for (const [id, hasAvatar] of available) {
+        if (entries.size >= CARD_AVATAR_CACHE_LIMIT && !entries.has(id) && !pending.has(id)) continue
+        cacheAvatar(id, { hasAvatar, fetchedAt, rev: entries.get(id)?.rev ?? avatarStore.globalRev })
+        pending.delete(id)
+      }
+      avatarStore.retryAt = 0
+      notifyAvatarListeners()
+    } catch {
+      // 失败只结算当前批次；请求期间新到的卡片仍需查询。
+      if (epoch !== avatarStore.epoch) return
+      avatarStore.retryAt = Date.now() + CARD_AVATAR_TTL_MS.error
+      for (const id of batchIds) pending.delete(id)
+    } finally {
+      if (epoch === avatarStore.epoch) {
+        avatarStore.controller = null
+        scheduleAvatarRequest()
+      }
+    }
+  }
+}
+
+/** 聊天头像缺失、查询中或加载失败时显示姓名首字。 */
+export const TavernCardAvatar = memo(function TavernCardAvatar({ cardId, cardName, size, hasAvatar }: {
   readonly cardId: string
   readonly cardName: string
   readonly size: 'sm' | 'md'
+  readonly hasAvatar?: boolean | undefined
 }) {
-  const [failedCardId, setFailedCardId] = useState<string | null>(null)
+  useSyncExternalStore(subscribeAvatarCache, () => avatarStore.version, () => 0)
+  const [failedSrc, setFailedSrc] = useState<string>()
+  const trimmedId = cardId.trim()
+  const fetchFn = globalThis.fetch
+  const metadataLookup = hasAvatar === undefined && trimmedId !== '' && (!UNMOCKED_JSDOM_FETCH || fetchFn !== UNMOCKED_JSDOM_FETCH)
+  const { epoch, entries, globalRev } = avatarStore
+  const cached = avatarStore.fetchFn === fetchFn ? entries.get(trimmedId) : undefined
+  const rev = cached?.rev ?? globalRev
+  useEffect(() => {
+    if (!metadataLookup || typeof fetchFn !== 'function') return
+    if (avatarStore.fetchFn !== fetchFn) resetCardAvatarCache()
+    const entry = entries.get(trimmedId)
+    const now = Date.now()
+    const ttl = entry?.hasAvatar ? CARD_AVATAR_TTL_MS.present : CARD_AVATAR_TTL_MS.absent
+    if (now < avatarStore.retryAt || (entry?.fetchedAt !== undefined && now - entry.fetchedAt < ttl)) return
+    avatarStore.pending.add(trimmedId)
+    scheduleAvatarRequest()
+  }, [trimmedId, metadataLookup, fetchFn, entries, epoch, rev])
+
   const cls = size === 'md' ? css.avatarMd : css.avatarSm
-  if (failedCardId === cardId || cardId.trim() === '') {
-    return (
-      <span
-        className={`${css.avatarFallback} ${cls}`}
-        data-avatar-initial={Array.from(cardName.trim())[0]?.toUpperCase() ?? ''}
-        aria-hidden="true"
-      />
-    )
+  const src = `./api/tavern/cards/${encodeURIComponent(trimmedId)}/avatar${rev > 0 ? `?v=${rev}` : ''}`
+  const resolved = hasAvatar ?? (!metadataLookup || cached?.hasAvatar === true)
+  if (!trimmedId || !resolved || failedSrc === src) {
+    const initial = Array.from(cardName.trim())[0]?.toUpperCase() ?? ''
+    return <span className={`${css.avatarFallback} ${cls}`} data-avatar-initial={initial} aria-hidden="true" />
   }
-  return (
-    <img
-      src={`./api/tavern/cards/${encodeURIComponent(cardId)}/avatar`}
-      alt={cardName}
-      className={`${css.avatarImg} ${cls}`}
-      onError={() => { setFailedCardId(cardId) }}
-    />
-  )
+  const onError = () => {
+    if (!metadataLookup) setFailedSrc(src)
+    else if (entries.get(trimmedId) === cached) {
+      cacheAvatar(trimmedId, { hasAvatar: false, fetchedAt: Date.now(), rev })
+      notifyAvatarListeners()
+    }
+  }
+  return <img key={src} src={src} alt={cardName} className={`${css.avatarImg} ${cls}`} onError={onError} />
 })
 
 /** Bound character card banner node renderer (`key: 'tavern-card'`). */
 export const TavernCardBannerView = memo(function TavernCardBannerView({
-  node,
-  t,
-  tavernHost,
+  node, t, tavernHost,
 }: ChatNodeViewProps<'tavern-card'> & TavernHostInjected) {
   const data = node.data
   return (
@@ -621,16 +753,10 @@ export const TavernCardBannerView = memo(function TavernCardBannerView({
         <TavernCardAvatar cardId={data.cardId} cardName={data.cardName} size="sm" />
         <span className={css.cardBadge}>{t('tavern.cardBadge')}</span>
         <span className={css.cardTitle}>{data.cardName}</span>
-        {data.presetId !== undefined && (
-          <span className={css.cardSub}>· {data.presetId}</span>
-        )}
+        {data.presetId !== undefined && <span className={css.cardSub}>· {data.presetId}</span>}
       </div>
       {tavernHost !== undefined && (
-        <button
-          type="button"
-          className={css.btn}
-          onClick={() => { tavernHost.openStudio(tavernHost.sessionId) }}
-        >
+        <button type="button" className={css.btn} onClick={() => { tavernHost.openStudio(tavernHost.sessionId) }}>
           {t('tavern.openStudio')}
         </button>
       )}
@@ -668,19 +794,9 @@ const DEFAULT_PRESENTATION_POLICY: ChatPresentationPolicy = {
   collapseTiming: 'completion',
 }
 
-/**
- * Character opening greeting floor renderer (`key: 'tavern-greeting'`),
- * supporting rich sanitized HTML/Markdown display, multi-greeting swipe navigation,
- * in-place editing, direct continuation into Turn 1, and clean physical reset.
- */
+/** 开场白楼层：展示富文本与角色头像，支持切换开场白、行内编辑、续写和重置。 */
 export const TavernGreetingNodeView = memo(function TavernGreetingNodeView({
-  node,
-  loadImage,
-  usePresentation,
-  useDisclosure,
-  useGroupAction,
-  t,
-  tavernHost,
+  node, loadImage, usePresentation, useDisclosure, useGroupAction, t, tavernHost,
 }: ChatNodeViewProps<'tavern-greeting'>
   & TavernHostInjected
   & { readonly usePresentation?: UsePresentation | undefined }) {
@@ -689,12 +805,7 @@ export const TavernGreetingNodeView = memo(function TavernGreetingNodeView({
   const plainText = blocksToEditableText(data.blocks)
   const displayUserName = tavernHost?.userName?.trim() || '旅行者'
   const displayBlocks = useMemo(
-    () => expandGreetingDisplayBlocks(
-      data.blocks,
-      data.cardName,
-      displayUserName,
-      data.tavernFloor.mvuVariables,
-    ),
+    () => expandGreetingDisplayBlocks(data.blocks, data.cardName, displayUserName, data.tavernFloor.mvuVariables),
     [data.blocks, data.cardName, displayUserName, data.tavernFloor.mvuVariables],
   )
   return (

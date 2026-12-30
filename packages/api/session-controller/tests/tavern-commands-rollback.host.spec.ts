@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
@@ -69,6 +69,7 @@ describe('酒馆按楼层回溯并重开持久化会话', () => {
   })
 
   afterEach(async () => {
+    vi.restoreAllMocks()
     await ctx.fiber.dispose()
     await rm(root, { recursive: true, force: true })
   })
@@ -174,13 +175,25 @@ describe('酒馆按楼层回溯并重开持久化会话', () => {
     await commands.editMessage({ sessionId, targetSeq: floor.seq, text: '后文' })
     await agents.disposeAgent(sessionId)
     const request = { sessionId, retainedCount: targetSeq + 1 }
+    const writer = await ctx.sessionPersistence.open(sessionId, 'write')
+    vi.spyOn(ctx.sessionPersistence, 'open').mockResolvedValueOnce(writer)
+    const rewrite = vi.spyOn(writer, 'rewriteFrom')
+    const truncate = vi.spyOn(writer, 'truncateTo')
+    const append = vi.spyOn(writer, 'append')
+    const flush = vi.spyOn(writer, 'flush')
     const result = await commands.truncateToFloor({ ...request, expectedGeneration: 0 })
     expect(result).toEqual({ generation: 1, retainedCount: targetSeq + 4 })
     expect(ctx.sessions.get(sessionId)).toBeUndefined()
     const first = await stored(sessionId)
     expect(first).toHaveLength(result.retainedCount)
+    expect(rewrite).toHaveBeenCalledExactlyOnceWith(request.retainedCount, first.slice(request.retainedCount), { expectedGeneration: 0 })
+    expect(truncate).not.toHaveBeenCalled()
+    expect(append).not.toHaveBeenCalled()
+    expect(flush).not.toHaveBeenCalled()
     await expect(commands.truncateToFloor({ ...request, expectedGeneration: 0 }))
-      .rejects.toMatchObject({ code: 'session/truncation-conflict' })
+      .rejects.toMatchObject({
+        code: 'session/truncation-conflict', details: { sessionId, expectedGeneration: 0, actualGeneration: 1 },
+      })
     expect(await stored(sessionId)).toEqual(first)
     const repeated = await commands.truncateToFloor({ ...request, expectedGeneration: 1, reactivate: true })
     expect(repeated).toEqual({ generation: 2, retainedCount: result.retainedCount })

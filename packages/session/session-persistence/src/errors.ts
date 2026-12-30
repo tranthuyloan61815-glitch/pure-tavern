@@ -36,7 +36,7 @@ export class SessionAlreadyOwnedError extends Error {
   }
 }
 
-/** A mutation (`append`/`flush`) was called on a read handle. */
+/** 在只读句柄上尝试追加、刷新、截断或替换日志。 */
 export class SessionReadOnlyError extends Error {
   /**
    * @param sessionId - the session the read handle observes.
@@ -131,13 +131,15 @@ export class SessionFormatUnsupportedError extends Error {
  * @returns the stable refusal text, without a raw-log path suffix.
  */
 export function sessionFormatVersionRefusal(id: string, version: number): string {
+  const prefix = `session "${id}" uses log format v${version}, `
   return version > SESSION_FORMAT_VERSION
-    ? `session "${id}" uses log format v${version}, but this harness reads only v${SESSION_FORMAT_VERSION}: the log was written by a newer harness — upgrade the harness to open it`
-    : `session "${id}" uses log format v${version}, older than the supported v${SESSION_FORMAT_VERSION}, and this build ships no upgrade path for it`
+    ? prefix + `but this harness reads only v${SESSION_FORMAT_VERSION}: `
+      + 'the log was written by a newer harness — upgrade the harness to open it'
+    : prefix + `older than the supported v${SESSION_FORMAT_VERSION}, and this build ships no upgrade path for it`
 }
 
 /**
- * `truncateTo` 检测到请求基于过期或冲突的 Epoch/Generation，拒绝覆盖最新会话日志。
+ * 截断或替换后缀时检测到代次冲突，拒绝覆盖最新会话日志。
  */
 export class SessionTruncationConflictError extends Error {
   constructor(
@@ -147,5 +149,18 @@ export class SessionTruncationConflictError extends Error {
   ) {
     super(`session "${sessionId}": generation conflict during truncation (expected ${expectedGeneration}, actual ${actualGeneration})`)
     this.name = 'SessionTruncationConflictError'
+  }
+}
+
+/** 日志已替换，但目录同步等持久化操作失败；关闭句柄并重新打开核对，不能直接重试。 */
+export class SessionRewriteUncertainError extends Error {
+  /**
+   * @param sessionId - 被替换的会话。
+   * @param targetGeneration - 本次替换拟提交的代次。
+   * @param cause - 未能确认持久化的原始错误。
+   */
+  constructor(readonly sessionId: SessionId, readonly targetGeneration: number, cause: unknown) {
+    super(`会话「${sessionId}」已替换至第 ${targetGeneration} 代，但无法确认持久化，请重新打开会话并核对内容。`, { cause })
+    this.name = 'SessionRewriteUncertainError'
   }
 }

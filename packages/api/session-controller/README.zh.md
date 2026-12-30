@@ -78,7 +78,9 @@ Client 的首次 `follow`、重连首屏与 `loadOlder()` 至少请求 50 条以
 
 酒馆的 `forkAtSwipe` 要求目标楼层不晚于分叉点。指定候选时，控制器从父会话完整日志读取该候选及其编辑，因而可以从原楼层分叉到后来重生成的回复。
 
-`truncateToFloor` 请求中的 `retainedCount` 指定原始日志前缀的长度。控制器在同一写锁内补回保留楼层的后续记录。响应中的 `retainedCount` 包含这些记录，因此可能大于请求值。
+`truncateToFloor` 请求中的 `retainedCount` 指定原始日志前缀的长度。控制器持有写锁时调用一次 `rewriteFrom`，同时写入该前缀和保留楼层的后续修订。响应返回新代次 `generation` 和最终事件数 `retainedCount`，后者可能大于请求值。存储后端未实现 `rewriteFrom` 时，控制器拒绝回滚，日志保持不变。
+
+传入 `expectedGeneration` 后，代次不符的回滚会收到 `session/truncation-conflict`。省略时以写锁内的当前日志为准。如果服务端报告替换后无法确认数据已持久化，或报告提交后清理失败，请重新打开会话并核对内容，再决定是否重试。回滚成功后，控制器重新打开原先活跃的会话；若 `reactivate` 为真，也会打开原先未激活的会话。
 
 重新绑定开场白会重置候选集合；新生成的候选从新卡开场白列表末尾开始编号。
 

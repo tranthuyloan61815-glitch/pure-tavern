@@ -8,7 +8,7 @@ import type {
   TavernWorldInfoBook,
 } from '@deepseek-ai/dsh-tavern-asset-library/types'
 import { tavernApi } from './api.ts'
-import type { TAVERN_UI_NS } from './locales.ts'
+import { zh, type TAVERN_UI_NS, type TavernUiKey } from './locales.ts'
 import css from './tavern-ui.module.css'
 
 /** Starting task offered by the Card Workbench modal. */
@@ -67,12 +67,12 @@ const TASK_DESC_KEYS = {
   blank: 'cardWorkbench.taskBlankDesc',
 } as const satisfies Record<CardWorkbenchTaskKind, string>
 
-const ASSET_KIND_LABELS: Record<CardWorkbenchAssetKind, string> = {
-  card: '角色卡',
-  script: '剧本',
-  worldbook: '世界书',
-  preset: '预设',
-}
+const ASSET_KIND_LABEL_KEYS = {
+  card: 'cardWorkbench.assetCard',
+  script: 'cardWorkbench.assetScript',
+  worldbook: 'cardWorkbench.assetWorldBook',
+  preset: 'cardWorkbench.assetPreset',
+} as const satisfies Record<CardWorkbenchAssetKind, TavernUiKey>
 
 const RESOURCE_TAB_BY_PREFIX = {
   'script:': 'story',
@@ -89,20 +89,21 @@ function isResourcePrefix(value: string): value is ResourcePrefix {
 const CONFIRM_BEFORE_WRITE = '先给出最小改动方案并等我确认；未经我确认，不要写入或修改任何资产。'
 
 /**
- * Build the initial instruction for a Card Workbench session.
- *
- * Every task asks the Agent to read the referenced target with
- * `tavern_list_assets`, keep edits minimal, and wait for confirmation before writing.
- * @param input - Selected task, optional target reference, and freeform notes.
- * @returns The prompt handed to the Card Agent on launch.
+ * 生成卡片工作台首条指令，要求先读资产并在写入前等待确认。
+ * @param input - 任务、目标资产及补充要求。
+ * @param t - 当前语言的翻译函数；独立调用默认使用中文资产名称。
+ * @returns 启动卡片工作台时提交的指令。
  */
-export function buildCardWorkbenchPrompt(input: CardWorkbenchPromptInput): string {
+export function buildCardWorkbenchPrompt(
+  input: CardWorkbenchPromptInput,
+  t: (key: TavernUiKey) => string = key => zh[key],
+): string {
   const notes = (input.notes ?? '').trim()
   const targetId = (input.targetId ?? '').trim()
   const targetKind = input.targetKind ?? 'card'
   const targetName = (input.targetName ?? '').trim() || targetId
   const ref = targetId !== ''
-    ? `${ASSET_KIND_LABELS[targetKind]}「${targetName}」(id=${targetId})`
+    ? `${t(ASSET_KIND_LABEL_KEYS[targetKind])}「${targetName}」(id=${targetId})`
     : ''
 
   if (input.task === 'blank') {
@@ -244,7 +245,7 @@ export function TavernCardWorkbenchModal({
       return
     }
 
-    const prompt = buildCardWorkbenchPrompt({ task, targetKind, targetId, targetName, notes })
+    const prompt = buildCardWorkbenchPrompt({ task, targetKind, targetId, targetName, notes }, t)
     setBusy(true)
     setErrorText(null)
     try {

@@ -245,12 +245,10 @@ function identity(value: JsonlPhysicalIdentity): string {
 }
 
 /**
- * Read one stable revision of a JSONL file with a single retry. If an append
- * overlaps both reads, return the second read's committed pre-read prefix
- * instead of starving behind a continuous writer.
- * @param path - the generation file to read.
- * @param signal - optional cancellation for the stat/read work.
- * @returns the stable bytes (or the committed prefix) and their stat identity.
+ * 读取同一代文件的内容与物理标识。路径发生变化时，通过打开的文件描述符固定重读范围。
+ * @param path - 目标日志路径。
+ * @param signal - 可选取消信号。
+ * @returns 同一文件的完整快照，或并发追加前的前缀。
  */
 export async function readStableJsonlFile(
   path: string,
@@ -265,19 +263,36 @@ async function readStableSnapshot(
   fs: GenerationFileSystem,
 ): Promise<StablePhysicalFile> {
   signal?.throwIfAborted()
-  let before = await fs.stat(path)
-  for (let attempt = 0; ; attempt += 1) {
-    const bytes = await fs.readFile(path, signal)
+  const before = await fs.stat(path)
+  const bytes = await fs.readFile(path, signal)
+  signal?.throwIfAborted()
+  const after = await fs.stat(path)
+  signal?.throwIfAborted()
+  if (identity(before) === identity(after) && BigInt(bytes.length) === after.size) {
+    return { bytes, identity: after }
+  }
+
+  // 路径可能再次切换。按同一个描述符的初始大小读取，不追赶并发追加，也不借用新文件的长度。
+  const handle = await fs.open(path, 'r')
+  try {
+    const pinned = await handle.stat({ bigint: true })
     signal?.throwIfAborted()
-    const after = await fs.stat(path)
-    if (identity(before) === identity(after)) {
+    const snapshot = Buffer.allocUnsafe(Number(pinned.size))
+    for (let offset = 0; offset < snapshot.length;) {
+      const length = Math.min(snapshot.length - offset, MIGRATION_WORK_CHUNK_BYTES)
+      const { bytesRead } = await handle.read(snapshot, offset, length, offset)
       signal?.throwIfAborted()
-      return { bytes, identity: after }
+      if (bytesRead === 0) throw new JsonlGenerationSourceChangedError(path)
+      offset += bytesRead
     }
-    if (attempt === 1) {
-      return { bytes: bytes.subarray(0, Number(before.size)), identity: before }
+    const current = await fs.stat(path)
+    signal?.throwIfAborted()
+    if (current.dev === pinned.dev && current.ino === pinned.ino && current.size < pinned.size) {
+      throw new JsonlGenerationSourceChangedError(path)
     }
-    before = after
+    return { bytes: snapshot, identity: pinned }
+  } finally {
+    await handle.close()
   }
 }
 

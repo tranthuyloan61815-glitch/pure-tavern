@@ -1,0 +1,16 @@
+# Bilingual-pair consistency record for guide.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write docs/upgrade-guide/v0.2.2-rc.5/tavern-session-rewrites/guide.md
+/:
+  en: 0b7259107cc7ba2b
+  zh: dbbe1c6f45fd085c
+/upgrade-readers-and-storage-before-rolling-back-tavern-sessions:
+  en: 3707f8df4c07d2c5
+  zh: b9802f23459482c5
+/upgrade-readers-and-storage-before-rolling-back-tavern-sessions/change:
+  en: c420d5c88f90013b
+  zh: 16aa51b30dcfd9fd
+/upgrade-readers-and-storage-before-rolling-back-tavern-sessions/migration:
+  en: c2e755dfde4c4509
+  zh: 8447caaa57096ff0

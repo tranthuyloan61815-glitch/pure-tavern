@@ -9,7 +9,9 @@ import type { Branded } from '@deepseek-ai/dsh-brand'
 import type { LlmAttemptId, MessageId } from '@deepseek-ai/dsh-llm/brand'
 import type { LlmModelBadge, TextBlock } from '@deepseek-ai/dsh-llm'
 import type { SessionId, SessionSeq, SessionSeqCursor } from '@deepseek-ai/dsh-session/types'
-import type { SessionProjectionMap, SessionProjectionSummaryExcluded, SessionProjectionSummaryValues } from '@deepseek-ai/dsh-session-projection/types'
+import type {
+  SessionProjectionMap, SessionProjectionSummaryExcluded, SessionProjectionSummaryValues,
+} from '@deepseek-ai/dsh-session-projection/types'
 import type { Principal } from '@deepseek-ai/dsh-typert-protocol'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
@@ -299,9 +301,7 @@ export interface SessionSelectModelRequest extends ModelSelection {
 }
 
 /** Accepted model selection after Host resolution. */
-export interface SessionSelectModelValue {
-  readonly selected: ModelSelection
-}
+export interface SessionSelectModelValue { readonly selected: ModelSelection }
 
 /** Session rename request. */
 export interface SessionRenameRequest {
@@ -325,9 +325,7 @@ export interface SessionForkRequest {
 }
 
 /** Identity of a newly forked Session. */
-export interface SessionForkValue {
-  readonly sessionId: SessionId
-}
+export interface SessionForkValue { readonly sessionId: SessionId }
 
 /** Session prompt request. */
 export interface SessionPromptRequest {
@@ -341,9 +339,7 @@ export interface SessionPromptRequest {
 }
 
 /** Receipt after one prompt enters the target Agent inbox. */
-export interface SessionPromptValue {
-  readonly accepted: true
-}
+export interface SessionPromptValue { readonly accepted: true }
 
 /** Durable image read request. */
 export interface SessionAttachmentRequest {
@@ -367,19 +363,13 @@ export interface SessionUpdateQueueRequest {
 }
 
 /** Receipt after one pending queue mutation commits. */
-export interface SessionUpdateQueueValue {
-  readonly accepted: true
-}
+export interface SessionUpdateQueueValue { readonly accepted: true }
 
 /** Active-turn cancellation request. */
-export interface SessionCancelRequest {
-  readonly sessionId: SessionId
-}
+export interface SessionCancelRequest { readonly sessionId: SessionId }
 
 /** Receipt after cancellation is admitted to the live Agent. */
-export interface SessionCancelValue {
-  readonly accepted: true
-}
+export interface SessionCancelValue { readonly accepted: true }
 
 /** Request to open one path prepared by a Session-aware caller on the Host desktop. */
 export interface SessionOpenWorkspacePathRequest {
@@ -392,9 +382,7 @@ export interface SessionOpenWorkspacePathRequest {
 }
 
 /** Confirmation that the Host handed a workspace path to its native opener. */
-export interface SessionOpenWorkspacePathValue {
-  readonly opened: true
-}
+export interface SessionOpenWorkspacePathValue { readonly opened: true }
 
 /** 绑定角色卡并写入开场白请求。 */
 export interface SessionBindCardRequest {
@@ -456,9 +444,7 @@ export interface SessionContinueMessageRequest {
 }
 
 /** 续写触发回执。 */
-export interface SessionContinueMessageValue {
-  readonly accepted: true
-}
+export interface SessionContinueMessageValue { readonly accepted: true }
 
 /** 原地编辑指定楼层消息内容请求。 */
 export interface SessionEditMessageRequest {
@@ -471,21 +457,23 @@ export interface SessionEditMessageRequest {
 }
 
 /** 原地编辑完成响应。 */
-export interface SessionEditMessageValue {
-  readonly seq: number
-}
+export interface SessionEditMessageValue { readonly seq: number }
 
-/** 物理截断（回滚删除楼层）请求。 */
+/** 一次提交原始前缀和保留楼层的后续修订。 */
 export interface SessionTruncateToFloorRequest {
   readonly sessionId: SessionId
+  /** 原日志要保留的前缀长度，不计重新编号的修订事件。 */
   readonly retainedCount: number
+  /** 指定时拒绝覆盖其他代次；省略时以写锁内的当前日志为准。 */
   readonly expectedGeneration?: number
+  /** 设为 true 时也重开原本未激活的会话；原活跃会话在提交成功后总会重开。 */
   readonly reactivate?: boolean
 }
 
-/** 物理截断结果响应。 */
+/** 已确认持久化的回溯结果。 */
 export interface SessionTruncateToFloorValue {
   readonly generation: number
+  /** 包含保留楼层修订的最终事件数，也是下一条事件的序号。 */
   readonly retainedCount: number
 }
 
@@ -510,7 +498,9 @@ export interface TavernImportMessageInput {
 
 /** 导入 SillyTavern 经典聊天记录请求。 */
 export interface SessionImportClassicChatRequest {
+  /** 可复用的空会话；已有对话或已归档时另建会话。 */
   readonly sessionId?: SessionId
+  /** 显式指定时优先使用；省略时继承原会话或其工作区目录，均不存在时使用默认目录。 */
   readonly cwd?: string
   readonly format?: 'jsonl' | 'json'
   readonly cardId?: string
@@ -557,9 +547,7 @@ export type SessionAddress =
   }
 
 /** One non-activating Session projection read. */
-export interface SessionProjectionsRequest {
-  readonly sessionId: SessionId
-}
+export interface SessionProjectionsRequest { readonly sessionId: SessionId }
 
 /** Exact projections carry their event cut; required migration returns sequence-free cache hints. Null means absent. */
 export type SessionProjectionsValue =
@@ -764,9 +752,7 @@ export interface SessionState {
 }
 
 /** Session identity for a passive state read or subscription. */
-export interface SessionStateRequest {
-  readonly sessionId: SessionId
-}
+export interface SessionStateRequest { readonly sessionId: SessionId }
 
 /** Wait bounds and assistant output window; timeout omission uses the fixed 30-second default. */
 export interface SessionWaitRequest extends SessionStateRequest {
@@ -800,9 +786,7 @@ export interface SessionEventsPage extends SessionPage {
 }
 
 /** Address for a passive event subscription. */
-export interface SessionObserveEventRequest {
-  readonly address: SessionAddress
-}
+export interface SessionObserveEventRequest { readonly address: SessionAddress }
 
 /** Readiness confirms subscription only; event continuity starts with the first delivered event. */
 export type SessionEventFrame =

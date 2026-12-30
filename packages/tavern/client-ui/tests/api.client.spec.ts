@@ -136,6 +136,32 @@ describe('response handling', () => {
 })
 
 describe('avatar URL', () => {
+  it('仅在上传、删除或恢复成功后通知聊天刷新，并规范化 ID', async () => {
+    const changes: string[] = []
+    const changed = (event: Event) => {
+      if (event instanceof CustomEvent && typeof event.detail === 'string') changes.push(event.detail)
+    }
+    window.addEventListener('tavern:card-avatar-changed', changed)
+    try {
+      respondWith(500, '上传失败')
+      await expect(tavernApi.uploadCardAvatar(' c/d ', new Uint8Array([1]))).rejects.toThrow('上传失败')
+      respondWith(200, '{"deleted":false}')
+      await tavernApi.deleteCard(' c/d ')
+      expect(changes).toHaveLength(0)
+      const upload = respondWith(200, '{"card":{"cardId":"c/d"}}')
+      await tavernApi.uploadCardAvatar(' c/d ', new Uint8Array([1]))
+      expect(upload.mock.calls[0]?.[0]).toBe(tavernCardAvatarUrl(' c/d '))
+      expect(tavernCardAvatarUrl(' c/d ')).toBe('./api/tavern/cards/c%2Fd/avatar')
+      respondWith(200, '{"deleted":true}')
+      await tavernApi.deleteCard(' c/d ')
+      respondWith(200, '{"card":{"cardId":"c/d"}}')
+      await tavernApi.restoreCard(' c/d ')
+      expect(changes).toEqual(['c/d', 'c/d', 'c/d'])
+    } finally {
+      window.removeEventListener('tavern:card-avatar-changed', changed)
+    }
+  })
+
   it('encodes the card id into a relative avatar path', () => {
     expect(tavernCardAvatarUrl('card-1')).toBe('./api/tavern/cards/card-1/avatar')
     expect(tavernCardAvatarUrl('a b')).toBe('./api/tavern/cards/a%20b/avatar')

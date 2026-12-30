@@ -46,11 +46,12 @@ export const checkpointRow = z.object({
  * `compatibleVersions` predate them. The reader (`identityMatches`) refuses an
  * absent format generation because no current Session log can prove that
  * record's fold semantics. It interprets absent lineage as unseeded only after
- * the format generation matches. Current-version writes always store all three
- * fields.
+ * the format generation matches.
+ * 截断代次独立于会话格式和缓存域版本。旧检查点省略代次时仅可用于未截断的日志（第 0 代）。
  */
 export const checkpointIdentity = z.object({
   formatVersion: z.number().int().nonnegative().optional(),
+  truncationGeneration: z.number().int().nonnegative().optional(),
   createdAt: z.number().int().nonnegative(),
   cwd: z.string().optional(),
   isSeeded: z.boolean().optional(),
@@ -99,8 +100,8 @@ export type CheckpointRecord = z.infer<typeof checkpointRecord>
  */
 export const projectionCacheDomainSpec = defineDomain({
   name: 'session_projcache',
-  version: 7,
-  compatibleVersions: [3, 4, 5, 6],
+  version: 8,
+  compatibleVersions: [3, 4, 5, 6, 7],
   invalidRecords: 'backup-and-skip',
   layout: 'per-record',
   tables: { sessions: domainTable<SessionId, CheckpointRecord>(checkpointRecord) },

@@ -21,6 +21,7 @@ import {
   SessionPersistenceNotFoundError,
   SessionPersistenceRevision,
   SessionReadOnlyError,
+  SessionRewriteUncertainError,
   SessionTruncationConflictError,
 } from '@deepseek-ai/dsh-session-persistence'
 import type {
@@ -53,27 +54,31 @@ export interface JsonlHandleStorage {
   truncateTornTail(header: SessionHeader, truncateTo: number): Promise<void>
   /** Resolve the current-generation artifact path, or `undefined` when absent. */
   resolveCurrentLog(id: SessionId, signal?: AbortSignal): Promise<string | undefined>
-  /** Read and validate the stored log at `path`, including its established event aliasing state. */
-  readStoredLog(path: string, expectedId: SessionId, signal?: AbortSignal): Promise<SessionHandleReadResult>
+  /** 从同一物理快照读取事件、日志头和继承边界。 */
+  readStoredLogSnapshot(
+    path: string,
+    expectedId: SessionId,
+    signal?: AbortSignal,
+  ): Promise<SessionHandleReadResult & { readonly header: SessionHeader; readonly inheritedEventCount: SessionLogOffset }>
   /** Whether the id is still a created-but-unmaterialized session here. */
   hasPendingSession(id: SessionId): boolean
   /** Acquire the session's cross-process write lock in its artifact directory. */
   acquireWriteLease(header: SessionHeader): Promise<SessionWriteLease>
   /** Drop the handle's bookkeeping on close. */
   releaseHandle(handle: JsonlSessionHandle, materialized: boolean): void
-  /** 获取会话当前物理 Epoch/Generation 代次。 */
-  getTruncationEpoch(id: SessionId): number
-  /** 在持有单写锁条件下，原子将已持久化日志物理截断到前 `retainedCount` 条事件并递增 Epoch。 */
-  truncateStoredLog(
+  /** 在单写锁内把保留前缀与替换事件作为同一代日志发布。 */
+  rewriteStoredLog(
     header: SessionHeader,
     retainedCount: number,
+    replacementEvents: readonly SessionEvent[],
     inheritedEventCount: SessionLogOffset,
     options?: {
       readonly isMaterialized: boolean
+      readonly bufferedEvents?: readonly SessionEvent[]
       readonly expectedGeneration?: number
       readonly signal?: AbortSignal
     },
-  ): Promise<SessionHandleTruncateResult>
+  ): Promise<SessionHandleTruncateResult & { readonly header: SessionHeader; readonly inheritedEventCount: SessionLogOffset }>
 }
 
 /** Mutable per-handle log state; a write handle is its session's single mutator. */
@@ -93,10 +98,7 @@ export interface StorageHandleState {
 }
 
 /**
- * The JSONL session handle. Mutations serialize on a per-handle promise
- * chain; reads re-scan the artifact on demand and never observe a shorter log
- * than a prior read on this handle. Routed live events buffer in a bounded
- * window and drain through the same chain as explicit appends.
+ * 每个句柄串行处理追加、实时缓冲排空与重写。读取只允许在日志头代次递增时缩短已观察到的前缀。
  */
 export class JsonlSessionHandle implements SessionHandle {
   private chain: Promise<unknown> = Promise.resolve()
@@ -105,30 +107,36 @@ export class JsonlSessionHandle implements SessionHandle {
   /** Routed live events awaiting their batching deadline (persistence-owned copies). */
   private buffered: SessionEvent[] = []
   private batchTimer: ReturnType<typeof setTimeout> | undefined
+  private batchWindow: { deadline: number; report: (error: unknown) => void } | undefined
   /** Set when a drain failed; the automatic timer stays quiet until the next drain. */
   private drainPaused = false
   private draining: Promise<void> | undefined
-  private observedGeneration: number
+  private uncertain: SessionRewriteUncertainError | undefined
 
   constructor(
     private readonly storage: JsonlHandleStorage,
     readonly id: SessionId,
-    public header: SessionHeader,
+    private snapshotHeader: SessionHeader,
     readonly access: SessionAccess,
     private readonly state: StorageHandleState,
     /** The cross-process write lock; a create handle acquires it lazily at first materialization. */
     private lease?: SessionWriteLease,
-  ) {
-    this.observedGeneration = this.storage.getTruncationEpoch(id)
+  ) {}
+
+  /** 只公开最近一次确认的日志头；发布结果不确定时必须重新打开句柄。 */
+  get header(): SessionHeader {
+    this.assertCertain()
+    return this.snapshotHeader
   }
 
-  /** 当前会话物理日志的 Epoch/Generation 代次。 */
+  /** 最近成功读取或发布的物理快照代次。 */
   get generation(): number {
-    return this.storage.getTruncationEpoch(this.id)
+    return this.header.truncationGeneration ?? 0
   }
 
   /** Exact fork-inherited prefix length stored with this session's log. */
   get inheritedEventCount(): SessionLogOffset {
+    this.assertCertain()
     return this.state.inheritedEventCount
   }
 
@@ -160,7 +168,6 @@ export class JsonlSessionHandle implements SessionHandle {
         if (currentPath === undefined) {
           result = this.readPrimed(primed, offset, length)
         } else {
-          this.state.primed = undefined
           result = await this.readCurrent(currentPath, offset, length, options?.signal)
         }
       }
@@ -192,17 +199,21 @@ export class JsonlSessionHandle implements SessionHandle {
     length: number,
     signal?: AbortSignal,
   ): Promise<SessionHandleReadResult> {
-    const epoch = this.storage.getTruncationEpoch(this.id)
-    const source = await this.storage.readStoredLog(path, this.id, signal)
-    if (epoch !== this.observedGeneration) {
-      // 合法的 truncateTo 切换了代次，重新校准当前观察的前缀深度而非误判损坏
-      this.observedGeneration = epoch
-      this.observedLength = source.events.length
-    } else if (source.events.length < this.observedLength) {
-      throw new Error(`session "${this.id}": stored log shrank below a previously observed prefix (${source.events.length} < ${this.observedLength})`)
-    } else {
-      this.observedLength = source.events.length
+    const source = await this.storage.readStoredLogSnapshot(path, this.id, signal)
+    const generation = source.header.truncationGeneration ?? 0
+    const observed = this.generation
+    if (generation < observed) {
+      throw new SessionTruncationConflictError(this.id, observed, generation)
     }
+    if (generation === observed && source.events.length < this.observedLength) {
+      throw new Error(
+        `session "${this.id}": stored log shrank below a previously observed prefix (${source.events.length} < ${this.observedLength})`,
+      )
+    }
+    this.snapshotHeader = source.header
+    this.state.inheritedEventCount = source.inheritedEventCount
+    this.state.primed = undefined
+    this.observedLength = source.events.length
     return {
       eventState: source.eventState,
       events: source.events.slice(offset, offset + length),
@@ -242,73 +253,91 @@ export class JsonlSessionHandle implements SessionHandle {
   }
 
   /**
-   * 原子将日志物理截断至前 `retainedCount` 条事件（无墓碑残留），校验 Generation/Epoch 后递增代次。
+   * 截断等价于将保留前缀后的内容替换为空。
+   * @param retainedCount - 保留的事件条数。
+   * @param options - 期望代次和提交前取消信号。
+   * @returns 落盘后的代次和日志长度。
    */
   truncateTo(retainedCount: number, options?: SessionHandleTruncateOptions): Promise<SessionHandleTruncateResult> {
-    this.assertOpen('truncateTo')
+    return this.rewrite('truncateTo', retainedCount, [], options)
+  }
+
+  /**
+   * 原子提交保留前缀和新的连续后缀。发布前失败可重试，发布结果不确定时只能关闭并重新打开。
+   * @param retainedCount - 保留的前缀长度。
+   * @param replacementEvents - 从保留位置起连续编号的替换事件。
+   * @param options - 期望代次和提交前取消信号。
+   * @returns 落盘后的代次和日志长度，包含替换事件。
+   */
+  rewriteFrom(
+    retainedCount: number,
+    replacementEvents: readonly SessionEvent[],
+    options?: SessionHandleTruncateOptions,
+  ): Promise<SessionHandleTruncateResult> {
+    return this.rewrite('rewriteFrom', retainedCount, replacementEvents, options)
+  }
+
+  private async rewrite(
+    operation: 'truncateTo' | 'rewriteFrom',
+    retainedCount: number,
+    replacementEvents: readonly SessionEvent[],
+    options?: SessionHandleTruncateOptions,
+  ): Promise<SessionHandleTruncateResult> {
+    this.assertOpen(operation)
     if (!Number.isSafeInteger(retainedCount) || retainedCount < 0 || Object.is(retainedCount, -0)) {
-      return Promise.reject(new RangeError(`truncateTo retainedCount must be a non-negative safe integer, got ${String(retainedCount)}`))
+      throw new RangeError(`${operation} 的保留条数必须是非负安全整数，实际为 ${String(retainedCount)}`)
     }
-    return this.run('truncateTo', async () => {
-      options?.signal?.throwIfAborted()
-      if (this.access !== 'write') throw new SessionReadOnlyError(this.id, 'truncateTo')
-      if (this.batchTimer !== undefined) {
-        clearTimeout(this.batchTimer)
-        this.batchTimer = undefined
+    // 入队前固定调用方传入的事件；排到队首时才确定当前代次和实时缓冲前缀。
+    const batch = materializeAppendBatch(replacementEvents)
+    const { expectedGeneration, signal } = options ?? {}
+    return this.run(operation, async () => {
+      signal?.throwIfAborted()
+      if (this.access !== 'write') throw new SessionReadOnlyError(this.id, operation)
+      if (expectedGeneration !== undefined && expectedGeneration !== this.generation) {
+        throw new SessionTruncationConflictError(this.id, expectedGeneration, this.generation)
       }
-      this.drainPaused = false
-
-      const currentGeneration = this.storage.getTruncationEpoch(this.id)
-      if (options?.expectedGeneration !== undefined && options.expectedGeneration !== currentGeneration) {
-        throw new SessionTruncationConflictError(this.id, options.expectedGeneration, currentGeneration)
-      }
-
-      // 将尚未落盘但位于保留前缀内的 live 缓冲事件先行提交，其余超出的待写缓冲直接丢弃
-      const keepBuffered = this.buffered.filter(event => event.seq < retainedCount)
-      this.buffered = []
-      if (keepBuffered.length > 0) {
-        await this.persistContiguous(materializeAppendBatch(keepBuffered))
+      assertContiguous(this.id, batch, retainedCount)
+      if (retainedCount > this.state.cursor + this.buffered.length) {
+        throw new RangeError(`会话「${this.id}」的 ${operation} 保留条数 ${retainedCount} 超出当前日志长度`)
       }
 
-      // 若存在遗留未修补的破损尾字节/恢复事件，在重写前先合并清理
-      if (this.state.tornTruncateTo !== undefined) {
+      const bufferedEvents = this.buffered.slice()
+      const previousWindow = this.batchWindow
+      const wasPaused = this.drainPaused
+      this.cancelBatchTimer()
+      this.batchWindow = undefined
+      this.drainPaused = true
+      try {
         await this.ensureLease()
-        await this.storage.truncateTornTail(this.header, this.state.tornTruncateTo)
+        const result = await this.storage.rewriteStoredLog(this.header, retainedCount, batch, this.inheritedEventCount, {
+          isMaterialized: this.state.materialized,
+          bufferedEvents,
+          expectedGeneration: this.generation,
+          ...(signal === undefined ? {} : { signal }),
+        })
+        // 发布期间新到的事件仍需按新游标排空，不能随本次快照一起删除。
+        this.buffered.splice(0, bufferedEvents.length)
+        this.snapshotHeader = result.header
+        this.state.inheritedEventCount = result.inheritedEventCount
+        this.state.cursor = result.retainedCount
+        this.state.materialized = true
+        this.state.primed = undefined
         this.state.tornTruncateTo = undefined
-      }
-      if (this.state.recoveredTail !== undefined) {
-        if (this.state.recoveredTail.length > 0) {
-          await this.ensureLease()
-          await this.storage.persistBatch(this.header, this.state.recoveredTail, this.state.materialized, this.state.inheritedEventCount)
-          this.state.materialized = true
-        }
         this.state.recoveredTail = undefined
+        this.observedLength = result.retainedCount
+        this.drainPaused = false
+        return { generation: result.generation, retainedCount: result.retainedCount }
+      } catch (error) {
+        if (error instanceof SessionRewriteUncertainError) {
+          this.uncertain = error
+        } else {
+          this.drainPaused = wasPaused
+          this.batchWindow = previousWindow ?? this.batchWindow
+        }
+        throw error
+      } finally {
+        this.scheduleBatch()
       }
-
-      if (retainedCount > this.state.cursor) {
-        throw new RangeError(`session "${this.id}": truncateTo(${retainedCount}) exceeds current length ${this.state.cursor}`)
-      }
-
-      if (this.state.materialized) {
-        await this.ensureLease()
-      }
-      const crossedSeedBoundary = this.header.isSeeded && retainedCount <= this.state.inheritedEventCount
-      const nextInherited = (crossedSeedBoundary ? 0 : this.state.inheritedEventCount) as SessionLogOffset
-      const result = await this.storage.truncateStoredLog(this.header, retainedCount, nextInherited, {
-        isMaterialized: this.state.materialized,
-        expectedGeneration: currentGeneration,
-        ...(options?.signal === undefined ? {} : { signal: options.signal }),
-      })
-
-      if (crossedSeedBoundary && this.header.isSeeded) {
-        this.header = { ...this.header, isSeeded: false }
-      }
-      this.state.cursor = retainedCount
-      this.state.inheritedEventCount = nextInherited
-      this.state.primed = undefined
-      this.observedLength = retainedCount
-      this.observedGeneration = result.generation
-      return result
     })
   }
 
@@ -329,7 +358,7 @@ export class JsonlSessionHandle implements SessionHandle {
       // until a full pass leaves the routed buffer empty. The chain never
       // rejects because run() swallows each operation's rejection after its
       // caller observed it.
-      for (;;) {
+      while (this.uncertain === undefined) {
         try {
           await this.drainLive()
         } catch (error: unknown) {
@@ -355,7 +384,9 @@ export class JsonlSessionHandle implements SessionHandle {
         failures.push(releaseFailure instanceof Error ? releaseFailure : new Error(errorChain(releaseFailure)))
       }
       this.storage.releaseHandle(this, this.state.materialized)
-      if (failures.length > 1) throw new AggregateError(failures, `session "${this.id}": close failed to drain and to release its write lock`)
+      if (failures.length > 1) {
+        throw new AggregateError(failures, `session "${this.id}": close failed to drain and to release its write lock`)
+      }
       if (failures[0] !== undefined) throw failures[0]
     })()
   }
@@ -366,19 +397,33 @@ export class JsonlSessionHandle implements SessionHandle {
   }
 
   /**
-   * Buffer one published live session event and arm the bounded batching
-   * window when it is idle. The routing installer is the only caller.
-   * @param event - the live event, retained as a persistence-owned copy.
-   * @param reportBackgroundFailure - observes a deadline-driven drain failure
-   *   (the events stay buffered; the next {@link drainLive} retries loudly).
+   * 在首个实时事件到达时启动写入计时。若重写结果不确定，拒收新事件并报告原始错误。
+   * @param event - 实时事件，入队时由持久化层复制。
+   * @param reportBackgroundFailure - 报告事件拒收或后台排空失败；普通排空失败会保留缓冲供显式重试。
    */
   enqueueLive(event: SessionEvent, reportBackgroundFailure: (error: unknown) => void): void {
+    if (this.uncertain !== undefined) {
+      reportBackgroundFailure(this.uncertain)
+      return
+    }
     this.buffered.push(structuredClone(event))
-    if (this.batchTimer !== undefined || this.drainPaused) return
+    this.batchWindow ??= { deadline: Date.now() + LIVE_WRITE_BATCH_MAX_DELAY_MS, report: reportBackgroundFailure }
+    this.scheduleBatch()
+  }
+
+  private scheduleBatch(): void {
+    const window = this.batchWindow
+    if (window === undefined || this.batchTimer !== undefined || this.drainPaused || this.draining !== undefined) return
     this.batchTimer = setTimeout(() => {
       this.batchTimer = undefined
-      this.drainLive().catch(reportBackgroundFailure)
-    }, LIVE_WRITE_BATCH_MAX_DELAY_MS)
+      this.drainLive().catch(window.report)
+    }, Math.max(0, window.deadline - Date.now()))
+  }
+
+  private cancelBatchTimer(): void {
+    if (this.batchTimer === undefined) return
+    clearTimeout(this.batchTimer)
+    this.batchTimer = undefined
   }
 
   /**
@@ -389,21 +434,19 @@ export class JsonlSessionHandle implements SessionHandle {
   drainLive(): Promise<void> {
     return this.draining ??= this.drainBuffered().finally(() => {
       this.draining = undefined
+      this.scheduleBatch()
     })
   }
 
   private async drainBuffered(): Promise<void> {
-    if (this.batchTimer !== undefined) {
-      clearTimeout(this.batchTimer)
-      this.batchTimer = undefined
-    }
-    this.drainPaused = false
-    while (this.buffered.length > 0) {
-      // Capture inside the chained turn so events landing while an earlier
-      // batch writes coalesce into the next one, in order.
+    this.cancelBatchTimer()
+    // 即便当前缓冲为空，也要等排在前面的重写确认结果。
+    do {
       await this.enqueueChain(async () => {
-        // Only this single-flight drain splices the buffer, so the batch the
-        // while-guard saw is still here when the chained turn runs.
+        // 前面的重写可能已经提交整个缓冲。只排空轮到本次操作时仍待写入的事件。
+        if (this.buffered.length === 0) return
+        this.batchWindow = undefined
+        this.drainPaused = false
         const batch = this.buffered.splice(0)
         try {
           await this.persistContiguous(materializeAppendBatch(batch))
@@ -413,7 +456,7 @@ export class JsonlSessionHandle implements SessionHandle {
           throw error
         }
       })
-    }
+    } while (this.buffered.length > 0)
   }
 
   /** The shared durable-append body: contiguity, ownership, torn-tail repair, storage write, state advance. */
@@ -454,26 +497,32 @@ export class JsonlSessionHandle implements SessionHandle {
     this.lease ??= await this.storage.acquireWriteLease(this.header)
   }
 
-  /** Serialize one operation onto the chain without the closed-handle refusal (drain-from-close). */
-  private enqueueChain(op: () => Promise<void>): Promise<void> {
-    const next = this.chain.then(op)
-    this.chain = next.catch(() => {})
-    return next
-  }
-
-  /** Serialize one public mutating operation onto this handle's chain. */
-  private async run<T>(operation: string, op: () => Promise<T>): Promise<T> {
-    this.assertOpen(operation)
+  /** 排队中的排空和显式写入都必须在执行时检查前一次重写的结果。 */
+  private enqueueChain<T>(op: () => Promise<T>): Promise<T> {
     const next = this.chain.then(() => {
-      this.assertOpen(operation)
+      this.assertCertain()
       return op()
     })
     this.chain = next.then(() => undefined, () => undefined)
     return next
   }
 
+  /** Serialize one public mutating operation onto this handle's chain. */
+  private async run<T>(operation: string, op: () => Promise<T>): Promise<T> {
+    this.assertOpen(operation)
+    return this.enqueueChain(() => {
+      this.assertOpen(operation)
+      return op()
+    })
+  }
+
   private assertOpen(operation: string): void {
     if (this.closing !== undefined) throw new SessionHandleClosedError(this.id, operation)
+    this.assertCertain()
+  }
+
+  private assertCertain(): void {
+    if (this.uncertain !== undefined) throw this.uncertain
   }
 }
 
@@ -497,23 +546,10 @@ export class JsonlBackendTracker {
   /** `null` marks a claim whose handle is still being constructed. */
   private readonly writers = new Map<SessionId, JsonlSessionHandle | null>()
   private readonly pending = new Map<SessionId, PendingSession>()
-  private readonly truncationEpochs = new Map<SessionId, number>()
   private counter = 0
 
   /** @param name - backend label used in in-memory revision tokens and teardown errors. */
   constructor(private readonly name: string) {}
-
-  /** 返回会话当前的物理截断 Epoch 编号（初始为 0）。 */
-  epochOf(id: SessionId): number {
-    return this.truncationEpochs.get(id) ?? 0
-  }
-
-  /** 成功执行物理截断后单调递增会话 Epoch 编号并返回新值。 */
-  bumpEpoch(id: SessionId): number {
-    const next = this.epochOf(id) + 1
-    this.truncationEpochs.set(id, next)
-    return next
-  }
 
   /**
    * Claim write ownership and record the created session as pending, making
@@ -664,7 +700,13 @@ export class JsonlBackendTracker {
       }
       yield ctx.on('session/event', (session: Session, event) => {
         writers.get(session.id)?.enqueueLive(event, (error) => {
-          ctx.logger.warn(`session-persistence: background write for session "${session.id}" failed (buffered events retained): ${String(error)}`)
+          if (error instanceof SessionRewriteUncertainError) {
+            ctx.logger.warn(`会话「${session.id}」已停止接收实时事件：${error.message}`)
+            return
+          }
+          ctx.logger.warn(
+            `session-persistence: background write for session "${session.id}" failed (buffered events retained): ${String(error)}`,
+          )
         })
       })
       yield ctx.on('session/flush', (session: Session) => {

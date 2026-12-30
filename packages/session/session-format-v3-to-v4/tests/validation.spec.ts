@@ -6,11 +6,14 @@ import type {
 } from '@deepseek-ai/dsh-session-format'
 import {
   assertReleasedV4Header,
+  releasedV4SessionFormatCodec,
   restoreReleasedV4Artifact,
 } from '@deepseek-ai/dsh-session-format-v3-to-v4'
 import { assertReleasedV4Artifact as assertReleasedV4PhysicalArtifact } from '../src/testing/validation.ts'
 
-const KNOWN = new Set(['turn/start', 'step/start', 'assistant/message', 'tool/call', 'tool/result', 'step/end', 'turn/end', 'user/message', 'session/end-seed'])
+const KNOWN = new Set([
+  'turn/start', 'step/start', 'assistant/message', 'tool/call', 'tool/result', 'step/end', 'turn/end', 'user/message', 'session/end-seed',
+])
 
 function header(overrides: Partial<Record<string, unknown>> = {}): SessionFormatHeader {
   return {
@@ -27,7 +30,7 @@ function artifact(events: readonly Record<string, unknown>[], h = header(), inhe
   return {
     header: h,
     inheritedEventCount: inherited,
-    events: events as unknown as SessionFormatArtifact['events'],
+    events: events as SessionFormatArtifact['events'],
   }
 }
 
@@ -52,7 +55,9 @@ function conversation(): Record<string, unknown>[] {
           { type: 'text', text: 'calling' },
           { type: 'tool-call', id: 'call-1', name: 'bash', arguments: '{}' },
         ], { kind: 'model', provider: 'mock', model: 'mock' }),
-        stream: [{ type: 'chunk', time: 3, chunk: { type: 'block-end', index: 1, block: { type: 'tool-call', id: 'call-1', name: 'bash', arguments: '{}' } } }],
+        stream: [{ type: 'chunk', time: 3, chunk: {
+          type: 'block-end', index: 1, block: { type: 'tool-call', id: 'call-1', name: 'bash', arguments: '{}' },
+        } }],
       },
     },
     {
@@ -73,6 +78,21 @@ function conversation(): Record<string, unknown>[] {
 }
 
 describe('assertReleasedV4Header', () => {
+  it.each([1, 42, Number.MAX_SAFE_INTEGER])('逻辑头和完整恢复均保留截断代次 %s', (truncationGeneration) => {
+    const input = artifact([], header({ truncationGeneration }))
+    expect(restoreReleasedV4Artifact(input, KNOWN).header.truncationGeneration).toBe(truncationGeneration)
+  })
+
+  it.for([0, -0, -1, 1.5, '1', NaN, Infinity, Number.MAX_SAFE_INTEGER + 1, null, undefined, true, false, {}, [], [1]])(
+    '逻辑校验、编码和完整恢复均拒绝非法截断代次：%s', (truncationGeneration) => {
+      const input = artifact([], header({ truncationGeneration }))
+      expect(() => { assertReleasedV4Header(input.header) }).toThrow('truncationGeneration')
+      expect(() => releasedV4SessionFormatCodec.encodeHeader(input.header, 0)).toThrow('truncationGeneration')
+      expect(() => { assertReleasedV4PhysicalArtifact(input) }).toThrow('truncationGeneration')
+      expect(() => restoreReleasedV4Artifact(input, KNOWN)).toThrow('truncationGeneration')
+    },
+  )
+
   it('accepts the minimal and complete header images', () => {
     expect(() => { assertReleasedV4Header(header()) }).not.toThrow()
     expect(() => { assertReleasedV4Header(header({

@@ -51,6 +51,7 @@ type LifecycleIdentity = Omit<CurrentCheckpointIdentity, 'inheritedEventCount'>
  */
 type CurrentCheckpointIdentity = CheckpointIdentity & {
   formatVersion: number
+  truncationGeneration: number
   isSeeded: boolean
   inheritedEventCount: SessionLogOffset
 }
@@ -109,6 +110,8 @@ export class SessionProjectionCache extends Service {
 
   private table?: KvTable<SessionId, CheckpointRecord>
   private readonly dirty = new Map<Session, DirtyState>()
+  /** 同代写入共用一个标记；换代或失效后，仍在等待日志刷盘的旧写入不能再入队。 */
+  private readonly writes = new Map<SessionId, { identity: CurrentCheckpointIdentity; pending: number }>()
 
   constructor(ctx: Context, public config: Config) {
     super(ctx, 'sessionProjectionCache')
@@ -141,13 +144,8 @@ export class SessionProjectionCache extends Service {
   }
 
   /**
-   * The zero-I/O listing read: whole values viewed straight from the stored
-   * rows (version-matching keys only) of the record bound to the caller's
-   * lifecycle. The header is the only identity witness a listing holds, so
-   * this face matches the lifecycle identity (`formatVersion`, `createdAt`,
-   * `cwd`, `isSeeded`) and not the inherited cut: within one format
-   * generation the cut is fixed at fork time, so it distinguishes no
-   * lifecycle the other fields do not, and a viewed value never seeds a fold.
+   * 列表只读内存中的检查点，校验会话格式、创建时间、工作目录、继承标记和截断代次。
+   * 同一代次的继承边界固定，列表也不会用展示值继续折叠，因此无需读取日志核对继承长度。
    * The view is as stale as the last durable checkpoint but never wrong and
    * never from an unrelated log. Its `asOfSeq` is the lowest watermark among
    * the served rows: the stored record's own position, which the header
@@ -246,30 +244,15 @@ export class SessionProjectionCache extends Service {
   }
 
   /**
-   * Durably checkpoint one live session NOW (all mandatory points call
-   * this; tests and carriers may too). The registry cut is snapshotted at
-   * this boundary (states are live references), then the session's record is
-   * replaced on the domain's write chain. NOT fail-soft — callers on the
-   * fail-soft paths contain it.
-   * @param session - the live session to checkpoint.
-   * @returns resolution after durability and event emission.
+   * 取样时固定会话代次和投影值。日志刷盘后才提交检查点，已失效或被新代次取代的写入直接丢弃。
+   * @param session - 要保存检查点的会话。
+   * @returns 写入完成或过期时结束；刷盘或写入失败时拒绝，由调用方处理。
    */
   async write(session: Session): Promise<void> {
+    const identity = identityOf(session.header, session.inheritedEventCount)
     const rows = this.ctx.sessionProjections.checkpoint(session)
     this.markClean(session)
-    // Durability barrier: the checkpoint cut was taken above, so flushing
-    // AFTER it guarantees every event inside the cut is durably logged
-    // before the cache row lands — a crash can leave the cache behind the
-    // log (longer tail replay) but never ahead of it (phantom values folded
-    // from events no stored log contains). At detach the store entry is
-    // already gone; persistence's own retirement drain covers that path and
-    // any residual overreach is caught by the cold read's anchored floor.
-    if (this.ctx.sessions.get(session.id) === session) await this.ctx.sessions.flush(session)
-    await this.put(
-      session.id,
-      identityOf(session.header, session.inheritedEventCount),
-      rows,
-    )
+    await this.put(session.id, identity, rows, session)
   }
 
   /**
@@ -386,22 +369,45 @@ export class SessionProjectionCache extends Service {
     }
   }
 
-  /** Replace one session's stored record with its log identity and a detached snapshot of `rows`. */
-  private async put(id: SessionId, identity: CheckpointIdentity, rows: ProjectionCheckpoint): Promise<void> {
+  /** 从取样到 KV 提交始终绑定同一代次，冷读和实时写入共用此路径。 */
+  private async put(
+    id: SessionId,
+    identity: CurrentCheckpointIdentity,
+    rows: ProjectionCheckpoint,
+    session?: Session,
+  ): Promise<void> {
+    const table = this.requireTable()
+    const pending = this.writes.get(id)
+    // KV 按入队顺序持久化，get 只看得到已提交的记录；还须检查等待刷盘和排队中的新代次。
+    if (hasNewerGeneration(table.get(id)?.identity, identity) || hasNewerGeneration(pending?.identity, identity)) return
+    const live = this.ctx.sessions.get(id)
+    if (live !== undefined && live !== session && hasNewerGeneration(lifecycleIdentityOf(live.header), identity)) return
     const detached = snapshotJsonValue(rows)
     if (detached === undefined) {
       throw new TypeError('projection checkpoint is not losslessly JSON-serializable (a unit state violates the plain-JSON contract)')
     }
-    await this.requireTable().put(id, { identity, rows: detached as CheckpointRecord['rows'] })
+    const batch = pending !== undefined && identityMatches(pending.identity, identity) ? pending : { identity, pending: 0 }
+    this.writes.set(id, batch)
+    batch.pending += 1
+    try {
+      // 先保证取样范围内的事件已落盘；已离开会话存储的实例由持久层负责排空。
+      if (session !== undefined && live === session) await this.ctx.sessions.flush(session)
+      if (this.writes.get(id) !== batch) return
+      await table.put(id, { identity, rows: detached as CheckpointRecord['rows'] })
+    } finally {
+      batch.pending -= 1
+      if (batch.pending === 0 && this.writes.get(id) === batch) this.writes.delete(id)
+    }
   }
 
   /**
-   * 清理指定会话的已持久化检查点缓存（在物理截断或回滚重建前调用），防止旧高位序列污染重放。
+   * 截断后取消尚未入队的旧写入，再按 KV 队列顺序清理已提交和已入队的检查点。
    * @param id - 要清理检查点缓存的会话标识。
    */
   async invalidate(id: SessionId): Promise<void> {
     const table = this.table
     if (table === undefined) return
+    this.writes.delete(id)
     await table.delete(id)
   }
 
@@ -416,6 +422,7 @@ export class SessionProjectionCache extends Service {
 function lifecycleIdentityOf(header: SessionHeader): LifecycleIdentity {
   return {
     formatVersion: header.version,
+    truncationGeneration: generationOf(header),
     createdAt: header.createdAt,
     ...header.cwd === undefined ? {} : { cwd: header.cwd },
     isSeeded: header.isSeeded,
@@ -474,9 +481,25 @@ function lifecycleIdentityMatches(
   stored: CheckpointIdentity,
   expected: LifecycleIdentity,
 ): boolean {
-  return stored.createdAt === expected.createdAt
-    && stored.cwd === expected.cwd
+  return sameSession(stored, expected)
     && (stored.isSeeded ?? false) === expected.isSeeded
+    && generationOf(stored) === expected.truncationGeneration
+}
+
+/** 会话头和旧检查点都可省略初始代次。 */
+function generationOf(identity: CheckpointIdentity): number {
+  return identity.truncationGeneration ?? 0
+}
+
+/** 代次只在同一会话内单调递增；复用标识的新会话可以重新从第 0 代开始。 */
+function hasNewerGeneration(stored: CheckpointIdentity | undefined, expected: LifecycleIdentity): boolean {
+  return stored !== undefined && sameSession(stored, expected)
+    && generationOf(stored) > expected.truncationGeneration
+}
+
+/** 按会话标识取到的记录还须核对创建信息。截断可能清除继承标记，比较代次时不能把它当成新会话。 */
+function sameSession(stored: CheckpointIdentity, expected: LifecycleIdentity): boolean {
+  return stored.createdAt === expected.createdAt && stored.cwd === expected.cwd
 }
 
 export default SessionProjectionCache
