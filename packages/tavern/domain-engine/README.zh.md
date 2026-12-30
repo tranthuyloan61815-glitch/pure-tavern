@@ -54,6 +54,7 @@ kind: "package-reference"
 |---|---|
 | [`src/index.ts`](src/index.ts) | 插件入口：`TavernDomainService`、四个生命周期钩子与 HTTP 挂载 |
 | [`src/prompt-assembler.ts`](src/prompt-assembler.ts) | 提示词组装主流程、动态预算裁剪、自动回忆、出站结构透视与单前缀 System 归一化 |
+| [`src/prompt-helpers.ts`](src/prompt-helpers.ts) | Transcript 切片、单前缀 System 归一化与出站提示词预览格式化（自 `prompt-assembler.ts` 拆出） |
 | [`src/session-state.ts`](src/session-state.ts) | 会话事件流单趟扫描、资产加载、MVU 投影/提交构建与楼层消息解析 |
 | [`src/prompt-budget.ts`](src/prompt-budget.ts) | Author's Note 间隔规则与基于 Token 预算的历史/世界书/记忆裁剪 |
 | [`src/mvu-engine.ts`](src/mvu-engine.ts) | MVU 命令解析（含 `[initvar]`/`[mvu_update]` 与 `$.` 路径）、安全遍历、应用与 diff |

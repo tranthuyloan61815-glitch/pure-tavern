@@ -13,11 +13,21 @@ import {
   type Message,
 } from '@deepseek-ai/dsh-llm'
 import {
+  buildPromptPreviewMessages,
+  buildSlicedTranscript,
+  buildTavernPromptPreview,
+  createStoryInstructionMessage,
+  ensureSingleLeadingSystem,
+  estimateMessagesTokens,
+  isRoleplayTurn,
+  mergeLeadingSystemMessages,
+  type TavernStepSettlementLike,
+} from './prompt-helpers.ts'
+import {
   foldSurface,
   tavernMessageProjections,
   type Session,
   type SessionEvent,
-  type SessionSeq,
 } from '@deepseek-ai/dsh-session'
 import type { TavernAssetStore } from '@deepseek-ai/dsh-tavern-asset-library'
 import {
@@ -78,7 +88,6 @@ import type {
   MvuCommand,
   TavernPromptBudgetSummary,
   TavernPromptPreview,
-  TavernPromptPreviewMessage,
   TavernSessionSettings,
   TavernWorldTimedState,
   TavernWritingSkillActivationDetail,
@@ -86,6 +95,11 @@ import type {
 } from './types.ts'
 import { evaluateWorldInfo } from './world-info.ts'
 
+export {
+  ensureSingleLeadingSystem,
+  mergeLeadingSystemMessages,
+  type TavernStepSettlementLike,
+}
 export {
   computeMacroVarOpsCommit,
   computeNextMvuCommit,
@@ -109,104 +123,6 @@ export {
   scanSessionAssemblyState,
   type ActiveTavernRuntimeAssets,
   type ComputedMvuCommit,
-}
-
-/** Settlement shape matching `@deepseek-ai/dsh-agent` `'agent/assemble-request'` payload. */
-export type TavernStepSettlementLike =
-  | { readonly kind: 'append' }
-  | { readonly kind: 'swipe'; readonly targetSeq: SessionSeq; readonly swipeIndex: number; readonly guidance?: string }
-  | { readonly kind: 'continue'; readonly targetSeq: SessionSeq; readonly swipeIndex?: number }
-
-/**
- * Build one user-role story instruction. Post-history preset slots, card
- * instructions, the MVU summary, narrative damper, regenerate or continue
- * notes, and World Info entries authored with role `system` at a depth all use
- * this role because several chat gateways (for example WorkBuddy/Tencent)
- * only accept one leading system message and turn any later system-role
- * instruction into an upstream content refusal.
- */
-function createStoryInstructionMessage(text: string): Message {
-  return createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } })
-}
-
-/** A roleplay turn: user or assistant prose, excluding harness-injected context snapshots. */
-function isRoleplayTurn(message: Message): message is Message & { readonly role: 'user' | 'assistant' } {
-  if (message.role === 'assistant') return true
-  if (message.role !== 'user') return false
-  const kind: string = message.source.kind
-  return kind !== 'runtime-context' && kind !== 'time-context'
-}
-
-/** Build effective surface message sequence strictly before or through a settlement target. */
-function buildSlicedTranscript(
-  events: readonly SessionEvent[],
-  settlement: TavernStepSettlementLike | undefined,
-): { readonly messages: readonly Message[]; readonly regenerationNote?: string; readonly continueTarget?: Message } {
-  if (settlement?.kind === 'swipe') {
-    const targetSeq = settlement.targetSeq
-    const prefixEvents = events.filter(e => e.seq < targetSeq)
-    const prefixBySeq = indexEventsBySeq(prefixEvents)
-    const folded = foldSurface(prefixEvents, [...tavernMessageProjections])
-    const msgs: Message[] = []
-    for (const seq of folded.nodes) {
-      const projected = resolveFoldedFloorMessage(prefixEvents, folded, seq, prefixBySeq)
-      // A fold node without a projected message is skipped, so a filtered floor
-      // cannot reach the history.
-      /* v8 ignore next -- every folded node of a swipe prefix projects */
-      if (projected !== undefined) msgs.push(projected)
-    }
-    const targetEvent = events.find(e => e.seq === targetSeq)
-    const guidance = settlement.guidance?.trim()
-    let note: string
-    if (guidance) {
-      const throughEvents = events.filter(e => e.seq <= targetSeq)
-      const throughFolded = foldSurface(throughEvents, [...tavernMessageProjections])
-      const fallbackMsg = targetEvent !== undefined && (targetEvent.type === 'assistant/message' || targetEvent.type === 'tavern/greeting')
-        ? targetEvent.data.message
-        : undefined
-      const currentDraft = resolveFoldedFloorMessage(throughEvents, throughFolded, targetSeq) ?? fallbackMsg
-      const draftText = currentDraft !== undefined ? extractMessageText(currentDraft).trim() : ''
-      note = draftText
-        ? `[Current Draft to Revise]\n${draftText}\n\n[Revision Guidance]\n${guidance}\nRevise the current draft above according to the user's guidance while preserving continuity with the conversation.`
-        : `[Regenerate Response Guidance]\n${guidance}\nGenerate an alternative response following the user's guidance above.`
-    } else {
-      note = targetEvent?.type === 'tavern/greeting'
-        ? '[Generate an alternative opening scene greeting matching the character profile and scenario.]'
-        : '[Regenerate a fresh alternative response continuing naturally from the above conversation.]'
-    }
-    return { messages: msgs, regenerationNote: note }
-  }
-
-  if (settlement?.kind === 'continue') {
-    const targetSeq = settlement.targetSeq
-    const prefixEvents = events.filter(e => e.seq <= targetSeq)
-    const prefixBySeq = indexEventsBySeq(prefixEvents)
-    const folded = foldSurface(prefixEvents, [...tavernMessageProjections])
-    const msgs: Message[] = []
-    let targetMessage: Message | undefined
-    for (const seq of folded.nodes) {
-      const projected = resolveFoldedFloorMessage(prefixEvents, folded, seq, prefixBySeq)
-      /* v8 ignore next -- every folded node of a continue prefix projects */
-      if (projected !== undefined) {
-        msgs.push(projected)
-        if (seq === targetSeq) targetMessage = projected
-      }
-    }
-    return {
-      messages: msgs,
-      ...(targetMessage !== undefined ? { continueTarget: targetMessage } : {}),
-    }
-  }
-
-  const eventBySeq = indexEventsBySeq(events)
-  const folded = foldSurface(events, [...tavernMessageProjections])
-  const msgs: Message[] = []
-  for (const seq of folded.nodes) {
-    const projected = resolveFoldedFloorMessage(events, folded, seq, eventBySeq)
-    /* v8 ignore next -- every folded node of the full log projects */
-    if (projected !== undefined) msgs.push(projected)
-  }
-  return { messages: msgs }
 }
 
 /** What an assembly hands its caller when macros assigned variables. */
@@ -436,7 +352,8 @@ export async function assembleTavernMessages(opts: {
   let memoriesChars = 0
   if (memories.length > 0) {
     const pinnedFirst = [...memories].sort((a, b) => Number(b.pinned) - Number(a.pinned))
-    const memoriesBlock = `[Long-Term Story Memory]\n${pinnedFirst.slice(0, opts.config.memoryTopN).map(m => `- ${m.title}: ${m.content}`).join('\n')}`
+    const memoryLines = pinnedFirst.slice(0, opts.config.memoryTopN).map(m => `- ${m.title}: ${m.content}`)
+    const memoriesBlock = `[Long-Term Story Memory]\n${memoryLines.join('\n')}`
     memoriesChars = memoriesBlock.length
     tailIncrementalBlocks.push(memoriesBlock)
   }
@@ -498,9 +415,8 @@ export async function assembleTavernMessages(opts: {
     })
     if (hits.length > 0) {
       recalledFloorNumbers = hits.map(h => h.floor)
-      tailIncrementalBlocks.push(
-        `[Auto-Recalled Earlier Story Context (BM25)]\n${hits.map(h => `- [Floor #${String(h.floor)} (${h.role})]: ${h.snippet}`).join('\n')}`,
-      )
+      const hitLines = hits.map(h => `- [Floor #${String(h.floor)} (${h.role})]: ${h.snippet}`)
+      tailIncrementalBlocks.push(`[Auto-Recalled Earlier Story Context (BM25)]\n${hitLines.join('\n')}`)
     }
   }
 
@@ -667,7 +583,10 @@ export async function assembleTavernMessages(opts: {
       pre.role === 'user'
         ? createUserMessage({ content: [{ type: 'text', text: applyPromptRegex(pre.text) }], source: { kind: 'user' } })
         : pre.role === 'assistant'
-          ? createAssistantMessage({ content: [{ type: 'text', text: applyPromptRegex(pre.text) }], source: { provider: 'tavern', model: 'preset' } })
+          ? createAssistantMessage({
+            content: [{ type: 'text', text: applyPromptRegex(pre.text) }],
+            source: { provider: 'tavern', model: 'preset' },
+          })
           : createSystemMessage(applyPromptRegex(pre.text)),
     )
   }
@@ -687,8 +606,7 @@ export async function assembleTavernMessages(opts: {
   // same history on every step, so letting an older message's `{{.counter++}}`
   // collect a mutation would apply it once per step.
   const lastIdx = rawTranscript.length - 1
-  const nonHistoryTokens = [...mergedOut, ...postHistoryOut]
-    .reduce((sum, msg) => sum + estimateTavernTokens(extractMessageText(msg)), 0)
+  const nonHistoryTokens = estimateMessagesTokens([...mergedOut, ...postHistoryOut])
   const remainingHistoryTokens = Math.max(128, availableInputTokens - nonHistoryTokens)
 
   // Pre-narrow the raw transcript before macros/regex/freeze when a token budget
@@ -706,15 +624,10 @@ export async function assembleTavernMessages(opts: {
       contextBudget.trimStrategy,
     )
     const keptSet = new Set<RawTurn>(superset.kept)
-    const narrowed: { readonly msg: RawTurn; readonly origIdx: number }[] = []
-    for (let origIdx = 0; origIdx < rawTranscript.length; origIdx++) {
-      const msg = rawTranscript[origIdx]
-      // `lastIdx` always stays so `macroVarOps` can still collect from the newest turn.
-      if (msg !== undefined && (keptSet.has(msg) || origIdx === lastIdx)) {
-        narrowed.push({ msg, origIdx })
-      }
-    }
-    candidates = narrowed
+    // `lastIdx` always stays so `macroVarOps` can still collect from the newest turn.
+    candidates = rawTranscript
+      .map((msg, origIdx) => ({ msg, origIdx }))
+      .filter(({ msg, origIdx }) => keptSet.has(msg) || origIdx === lastIdx)
     preTrimmed = rawTranscript.length - candidates.length
   }
 
@@ -752,18 +665,11 @@ export async function assembleTavernMessages(opts: {
     })
   })
 
-  let exactTrimmed = 0
-  if (availableInputTokens > 0 && contextBudget !== undefined && historyOut.length > 0) {
-    const trimmed = applyHistoryTokenBudget(
-      historyOut,
-      extractMessageText,
-      remainingHistoryTokens,
-      contextBudget.trimStrategy,
-    )
-    historyOut = [...trimmed.kept]
-    exactTrimmed = trimmed.trimmedCount
-  }
-  const trimmedFloorsCount = preTrimmed + exactTrimmed
+  const trimmedHistory = availableInputTokens > 0 && contextBudget !== undefined && historyOut.length > 0
+    ? applyHistoryTokenBudget(historyOut, extractMessageText, remainingHistoryTokens, contextBudget.trimStrategy)
+    : { kept: historyOut, trimmedCount: 0 }
+  historyOut = [...trimmedHistory.kept]
+  const trimmedFloorsCount = preTrimmed + trimmedHistory.trimmedCount
 
   // Insert `atDepth` World Info entries directly into history relative to chat tail.
   // A card or world book may declare `role: 'system'` for such an entry; keep its
@@ -784,7 +690,10 @@ export async function assembleTavernMessages(opts: {
   if (authorsNote?.position === 'in_chat' && authorsNoteBlock !== '') {
     const insertAt = Math.max(0, historyOut.length - authorsNote.depth)
     const noteMsg: Message = authorsNote.role === 'assistant'
-      ? createAssistantMessage({ content: [{ type: 'text', text: authorsNoteBlock }], source: { provider: 'tavern', model: 'authors-note' } })
+      ? createAssistantMessage({
+        content: [{ type: 'text', text: authorsNoteBlock }],
+        source: { provider: 'tavern', model: 'authors-note' },
+      })
       : authorsNote.role === 'user'
         ? createUserMessage({ content: [{ type: 'text', text: authorsNoteBlock }], source: { kind: 'user' } })
         : createStoryInstructionMessage(authorsNoteBlock)
@@ -799,8 +708,9 @@ export async function assembleTavernMessages(opts: {
     mergedOut.push(createStoryInstructionMessage(sliced.regenerationNote))
   } else if (opts.settlement?.kind === 'continue') {
     const tailText = sliced.continueTarget ? extractMessageText(sliced.continueTarget) : ''
+    const tail = tailText.slice(-opts.config.continueTailChars)
     mergedOut.push(createStoryInstructionMessage(
-      `[Continue seamlessly right after the exact ending of ${charName}'s last reply ("${tailText.slice(-opts.config.continueTailChars)}"). Do not repeat existing text.]`,
+      `[Continue seamlessly right after the exact ending of ${charName}'s last reply ("${tail}"). Do not repeat existing text.]`,
     ))
   } else if (!hasNonSystem) {
     mergedOut.push(createUserMessage({ content: [{ type: 'text', text: '[Begin the scene naturally.]' }], source: { kind: 'user' } }))
@@ -814,7 +724,7 @@ export async function assembleTavernMessages(opts: {
       charName,
     })
   }
-  const totalUsedTokens = mergedOut.reduce((sum, msg) => sum + estimateTavernTokens(extractMessageText(msg)), 0)
+  const totalUsedTokens = estimateMessagesTokens(mergedOut)
   const budgetSummary = buildBudgetSummary({
     budget: contextBudget,
     usedTokens: totalUsedTokens,
@@ -849,54 +759,6 @@ export async function assembleTavernMessages(opts: {
     ...(budgetSummary !== undefined ? { budgetSummary } : {}),
   })
   return mergedOut
-}
-
-/**
- * Guarantee that no `system` message ever appears after a non-system message
- * (gateways like WorkBuddy/Tencent reject trailing `system` turns). When
- * `collapseLeading` is true, also fold consecutive leading `system` messages
- * into a single structured message.
- */
-export function ensureSingleLeadingSystem(
-  messages: readonly Message[],
-): readonly Message[] {
-  const leading = mergeLeadingSystemMessages(messages)
-  let seenNonSystem = false
-  let rewritten = false
-  const out: Message[] = []
-  for (const msg of leading) {
-    if (msg.role !== 'system') {
-      seenNonSystem = true
-      out.push(msg)
-    } else if (!seenNonSystem) {
-      out.push(msg)
-    } else {
-      rewritten = true
-      out.push(createStoryInstructionMessage(extractMessageText(msg)))
-    }
-  }
-  return rewritten ? out : leading
-}
-
-/**
- * Collapse consecutive leading `system` messages into a single structured `system` message.
- * Preserves any non-system message and everything that follows it.
- */
-export function mergeLeadingSystemMessages(messages: readonly Message[]): readonly Message[] {
-  const leadingTexts: string[] = []
-  let idx = 0
-  while (idx < messages.length) {
-    const msg = messages[idx]
-    if (msg === undefined || msg.role !== 'system') break
-    const text = extractMessageText(msg).trim()
-    if (text !== '') leadingTexts.push(text)
-    idx += 1
-  }
-  if (leadingTexts.length <= 1) return messages
-  return [
-    createSystemMessage(leadingTexts.join('\n\n')),
-    ...messages.slice(idx),
-  ]
 }
 
 /**
@@ -948,35 +810,19 @@ export async function inspectTavernPromptAssembly(opts: {
 
   const rawLimit = opts.previewLimit ?? 20_000
   const previewLimit = Number.isFinite(rawLimit) ? Math.max(0, Math.floor(rawLimit)) : 20_000
-  const messages: TavernPromptPreviewMessage[] = assembled.map((msg) => {
-    const rawText = extractMessageText(msg)
-    const chars = rawText.length
-    const kind = 'kind' in msg.source ? msg.source.kind : 'model'
-    return {
-      role: msg.role,
-      chars,
-      source: kind,
-      preview: previewLimit > 0 && chars > previewLimit
-        ? rawText.slice(0, previewLimit)
-        : rawText,
-    }
-  })
-
-  const trailingSystemCount = messages.slice(1).filter(m => m.role === 'system').length
+  const messages = buildPromptPreviewMessages(assembled, previewLimit)
   const presetOverrides = extractPresetSamplingOverrides(assets.preset.sampling)
   const totalChars = messages.reduce((sum, m) => sum + m.chars, 0)
-  const estimatedTokens = diag?.estimatedTokens ?? assembled.reduce((sum, msg) => sum + estimateTavernTokens(extractMessageText(msg)), 0)
-  return {
+  const estimatedTokens = diag?.estimatedTokens ?? estimateMessagesTokens(assembled)
+  return buildTavernPromptPreview({
     presetId: assets.preset.id,
     presetName: assets.preset.name,
     mergeSystemMessages: assets.preset.mergeSystemMessages === true,
     promptMode: settings.promptMode,
-    trailingSystemCount,
-    damperTriggered: diag?.damperTriggered ?? false,
-    ...(diag?.authorsNoteInjected ? { authorsNoteInjected: true } : {}),
-    ...(diag?.budgetSummary !== undefined ? { budgetSummary: diag.budgetSummary } : {}),
-    ...(opts.activeModel?.provider !== undefined ? { provider: opts.activeModel.provider } : {}),
-    ...(opts.activeModel?.model !== undefined ? { model: opts.activeModel.model } : {}),
+    messages,
+    totalChars,
+    estimatedTokens,
+    diag,
     sampling: {
       ...(presetOverrides.temperature !== undefined ? { temperature: presetOverrides.temperature } : {}),
       ...(presetOverrides.topP !== undefined ? { topP: presetOverrides.topP } : {}),
@@ -987,37 +833,7 @@ export async function inspectTavernPromptAssembly(opts: {
           ? { reasoningEffort: opts.activeModel.reasoningEffort }
           : {}),
     },
-    activatedWorldInfoIds: diag?.activatedWorldInfoIds ?? [],
-    ...(diag !== undefined && diag.activatedWorldInfoDetails.length > 0
-      ? { activatedWorldInfoDetails: diag.activatedWorldInfoDetails }
-      : {}),
-    ...(diag !== undefined && diag.activatedWritingSkillIds.length > 0
-      ? { activatedWritingSkillIds: diag.activatedWritingSkillIds }
-      : {}),
-    ...(diag !== undefined && diag.activatedWritingSkillDetails.length > 0
-      ? { activatedWritingSkillDetails: diag.activatedWritingSkillDetails }
-      : {}),
-    ...(diag !== undefined && diag.activeCastIds.length > 0
-      ? { activeCastIds: diag.activeCastIds }
-      : {}),
-    ...(diag !== undefined && diag.recalledFloorNumbers.length > 0
-      ? { recalledFloorNumbers: diag.recalledFloorNumbers }
-      : {}),
-    ...(diag?.groupSpeakerCardId !== undefined ? { groupSpeakerCardId: diag.groupSpeakerCardId } : {}),
-    ...(diag?.groupSpeakerName !== undefined ? { groupSpeakerName: diag.groupSpeakerName } : {}),
-    breakdown: {
-      userProfileChars: diag?.userProfileChars ?? 0,
-      cardSystemChars: diag?.cardSystemChars ?? 0,
-      mesExampleChars: diag?.mesExampleChars ?? 0,
-      postHistoryChars: diag?.postHistoryChars ?? 0,
-      worldInfoChars: diag?.worldInfoChars ?? 0,
-      castChars: diag?.castChars ?? 0,
-      writingSkillsChars: diag?.writingSkillsChars ?? 0,
-      memoriesChars: diag?.memoriesChars ?? 0,
-      historyChars: diag?.historyChars ?? 0,
-    },
-    totalChars,
-    estimatedTokens,
-    messages,
-  }
+    ...(opts.activeModel?.provider !== undefined ? { provider: opts.activeModel.provider } : {}),
+    ...(opts.activeModel?.model !== undefined ? { model: opts.activeModel.model } : {}),
+  })
 }

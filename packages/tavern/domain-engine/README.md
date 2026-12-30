@@ -53,6 +53,7 @@ Roleplay sessions run under the `standard` preset or no preset and receive only 
 |---|---|
 | [`src/index.ts`](src/index.ts) | Plugin entry: `TavernDomainService`, the four lifecycle hooks, and HTTP mounting |
 | [`src/prompt-assembler.ts`](src/prompt-assembler.ts) | Outbound prompt assembly, token-budget trimming, auto-recall, prompt inspection, and single-leading-system normalization |
+| [`src/prompt-helpers.ts`](src/prompt-helpers.ts) | Transcript slicing, single-leading-system normalization, and outbound prompt preview formatting (extracted from `prompt-assembler.ts`) |
 | [`src/session-state.ts`](src/session-state.ts) | Single-pass session event resolvers, asset loaders, MVU projection/commit builders, and floor message helpers |
 | [`src/prompt-budget.ts`](src/prompt-budget.ts) | Author's Note interval evaluation and token-budget trimming for history, World Info, and memories |
 | [`src/mvu-engine.ts`](src/mvu-engine.ts) | MVU command parsing (including `[initvar]`/`[mvu_update]` and `$.` paths), safe path traversal, application, and diffing |

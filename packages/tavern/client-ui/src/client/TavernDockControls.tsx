@@ -7,6 +7,7 @@ import type { TavernCastMember, TavernQuickReply, TavernScenarioProfile } from '
 import type { TavernCandidateItem } from '@deepseek-ai/dsh-tavern-domain-engine/types'
 import { parseClassicChatClientText, tavernApi } from './api.ts'
 import type { TAVERN_UI_NS } from './locales.ts'
+import dockCss from './TavernDockControls.module.css'
 import css from './tavern-ui.module.css'
 
 /** Per-session memory of the last rewrite guidance entered in the composer dock. */
@@ -82,26 +83,26 @@ export function TavernHeroOptions({
 
   if (isCreatorMode) {
     return (
-      <div className={css.creatorHeroBox}>
-        <div className={css.creatorHeroHint}>{t('hero.creatorHint')}</div>
-        <div className={css.heroRow}>
+      <div className={dockCss.creatorHeroBox}>
+        <div className={dockCss.creatorHeroHint}>{t('hero.creatorHint')}</div>
+        <div className={dockCss.heroRow}>
           <button
             type="button"
-            className={`${css.heroActionBtn} ${css.heroActionPrimary}`}
+            className={`${dockCss.heroActionBtn} ${dockCss.heroActionPrimary}`}
             onClick={() => { void sendCreatorStarter(t('hero.creatorStarterBlankPrompt')) }}
           >
             {t('hero.creatorStarterBlank')}
           </button>
           <button
             type="button"
-            className={css.heroActionBtn}
+            className={dockCss.heroActionBtn}
             onClick={() => { void sendCreatorStarter(t('hero.creatorStarterAdaptPrompt')) }}
           >
             {t('hero.creatorStarterAdapt')}
           </button>
           <button
             type="button"
-            className={css.heroActionBtn}
+            className={dockCss.heroActionBtn}
             onClick={() => { openStudio(sessionId, 'cards') }}
           >
             {t('hero.creatorOpenLibrary')}
@@ -113,8 +114,8 @@ export function TavernHeroOptions({
   }
 
   return (
-    <div className={css.heroDeck}>
-      <div className={css.heroRow}>
+    <div className={dockCss.heroDeck}>
+      <div className={dockCss.heroRow}>
         <input
           ref={fileRef}
           type="file"
@@ -124,7 +125,7 @@ export function TavernHeroOptions({
         />
         <button
           type="button"
-          className={`${css.heroActionBtn} ${css.heroActionPrimary}`}
+          className={`${dockCss.heroActionBtn} ${dockCss.heroActionPrimary}`}
           onClick={() => {
             if (openQuickStart !== undefined) openQuickStart(sessionId)
             else openStudio(sessionId, 'cards')
@@ -140,7 +141,7 @@ export function TavernHeroOptions({
         {openCreateScenario !== undefined && (
           <button
             type="button"
-            className={css.heroActionBtn}
+            className={dockCss.heroActionBtn}
             onClick={() => { openCreateScenario() }}
           >
             <svg width={14} height={14} viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -151,7 +152,7 @@ export function TavernHeroOptions({
         )}
         <button
           type="button"
-          className={css.heroActionBtn}
+          className={dockCss.heroActionBtn}
           onClick={() => { fileRef.current?.click() }}
         >
           <svg width={14} height={14} viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -163,16 +164,16 @@ export function TavernHeroOptions({
         {errorMsg !== null && <span className={css.errorLine}>{errorMsg}</span>}
       </div>
       {scenarios.length > 0 && playScenario !== undefined && (
-        <div className={css.heroScenarioShelf}>
+        <div className={dockCss.heroScenarioShelf}>
           {scenarios.slice(0, 4).map(sc => (
             <button
               key={sc.workspaceId}
               type="button"
-              className={css.heroScenarioTile}
+              className={dockCss.heroScenarioTile}
               onClick={() => { playScenario(sc.workspaceId) }}
             >
               <span aria-hidden="true">▶</span>
-              <span className={css.heroScenarioName}>{sc.title}</span>
+              <span className={dockCss.heroScenarioName}>{sc.title}</span>
             </button>
           ))}
         </div>
@@ -375,13 +376,13 @@ export function TavernNextStepSuggestions({
 
   const panel = candOpen && panelStyle !== null && typeof document !== 'undefined'
     ? createPortal(
-      <div ref={panelRef} className={css.candidatesPanel} style={panelStyle} role="dialog" aria-label={t('candidates.title')}>
-        <div className={css.candidatesPanelHeader}>
-          <span className={css.candidatesPanelTitle}>{t('candidates.sparkle')} {t('candidates.title')}</span>
+      <div ref={panelRef} className={dockCss.candidatesPanel} style={panelStyle} role="dialog" aria-label={t('candidates.title')}>
+        <div className={dockCss.candidatesPanelHeader}>
+          <span className={dockCss.candidatesPanelTitle}>{t('candidates.sparkle')} {t('candidates.title')}</span>
           {candFeedback !== null && (
             <span className={css.statusLine} role="status">{candFeedback}</span>
           )}
-          <div className={css.candidatesPanelActions}>
+          <div className={dockCss.candidatesPanelActions}>
             <button
               type="button"
               className={css.dockPill}
@@ -452,15 +453,15 @@ export function TavernNextStepSuggestions({
             })}
           </div>
         )}
-        <div className={css.candidatesList}>
+        <div className={dockCss.candidatesList}>
           {candidates.map(cand => (
             <button
               key={cand.id}
               type="button"
-              className={`${css.candidateCard} ${cand.kind === 'scene' ? css.candidateScene : ''}`}
+              className={`${dockCss.candidateCard} ${cand.kind === 'scene' ? dockCss.candidateScene : ''}`}
               onClick={() => { pickCandidate(cand.text) }}
             >
-              {cand.kind === 'scene' && <span className={css.candidateTag}>{t('candidates.sceneTag')}</span>}
+              {cand.kind === 'scene' && <span className={dockCss.candidateTag}>{t('candidates.sceneTag')}</span>}
               <span>{cand.text}</span>
             </button>
           ))}
@@ -475,7 +476,7 @@ export function TavernNextStepSuggestions({
       <button
         ref={triggerRef}
         type="button"
-        className={`${css.suggestionChip} ${candOpen ? css.suggestionChipActive : ''}`}
+        className={`${dockCss.suggestionChip} ${candOpen ? dockCss.suggestionChipActive : ''}`}
         aria-expanded={candOpen}
         aria-haspopup="dialog"
         disabled={locked}
@@ -485,7 +486,7 @@ export function TavernNextStepSuggestions({
           <path d="M8.6 1.4L3.2 8.8H7.4L7 14.6L12.8 7.2H8.5L8.6 1.4Z" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
         </svg>
         <span>{t('candidates.title')}</span>
-        <span className={css.suggestionCount}>{candidates.length}</span>
+        <span className={dockCss.suggestionCount}>{candidates.length}</span>
       </button>
       {panel}
     </>
@@ -633,12 +634,12 @@ export function TavernComposerDock({
   if (!hasDockContent && !showActionBar) return null
 
   return (
-    <div className={css.dockStrip}>
+    <div className={dockCss.dockStrip}>
       {showActionBar && (
-        <div className={css.dockStrip} data-testid="tavern-composer-action-bar">
+        <div className={dockCss.dockStrip} data-testid="tavern-composer-action-bar">
           <button
             type="button"
-            className={`${css.dockPill} ${css.dockPillAccent}`}
+            className={`${css.dockPill} ${dockCss.dockPillAccent}`}
             disabled={candBusy}
             onClick={() => { void generateCandidates() }}
           >
@@ -686,11 +687,11 @@ export function TavernComposerDock({
         </div>
       )}
       {publishedHere.map(sc => (
-        <span key={sc.workspaceId} className={css.dockPublishGroup}>
+        <span key={sc.workspaceId} className={dockCss.dockPublishGroup}>
           {playScenario !== undefined && (
             <button
               type="button"
-              className={`${css.dockPill} ${css.dockPillAccent}`}
+              className={`${css.dockPill} ${dockCss.dockPillAccent}`}
               onClick={() => { playScenario(sc.workspaceId) }}
             >
               {t('dock.playScenario', { name: sc.title })}
@@ -720,9 +721,9 @@ export function TavernComposerDock({
       ))}
       {slashFeedback !== null && <span className={css.statusLine}>{slashFeedback}</span>}
       {showActionBar && rewriteOpen && (
-        <div data-testid="composer-rewrite-card" className={css.candidatesPanel}>
-          <div className={css.candidatesPanelHeader}>
-            <span className={css.candidatesPanelTitle}>{t('composerBar.rewriteTitle')}</span>
+        <div data-testid="composer-rewrite-card" className={dockCss.candidatesPanel}>
+          <div className={dockCss.candidatesPanelHeader}>
+            <span className={dockCss.candidatesPanelTitle}>{t('composerBar.rewriteTitle')}</span>
             <span className={css.statusLine}>{t('composerBar.rewriteHint')}</span>
           </div>
           <textarea

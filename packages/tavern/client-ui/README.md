@@ -67,7 +67,7 @@ Additional studio and status tools: cards can be created from scratch (`POST /ap
 | [`src/client/api.ts`](src/client/api.ts) | `/api/tavern` request wrapper, classic-chat parsing, bubble & theme application |
 | [`src/client/locales.ts`](src/client/locales.ts) | Barrel exporting 8 independent locale dictionaries (`locales/{zh,en,ja,es,fr,de,ru,pt}.ts`) |
 | [`src/client/tavern-tokens.css`](src/client/tavern-tokens.css) | Paper / Dark semantic design tokens |
-| [`src/client/tavern-ui.module.css`](src/client/tavern-ui.module.css) | Shared panel/dialog styles (plus `TavernRightGuide.module.css`, `TavernMvuExtras.module.css`, `TavernCardHistorySidebar.module.css`, `TavernWorkbenchViews.module.css`) |
+| [`src/client/tavern-ui.module.css`](src/client/tavern-ui.module.css) | Shared panel/dialog styles (plus `TavernRightGuide.module.css`, `TavernMvuExtras.module.css`, `TavernCardHistorySidebar.module.css`, `TavernWorkbenchViews.module.css`, `TavernQuickStartModal.module.css`, `TavernDockControls.module.css`) |
 | [`src/client/TavernScenariosPage.tsx`](src/client/TavernScenariosPage.tsx) | Unified Scenario / Card / Creator Workbench page (with `TavernWorkbenchViews.tsx`) |
 | [`src/client/TavernCardHistorySidebar.tsx`](src/client/TavernCardHistorySidebar.tsx) | Isolated Card-mode sidebar history (`TavernCardHistorySidebar.module.css`) |
 | [`src/client/TavernGroupChatSection.tsx`](src/client/TavernGroupChatSection.tsx) | Group Cast Director UI: multi-character group mode, speaker strategy, members, and next-speaker override |
@@ -76,6 +76,7 @@ Additional studio and status tools: cards can be created from scratch (`POST /ap
 | [`src/client/TavernScenarioModal.tsx`](src/client/TavernScenarioModal.tsx) | Scenario create and edit dialogs |
 | [`src/client/TavernQuickStartModal.tsx`](src/client/TavernQuickStartModal.tsx) | Card, greeting, and player-name quick start |
 | [`src/client/TavernMvuPanel.tsx`](src/client/TavernMvuPanel.tsx) | Live MVU Status HUD (`MvuVariableTree`, `TavernSceneRadar`, `TavernScriptProgressCard`, `TavernMvuExtras`) |
+| [`src/client/TavernMvuDevTools.tsx`](src/client/TavernMvuDevTools.tsx) | Developer prompt preview modal, manual MVU script and STscript runner (extracted from `TavernMvuPanel.tsx`) |
 | [`src/client/TavernRightGuide.tsx`](src/client/TavernRightGuide.tsx) | Pure Tavern right-sidebar 6-tool hub and quick actions |
 | [`src/client/TavernSessionHeaderActions.tsx`](src/client/TavernSessionHeaderActions.tsx) | Conversation header status & export buttons |
 | [`src/client/TavernDockControls.tsx`](src/client/TavernDockControls.tsx) | Hero options, action candidates, quick replies, and inline rewrite |

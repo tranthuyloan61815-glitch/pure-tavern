@@ -68,7 +68,7 @@ kind: "package-reference"
 | [`src/client/api.ts`](src/client/api.ts) | `/api/tavern` 请求包装、经典聊天解析、自定义气泡与主题应用 |
 | [`src/client/locales.ts`](src/client/locales.ts) | 8 语种词典桶出口，聚合 `src/client/locales/{zh,en,ja,es,fr,de,ru,pt}.ts` |
 | [`src/client/tavern-tokens.css`](src/client/tavern-tokens.css) | 浅纸 / 深酒馆双色语义 Design Tokens |
-| [`src/client/tavern-ui.module.css`](src/client/tavern-ui.module.css) | 共享面板、弹窗与工作室基础样式（辅以 `TavernRightGuide.module.css`、`TavernMvuExtras.module.css`、`TavernCardHistorySidebar.module.css`、`TavernWorkbenchViews.module.css`） |
+| [`src/client/tavern-ui.module.css`](src/client/tavern-ui.module.css) | 共享面板、弹窗与工作室基础样式（辅以 `TavernRightGuide.module.css`、`TavernMvuExtras.module.css`、`TavernCardHistorySidebar.module.css`、`TavernWorkbenchViews.module.css`、`TavernQuickStartModal.module.css`、`TavernDockControls.module.css`） |
 | [`src/client/TavernScenariosPage.tsx`](src/client/TavernScenariosPage.tsx) | 一体化剧本工作台主页（配套 `TavernWorkbenchViews.tsx` 与 `TavernWorkbenchViews.module.css`） |
 | [`src/client/TavernCardHistorySidebar.tsx`](src/client/TavernCardHistorySidebar.tsx) | 卡片工作台模式隔离历史侧栏（配套 `TavernCardHistorySidebar.module.css`） |
 | [`src/client/TavernGroupChatSection.tsx`](src/client/TavernGroupChatSection.tsx) | 多人群聊剧场导演 UI：群聊模式、发言策略、成员管理与下一轮点名发言人 |
@@ -77,6 +77,7 @@ kind: "package-reference"
 | [`src/client/TavernScenarioModal.tsx`](src/client/TavernScenarioModal.tsx) | 剧本创建与编辑对话框 |
 | [`src/client/TavernQuickStartModal.tsx`](src/client/TavernQuickStartModal.tsx) | 角色卡、开场白与玩家称呼的快速开始 |
 | [`src/client/TavernMvuPanel.tsx`](src/client/TavernMvuPanel.tsx) | 实时 MVU 状态 HUD（含 `MvuVariableTree.tsx`、`TavernSceneRadar.tsx`、`TavernScriptProgressCard.tsx`、`TavernMvuExtras.tsx`） |
+| [`src/client/TavernMvuDevTools.tsx`](src/client/TavernMvuDevTools.tsx) | 开发者提示词预览弹窗、手动 MVU 脚本与 STscript 执行器（自 `TavernMvuPanel.tsx` 拆出） |
 | [`src/client/TavernRightGuide.tsx`](src/client/TavernRightGuide.tsx) | 右侧栏「+」纯酒馆 6 项高频工具箱与快捷操作 |
 | [`src/client/TavernSessionHeaderActions.tsx`](src/client/TavernSessionHeaderActions.tsx) | 对话顶栏「酒馆状态」与「导出」快捷操作 |
 | [`src/client/TavernDockControls.tsx`](src/client/TavernDockControls.tsx) | Hero 选项、行动候选项胶囊、快捷回复与行内重写栏 |

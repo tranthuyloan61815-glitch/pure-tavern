@@ -12,6 +12,7 @@ import {
 import { renderTavernDisplayTemplate } from '@deepseek-ai/dsh-tavern-domain-engine/st-template'
 import { tavernApi, tavernCardAvatarUrl } from './api.ts'
 import type { TAVERN_UI_NS } from './locales.ts'
+import qsCss from './TavernQuickStartModal.module.css'
 import css from './tavern-ui.module.css'
 
 export interface TavernQuickStartTarget {
@@ -188,7 +189,7 @@ export function TavernQuickStartModal({
           ? <div className={css.statusLine}>{t('quickstart.emptyCards')}</div>
           : (
             <div className={css.quickStartBody}>
-              <div className={css.quickStartList}>
+              <div className={qsCss.quickStartList}>
                 {cards.map(card => (
                   <button
                     key={card.cardId}

@@ -4,7 +4,6 @@ import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { TavernScriptRecord } from '@deepseek-ai/dsh-tavern-asset-library/types'
 import type {
   TavernBackgroundView,
-  TavernPromptPreview,
   TavernSessionGuideItem,
   TavernSessionMvuProjection,
   TavernSessionRadar,
@@ -18,6 +17,7 @@ import {
   TavernMvuTimelineSection,
 } from './TavernMvuExtras.tsx'
 import { TavernGroupChatSection } from './TavernGroupChatSection.tsx'
+import { TavernMvuDevTools } from './TavernMvuDevTools.tsx'
 import { TavernScriptProgressCard } from './TavernScriptProgressCard.tsx'
 import { TavernAuthorsNoteCard, TavernSceneRadar } from './TavernSceneRadar.tsx'
 import css from './tavern-ui.module.css'
@@ -53,38 +53,39 @@ type TavernMvuProps = PropsRuntime<'sidebar.right.pane.tab'>
   & InjectFace<TavernMvuInjected>
   & PropsLocale<typeof TAVERN_UI_NS>
 
+/** One transcript line returned by the session history search route. */
+interface TavernHistoryMatch {
+  readonly floor: number
+  readonly seq: number
+  readonly role: string
+  readonly snippet: string
+}
+
+/** Execute a history search and adopt its matches only if the session is still active. */
+async function runHistorySearch(
+  sessionId: SessionId,
+  query: string,
+  activeSessionRef: { readonly current: SessionId },
+  onMatches: (matches: readonly TavernHistoryMatch[]) => void,
+  onError: (message: string) => void,
+): Promise<void> {
+  try {
+    const res = await tavernApi.searchSessionHistory(sessionId, query)
+    if (activeSessionRef.current !== sessionId) return
+    onMatches(res.matches)
+  } catch (err: unknown) {
+    if (activeSessionRef.current !== sessionId) return
+    onError(err instanceof Error ? err.message : String(err))
+  }
+}
+
 function readSessionNavParam(params: unknown): SessionId | undefined {
   if (params === null || typeof params !== 'object' || !('sessionId' in params)) return undefined
   const val = (params as { readonly sessionId?: SessionId | undefined }).sessionId
   return typeof val === 'string' ? val : undefined
 }
 
-/** Build compact diagnostic lines for the outbound prompt preview summary and modal. */
-function buildPromptPreviewLines(preview: TavernPromptPreview, detailed: boolean): string[] {
-  const { breakdown } = preview
-  const lines = detailed
-    ? [
-      `${preview.presetName}|mode=${preview.promptMode}|provider=${preview.provider ?? '-'}/${preview.model ?? '-'}|chars=${String(preview.totalChars)}`,
-    ]
-    : [
-      `${preview.presetName}|mergeSystem=${String(preview.mergeSystemMessages)}|mode=${preview.promptMode}|trailingSys=${String(preview.trailingSystemCount)}|damper=${String(preview.damperTriggered)}`,
-      `provider=${preview.provider ?? '-'}/${preview.model ?? '-'}|chars=${String(preview.totalChars)}`,
-      `sampling=${JSON.stringify(preview.sampling)}`,
-    ]
-  lines.push(`WI(${String(preview.activatedWorldInfoIds.length)}):${preview.activatedWorldInfoIds.join(',') || '-'}`)
-  if (preview.activatedWritingSkillIds !== undefined && preview.activatedWritingSkillIds.length > 0) {
-    lines.push(`Skills(${String(preview.activatedWritingSkillIds.length)}):${preview.activatedWritingSkillIds.join(',')}`)
-  }
-  if (preview.activeCastIds !== undefined && preview.activeCastIds.length > 0) {
-    lines.push(`Cast(${String(preview.activeCastIds.length)}):${preview.activeCastIds.join(',')}`)
-  }
-  lines.push(
-    `parts:profile=${String(breakdown.userProfileChars)}|cardSys=${String(breakdown.cardSystemChars)}|ex=${String(breakdown.mesExampleChars)}|post=${String(breakdown.postHistoryChars)}|wi=${String(breakdown.worldInfoChars)}`,
-  )
-  return lines
-}
-
-/** 面向玩家的「酒馆状态」主面板：活跃人物卡、称呼与行为开关、Guide、姿势、MVU 状态/回执、剧本进度及折叠调试区。 */
+/** 面向玩家的「酒馆状态」面板：人物卡、称呼与行为开关、Guide、姿势、MVU 状态与调试区。 */
 export function TavernMvuPanel({
   useTabInfo,
   useSessions,
@@ -105,21 +106,10 @@ export function TavernMvuPanel({
   const [guideInput, setGuideInput] = useState('')
   const [playerName, setPlayerName] = useState(t('status.defaultPlayerName'))
   const [scripts, setScripts] = useState<TavernScriptRecord[]>([])
-  const [scriptInput, setScriptInput] = useState('')
   const [backgroundModels, setBackgroundModels] = useState<readonly TavernBackgroundModelOption[]>([])
-  // Empty, not the placeholder text: "Run" executes whatever is in the field, so
-  // seeding it with the `/roll 1d20` example would run that command on first click.
-  const [slashInput, setSlashInput] = useState('')
-  const [slashOutput, setSlashOutput] = useState<string | null>(null)
-  const [promptPreview, setPromptPreview] = useState<TavernPromptPreview | null>(null)
-  const [promptModalOpen, setPromptModalOpen] = useState(false)
-  const [promptFullLoading, setPromptFullLoading] = useState(false)
-  const [previewDraft, setPreviewDraft] = useState('')
   const [historyQuery, setHistoryQuery] = useState('')
   const [historySearched, setHistorySearched] = useState(false)
-  const [historyMatches, setHistoryMatches] = useState<
-    readonly { readonly floor: number; readonly seq: number; readonly role: string; readonly snippet: string }[]
-  >([])
+  const [historyMatches, setHistoryMatches] = useState<readonly TavernHistoryMatch[]>([])
   const [selectedDebugFloor, setSelectedDebugFloor] = useState('')
   const [loading, setLoading] = useState(false)
   const [errorText, setErrorText] = useState<string | null>(null)
@@ -188,9 +178,6 @@ export function TavernMvuPanel({
     setHistoryMatches([])
     setHistorySearched(false)
     setHistoryQuery('')
-    setPromptPreview(null)
-    setPromptModalOpen(false)
-    setSlashOutput(null)
     setSelectedDebugFloor('')
     prevRunningRef.current = sessionRunning
     settlementPollCountRef.current = 0
@@ -221,15 +208,6 @@ export function TavernMvuPanel({
     }, 1500)
     return () => { clearTimeout(timer) }
   }, [reload, settlementPhase, background?.statuses.settlement?.updatedAt])
-
-  useEffect(() => {
-    if (!promptModalOpen) return
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setPromptModalOpen(false)
-    }
-    document.addEventListener('keydown', onKeyDown)
-    return () => { document.removeEventListener('keydown', onKeyDown) }
-  }, [promptModalOpen])
 
   const loadAuthorsNote = async () => {
     if (anLoaded) return
@@ -302,13 +280,7 @@ export function TavernMvuPanel({
     }
   }
 
-  /**
-   * Persist a settings change and report a rejected write.
-   *
-   * A control that stays where the user put it while the server refused the change
-   * silently disagrees with the session, so a failure surfaces in the panel and the
-   * stored settings are re-read.
-   */
+  /** Persist a settings change; re-read and report a rejected write. */
   const applySettings = async (patch: Parameters<typeof tavernApi.updateSettings>[1]): Promise<void> => {
     try {
       const next = await tavernApi.updateSettings(activeSessionId, patch)
@@ -321,12 +293,7 @@ export function TavernMvuPanel({
     }
   }
 
-  /**
-   * Run a server action, then re-read.
-   *
-   * A rejection must not become an unhandled promise rejection: the panel reports
-   * it and re-reads, so the controls match the session again.
-   */
+  /** Run a server action, then re-read and report a rejection. */
   const runAction = async (action: () => Promise<unknown>): Promise<void> => {
     let failure: string | null = null
     try {
@@ -359,13 +326,7 @@ export function TavernMvuPanel({
     }
   }
 
-  /**
-   * Write a guide list and adopt the stored answer.
-   *
-   * A failure surfaces and the guides are re-read, as `applySettings` does: a
-   * control that stays where the user put it while the server refused the change
-   * silently disagrees with the session.
-   */
+  /** Write a guide list and adopt the stored answer. */
   const commitGuides = async (next: readonly TavernSessionGuideItem[]): Promise<void> => {
     try {
       setGuides(await tavernApi.saveGuides(activeSessionId, next))
@@ -383,72 +344,18 @@ export function TavernMvuPanel({
     await commitGuides(guides.filter(g => g.id !== id))
   }
 
-  const applyMutation = useCallback(async () => {
-    if (!scriptInput.trim()) return
-    const targetSession = activeSessionId
-    setLoading(true)
-    setErrorText(null)
-    try {
-      await tavernApi.commitMvuScript(targetSession, scriptInput)
-      if (activeSessionRef.current !== targetSession) return
-      setScriptInput('')
-      await reload()
-    } catch (error: unknown) {
-      if (activeSessionRef.current !== targetSession) return
-      setErrorText(error instanceof Error ? error.message : String(error))
-    } finally {
-      if (activeSessionRef.current === targetSession) setLoading(false)
-    }
-  }, [activeSessionId, reload, scriptInput])
-
-  const runSlash = useCallback(async () => {
-    if (!slashInput.trim()) return
-    const targetSession = activeSessionId
-    setLoading(true)
-    setErrorText(null)
-    try {
-      const res = await tavernApi.executeSlash(slashInput, targetSession)
-      if (activeSessionRef.current !== targetSession) return
-      setSlashOutput(res.output || (res.handled ? t('status.slashHandled') : t('status.slashUnhandled')))
-      if (res.varOps.length > 0) await reload()
-    } catch (error: unknown) {
-      if (activeSessionRef.current !== targetSession) return
-      setErrorText(error instanceof Error ? error.message : String(error))
-    } finally {
-      if (activeSessionRef.current === targetSession) setLoading(false)
-    }
-  }, [activeSessionId, reload, slashInput, t])
-
-  const loadFullPromptPreview = async (): Promise<void> => {
-    const targetSession = activeSessionId
-    setPromptFullLoading(true)
-    try {
-      const next = await tavernApi.getPromptPreview(targetSession, previewDraft, 0)
-      if (activeSessionRef.current !== targetSession) return
-      setPromptPreview(next)
-      setPromptModalOpen(true)
-    } catch (error: unknown) {
-      if (activeSessionRef.current !== targetSession) return
-      setErrorText(error instanceof Error ? error.message : String(error))
-    } finally {
-      if (activeSessionRef.current === targetSession) setPromptFullLoading(false)
-    }
-  }
   const settings = background?.settings
   const selectedBackgroundModel = settings?.backgroundModel ?? null
-  const backgroundModelValue = selectedBackgroundModel === null ? '' : `${selectedBackgroundModel.provider}::${selectedBackgroundModel.model}`
+  const backgroundModelValue = selectedBackgroundModel === null
+    ? ''
+    : `${selectedBackgroundModel.provider}::${selectedBackgroundModel.model}`
   const selectedModelListed = selectedBackgroundModel === null
     || backgroundModels.some(o => o.provider === selectedBackgroundModel.provider && o.model === selectedBackgroundModel.model)
   const settlementStatus = background?.statuses.settlement
   // The script this session reads, not the first one the library lists: the
   // cursor buttons below write to whichever is shown, so a mismatch moved an
   // unrelated script's cursor.
-  // `scripts` is a `TavernScriptRecord[]` state whose only writer stores an array,
-  // so the non-array arm cannot be reached.
-  /* v8 ignore next -- the state is always an array */
-  const activeScript = Array.isArray(scripts)
-    ? scripts.find(s => s.id === projection?.scriptId)
-    : undefined
+  const activeScript = scripts.find(s => s.id === projection?.scriptId)
   const recentFloors = projection?.recentFloors
   const cardTags = projection?.cardTags?.slice(0, 5) ?? []
   const worldBookId = projection?.worldBookIds?.[0]
@@ -790,17 +697,13 @@ export function TavernMvuPanel({
                 onChange={(e) => { setHistoryQuery(e.target.value) }}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && historyQuery.trim() !== '') {
-                    const targetSession = activeSessionId
-                    void tavernApi.searchSessionHistory(targetSession, historyQuery.trim())
-                      .then((res) => {
-                        if (activeSessionRef.current !== targetSession) return
-                        setHistoryMatches(res.matches)
-                        setHistorySearched(true)
-                      })
-                      .catch((err: unknown) => {
-                        if (activeSessionRef.current !== targetSession) return
-                        setErrorText(err instanceof Error ? err.message : String(err))
-                      })
+                    void runHistorySearch(
+                      activeSessionId,
+                      historyQuery.trim(),
+                      activeSessionRef,
+                      (matches) => { setHistoryMatches(matches); setHistorySearched(true) },
+                      setErrorText,
+                    )
                   }
                 }}
                 aria-label={t('status.historySearchPlaceholder')}
@@ -811,17 +714,13 @@ export function TavernMvuPanel({
                 className={css.btn}
                 disabled={loading || historyQuery.trim() === ''}
                 onClick={() => {
-                  const targetSession = activeSessionId
-                  void tavernApi.searchSessionHistory(targetSession, historyQuery.trim())
-                    .then((res) => {
-                      if (activeSessionRef.current !== targetSession) return
-                      setHistoryMatches(res.matches)
-                      setHistorySearched(true)
-                    })
-                    .catch((err: unknown) => {
-                      if (activeSessionRef.current !== targetSession) return
-                      setErrorText(err instanceof Error ? err.message : String(err))
-                    })
+                  void runHistorySearch(
+                    activeSessionId,
+                    historyQuery.trim(),
+                    activeSessionRef,
+                    (matches) => { setHistoryMatches(matches); setHistorySearched(true) },
+                    setErrorText,
+                  )
                 }}
               >
                 {t('status.historySearchBtn')}
@@ -908,127 +807,14 @@ export function TavernMvuPanel({
         </div>
 
         {/* 8. 开发者手动脚本与 STscript 调试区 */}
-        <details className={css.detailsDisclosure}>
-          <summary className={css.detailsSummary}>{t('status.devTools')}</summary>
-          <div className={css.subSection}>
-            <div className={css.sectionTitle}>{t('status.promptPreviewTitle')}</div>
-            <div className={css.row}>
-              <input
-                type="text"
-                className={`${css.input} ${css.inputGrow}`}
-                value={previewDraft}
-                onChange={(e) => { setPreviewDraft(e.target.value) }}
-                aria-label={t('status.promptPreviewDraftPlaceholder')}
-                placeholder={t('status.promptPreviewDraftPlaceholder')}
-              />
-              <button
-                type="button"
-                className={css.btn}
-                disabled={loading}
-                onClick={() => {
-                  const targetSession = activeSessionId
-                  void tavernApi.getPromptPreview(targetSession, previewDraft)
-                    .then((next) => {
-                      if (activeSessionRef.current !== targetSession) return
-                      setPromptPreview(next)
-                    })
-                    .catch((e: unknown) => {
-                      if (activeSessionRef.current !== targetSession) return
-                      setErrorText(e instanceof Error ? e.message : String(e))
-                    })
-                }}
-              >
-                {t('status.promptPreviewBtn')}
-              </button>
-            </div>
-            {promptPreview !== null && (
-              <div className={css.previewCodeBlock}>
-                {buildPromptPreviewLines(promptPreview, false).map(line => <div key={line}>{line}</div>)}
-                <div>{promptPreview.messages.map((m, i) => `#${String(i + 1)} ${m.role}(${m.source}):${String(m.chars)}`).join(' | ')}</div>
-                <div className={css.row}>
-                  <button
-                    type="button"
-                    className={css.btn}
-                    disabled={promptFullLoading}
-                    onClick={() => { void loadFullPromptPreview() }}
-                  >
-                    {t('status.promptInspectFull')}
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
-          <div className={css.subSection}>
-            <div className={css.sectionTitle}>{t('mvu.scriptLabel')}</div>
-            <textarea
-              className={css.textarea}
-              value={scriptInput}
-              onChange={(e) => { setScriptInput(e.target.value) }}
-              aria-label={t('mvu.scriptPlaceholder')}
-              placeholder={t('mvu.scriptPlaceholder')}
-            />
-            <div className={css.row}>
-              <button type="button" className={`${css.btn} ${css.btnPrimary}`} onClick={() => { void applyMutation() }} disabled={loading}>
-                {t('mvu.applyScript')}
-              </button>
-            </div>
-          </div>
-          <div className={css.subSection}>
-            <div className={css.sectionTitle}>{t('mvu.stscriptTitle')}</div>
-            <div className={css.row}>
-              <input
-                type="text"
-                className={`${css.input} ${css.inputGrow}`}
-                value={slashInput}
-                onChange={(e) => { setSlashInput(e.target.value) }}
-                aria-label={t('mvu.slashPlaceholder')}
-                placeholder={t('mvu.slashPlaceholder')}
-              />
-              <button type="button" className={css.btn} onClick={() => { void runSlash() }} disabled={loading}>
-                {t('mvu.runSlash')}
-              </button>
-            </div>
-            {slashOutput !== null && <div className={css.statusCallout}>{slashOutput}</div>}
-          </div>
-        </details>
+        <TavernMvuDevTools
+          sessionId={activeSessionId}
+          disabled={loading}
+          onReload={reload}
+          onError={setErrorText}
+          t={t}
+        />
       </div>
-      {promptModalOpen && promptPreview !== null && (
-        <div className={css.wideBackdrop} role="dialog" aria-modal="true" aria-label={t('status.promptModalTitle')}>
-          <div className={css.wideModal}>
-            <div className={css.wideModalHeader}>
-              <div className={css.wideModalTitle}>{t('status.promptModalTitle')}</div>
-              <button type="button" className={css.btn} onClick={() => { setPromptModalOpen(false) }}>
-                {t('common.close')}
-              </button>
-            </div>
-            <div className={css.wideModalBody}>
-              <div className={css.section}>
-                <div className={css.previewCodeBlock}>
-                  {buildPromptPreviewLines(promptPreview, true).map(line => <div key={line}>{line}</div>)}
-                </div>
-                {promptPreview.messages.map((m, idx) => (
-                  <details key={`${idx}-${m.source}`} className={css.inspectMsgCard} open={idx < 3}>
-                    <summary className={css.detailsSummary}>
-                      {t('status.promptMessageSummary', {
-                        index: String(idx + 1),
-                        role: m.role,
-                        source: m.source,
-                        chars: String(m.chars),
-                      })}
-                    </summary>
-                    <pre className={css.inspectMsgBody}>{m.preview ?? t('status.promptPreviewUnavailable')}</pre>
-                  </details>
-                ))}
-              </div>
-            </div>
-            <div className={css.wideModalFooter}>
-              <button type="button" className={css.btn} onClick={() => { setPromptModalOpen(false) }}>
-                {t('common.close')}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   )
 }

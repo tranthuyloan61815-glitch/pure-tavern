@@ -1,0 +1,309 @@
+/* ---- Composer Dock & Hero Options ---- */
+.dockStrip {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.dockPillAccent {
+  border-color: transparent;
+  background: var(--tavern-accent, var(--dsw-alias-state-business-primary));
+  color: var(--dsw-alias-label-primary-inverted);
+  font-weight: 600;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.14);
+}
+
+@media (hover: hover) {
+  .dockPillAccent:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--tavern-accent, var(--dsw-alias-state-business-primary)) 88%, var(--dsw-alias-label-primary));
+    border-color: transparent;
+    color: var(--dsw-alias-label-primary-inverted);
+  }
+}
+
+.dockPublishGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.creatorHeroBox {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 12px 14px;
+  border-radius: var(--dsw-radius-md);
+  border: 0.5px solid color-mix(in srgb, var(--tavern-accent, var(--dsw-alias-state-business-primary)) 30%, var(--dsw-alias-border-l2));
+  background: color-mix(in srgb, var(--tavern-accent, var(--dsw-alias-state-business-primary)) 6%, var(--dsw-alias-bg-layer-2));
+}
+
+.creatorHeroHint {
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--dsw-alias-label-secondary);
+  white-space: normal;
+  word-break: break-word;
+}
+
+.heroRow {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.heroActionBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  white-space: nowrap;
+  gap: 7px;
+  height: 34px;
+  padding: 0 14px;
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: 999px;
+  corner-shape: round;
+  background: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-label-primary);
+  font-size: 12.5px;
+  line-height: 18px;
+  font-weight: 500;
+  cursor: pointer;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+  transition: background-color 150ms ease, border-color 150ms ease, transform 140ms ease, box-shadow 150ms ease;
+}
+
+.heroActionBtn:active:not(:disabled) {
+  transform: translateY(0) scale(0.98);
+}
+
+.heroActionBtn:focus-visible {
+  outline: 2px solid var(--tavern-accent, var(--dsw-alias-state-business-primary));
+  outline-offset: 2px;
+}
+
+@media (hover: hover) {
+  .heroActionBtn:hover:not(:disabled) {
+    background: var(--dsw-alias-interactive-bg-hover);
+    border-color: color-mix(in srgb, var(--tavern-accent, var(--dsw-alias-state-business-primary)) 45%, var(--dsw-alias-border-l3));
+    transform: translateY(-1px);
+    box-shadow: 0 3px 10px rgba(0, 0, 0, 0.07);
+  }
+}
+
+.heroActionPrimary {
+  border-color: transparent;
+  background: var(--tavern-accent, var(--dsw-alias-state-business-primary));
+  color: var(--dsw-alias-label-primary-inverted);
+  font-weight: 600;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.14);
+}
+
+@media (hover: hover) {
+  .heroActionPrimary:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--tavern-accent, var(--dsw-alias-state-business-primary)) 88%, var(--dsw-alias-label-primary));
+    border-color: transparent;
+    color: var(--dsw-alias-label-primary-inverted);
+    transform: translateY(-1px);
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.18);
+  }
+}
+
+/* ---- Story Candidates Choice Panel ---- */
+.candidatesPanel {
+  width: 100%;
+  margin-top: 6px;
+  padding: 12px 14px;
+  border: 0.5px solid color-mix(in srgb, var(--tavern-accent, var(--dsw-alias-state-business-primary)) 32%, var(--dsw-alias-border-l2));
+  border-radius: var(--dsw-radius-md);
+  background:
+    linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--tavern-accent, var(--dsw-alias-state-business-primary)) 6%, transparent) 0%,
+      transparent 40%
+    ),
+    var(--dsw-alias-bg-layer-2);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.06);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  box-sizing: border-box;
+}
+
+.suggestionChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border: 0.5px solid color-mix(in srgb, var(--tavern-accent, var(--dsw-alias-state-business-primary)) 38%, var(--dsw-alias-border-l2));
+  border-radius: var(--dsw-radius-sm);
+  background: color-mix(in srgb, var(--tavern-accent, var(--dsw-alias-state-business-primary)) 10%, transparent);
+  color: var(--dsw-alias-label-primary);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 20px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.suggestionChip:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--tavern-accent, var(--dsw-alias-state-business-primary)) 18%, transparent);
+  border-color: var(--tavern-accent, var(--dsw-alias-state-business-primary));
+}
+
+.suggestionChip:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.suggestionChipActive {
+  background: color-mix(in srgb, var(--tavern-accent, var(--dsw-alias-state-business-primary)) 20%, transparent);
+  border-color: var(--tavern-accent, var(--dsw-alias-state-business-primary));
+}
+
+.suggestionCount {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--tavern-accent, var(--dsw-alias-state-business-primary)) 20%, transparent);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.candidatesPanelHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.candidatesPanelTitle {
+  font-size: 12.5px;
+  line-height: 18px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+
+.candidatesPanelActions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.candidatesList {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 8px;
+}
+
+.candidateCard {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-primary);
+  font-size: 12.5px;
+  line-height: 1.55;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 150ms ease, background-color 150ms ease, transform 140ms ease, box-shadow 150ms ease;
+}
+
+.candidateCard:active {
+  transform: scale(0.99);
+}
+
+@media (hover: hover) {
+  .candidateCard:hover {
+    border-color: var(--tavern-accent, var(--dsw-alias-state-business-primary));
+    background: color-mix(in srgb, var(--tavern-accent, var(--dsw-alias-state-business-primary)) 8%, var(--dsw-alias-bg-base));
+    transform: translateY(-1px);
+    box-shadow: 0 3px 10px rgba(0, 0, 0, 0.06);
+  }
+}
+
+.candidateScene {
+  border-style: dashed;
+  border-width: 1px;
+  border-color: color-mix(in srgb, var(--tavern-accent, var(--dsw-alias-state-business-primary)) 40%, var(--dsw-alias-border-l2));
+}
+
+.candidateTag {
+  flex-shrink: 0;
+  white-space: nowrap;
+  padding: 1px 7px;
+  border-radius: 999px;
+  corner-shape: round;
+  background: color-mix(in srgb, var(--tavern-accent, var(--dsw-alias-state-business-primary)) 16%, transparent);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.5;
+  color: var(--dsw-alias-label-primary);
+}
+
+/* ---- Hero Quick-Launch Deck & Scenario Shelf ---- */
+.heroDeck {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+}
+
+.heroScenarioShelf {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  max-width: 680px;
+}
+
+.heroScenarioTile {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 220px;
+  padding: 5px 12px;
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-label-primary);
+  font-size: 12px;
+  line-height: 17px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, transform 120ms ease;
+}
+
+.heroScenarioTile:active {
+  transform: scale(0.98);
+}
+
+@media (hover: hover) {
+  .heroScenarioTile:hover {
+    border-color: var(--tavern-accent, var(--dsw-alias-state-business-primary));
+    background: color-mix(in srgb, var(--tavern-accent, var(--dsw-alias-state-business-primary)) 10%, var(--dsw-alias-bg-layer-2));
+    transform: translateY(-1px);
+  }
+}
+
+.heroScenarioName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
