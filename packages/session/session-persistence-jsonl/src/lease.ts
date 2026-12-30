@@ -28,9 +28,11 @@
  * @module @deepseek-ai/dsh-session-persistence-jsonl/lease
  */
 
+import { createHash } from 'node:crypto'
 import { mkdir, open, stat } from 'node:fs/promises'
 import type { FileHandle } from 'node:fs/promises'
 import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { tryLockExclusive } from '@deepseek-ai/node-addon-system/flock'
 import { SessionAlreadyOwnedError } from '@deepseek-ai/dsh-session-persistence'
 import type { SessionId } from '@deepseek-ai/dsh-session'
@@ -38,6 +40,12 @@ import { acquireLockHandleWin32, releaseLockHandleWin32 } from './win32.ts'
 
 /** Base name of the kernel lock file inside a session's directory. */
 export const LEASE_FILENAME = 'session.lock'
+
+/** Reserved directory under the root coordinating cross-cwd first materialization locks. */
+export const MATERIALIZE_LOCK_DIR = '.dsh-materialize-locks'
+
+const MATERIALIZE_LOCK_TIMEOUT_MS = 30_000
+const MATERIALIZE_LOCK_RETRY_MS = [5, 10, 20, 40, 50] as const
 
 /** The held kernel lock: a POSIX descriptor or a Win32 semaphore handle. */
 type HeldLock =
@@ -113,6 +121,49 @@ export class SessionWriteLease {
       await handle.close()
     }
     throw new SessionAlreadyOwnedError(id)
+  }
+
+  /**
+   * Coordinate first materialization for `id` across all project directories
+   * under `root`, waiting briefly while another writer publishes the same id.
+   * @param root - the backend's configured storage root.
+   * @param id - the session id being materialized.
+   * @param signal - optional cancellation while waiting for contention.
+   * @returns the held materialization lock.
+   */
+  static async acquireMaterialization(root: string, id: SessionId, signal?: AbortSignal): Promise<SessionWriteLease> {
+    signal?.throwIfAborted()
+    const key = createHash('sha256').update(id).digest('hex')
+    const dir = join(root, MATERIALIZE_LOCK_DIR, key)
+    const lockPath = join(dir, LEASE_FILENAME)
+    const deadline = Date.now() + MATERIALIZE_LOCK_TIMEOUT_MS
+    for (let attempt = 0; ; attempt += 1) {
+      signal?.throwIfAborted()
+      try {
+        /* v8 ignore start -- native Windows coverage exercises this platform branch; Linux covers the POSIX peer */
+        if (process.platform === 'win32') {
+          let handle: number
+          try {
+            handle = await acquireLockHandleWin32(lockPath)
+          } catch (error: unknown) {
+            if ((error as NodeJS.ErrnoException | null)?.code === 'EBUSY') throw new SessionAlreadyOwnedError(id)
+            throw error
+          }
+          return new SessionWriteLease({ kind: 'win32', handle })
+        }
+        /* v8 ignore stop */
+        return await SessionWriteLease.acquire(dir, id)
+      } catch (error: unknown) {
+        if (!(error instanceof SessionAlreadyOwnedError) || Date.now() >= deadline) throw error
+        const wait = MATERIALIZE_LOCK_RETRY_MS[Math.min(attempt, MATERIALIZE_LOCK_RETRY_MS.length - 1)] ?? 50
+        try {
+          await delay(wait, undefined, { signal })
+        } catch (delayError) {
+          signal?.throwIfAborted()
+          throw delayError
+        }
+      }
+    }
   }
 
   /**

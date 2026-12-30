@@ -2,7 +2,9 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import { SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
-import type { Session, SessionEvent, SessionHeader, SessionId , SessionLogOffset as SessionLogOffsetType , SessionSeqCursor } from '@deepseek-ai/dsh-session'
+import type {
+  Session, SessionEvent, SessionHeader, SessionId, SessionLogOffset as SessionLogOffsetType, SessionSeqCursor,
+} from '@deepseek-ai/dsh-session'
 import type SessionPersistence from '@deepseek-ai/dsh-session-persistence'
 import type {
   SessionPersistenceRevision,
@@ -12,6 +14,7 @@ import type { ProjectionSnapshot } from '@deepseek-ai/dsh-session-projection'
 import type {} from '@deepseek-ai/dsh-session-projection-cache'
 import { SESSION_QUERY_DEFAULT_PREPARED_SESSION_CACHE_SIZE, SessionQueryError } from './config.ts'
 import { readColdSessionLog, type ColdSessionLog } from './cold-read.ts'
+import { assertSessionHeadersCompatible } from './sources.ts'
 
 /** One exact immutable Session cut retained for the caller's read lifetime. */
 export interface SessionObservation extends Disposable {
@@ -49,9 +52,7 @@ export interface SessionObservationOptions {
 }
 
 /**
- * One reusable cold observation: an unpublished restored Session plus the
- * exact balanced log it represents, valid while the producing persistence
- * instance still reports the same revision.
+ * 未发布的预备会话及其补齐后的日志。只有同一持久化实例报告的修订、截断代次与继承标记均未变时才可复用。
  */
 interface PreparedEntry {
   /** Stable service identity whose `stat` produced this revision; proxy references are not instance identities. */
@@ -69,12 +70,8 @@ interface PreparedEntry {
 /**
  * Builds point observations without a corpus listing preflight.
  *
- * Cold reads are cached per session id, keyed by the persistence instance and
- * the `stat` revision observed before the log read: an unchanged revision
- * reuses the restored Session without re-reading the log. The cache is bounded
- * (least-recently-used unpinned entries are evicted past the capacity), and
- * entries pinned by active leases survive eviction and replacement — a lease's
- * cut stays valid for the lease lifetime even after a newer revision lands.
+ * 冷读按会话标识缓存。即使修订相同，截断或继承标记变化也要求重新载入。
+ * 超容时淘汰最近最少使用且无租约的条目；新代次替换缓存不影响旧租约持有的快照。
  */
 export class SessionObservationReader {
   private readonly cache = new Map<SessionId, PreparedEntry>()
@@ -126,6 +123,7 @@ export class SessionObservationReader {
     options: SessionObservationOptions,
   ): Promise<{ observation: SessionObservation; session: Session }> {
     const { signal, projectionMode = 'all' } = options
+    let retriedGeneration = false
     for (;;) {
       throwIfObservationAborted(signal)
       const live = this.ctx.sessions.get(sessionId)
@@ -138,12 +136,18 @@ export class SessionObservationReader {
       if (attachedDuringStat !== undefined) {
         return { observation: this.live(attachedDuringStat, projectionMode), session: attachedDuringStat }
       }
-      let entry = this.cachedEntry(persistence.identity, sessionId, snapshot.revision)
+      let entry = this.cachedEntry(persistence.identity, snapshot)
       if (entry === undefined) {
         const loaded = await this.loadSource(persistence, sessionId, signal)
         throwIfObservationAborted(signal)
         const attached = this.ctx.sessions.get(sessionId)
         if (attached !== undefined) return { observation: this.live(attached, projectionMode), session: attached }
+        // 截断可能发生在 stat 与打开只读句柄之间，不能把旧修订绑定到新日志。
+        if (!retriedGeneration && (loaded.header.truncationGeneration ?? 0) !== (snapshot.header.truncationGeneration ?? 0)) {
+          retriedGeneration = true
+          continue
+        }
+        assertSessionHeadersCompatible(snapshot.header, loaded.header)
         // The handle marks persisted events as adoptable; synthetic closers
         // are owned by this read, so the combined seed needs no copy.
         const seed = loaded.events
@@ -231,13 +235,17 @@ export class SessionObservationReader {
   /** Return a still-valid cached entry and mark it most recently used. */
   private cachedEntry(
     persistenceIdentity: symbol,
-    sessionId: SessionId,
-    revision: SessionPersistenceRevision,
+    { header, revision }: SessionPersistenceSnapshot,
   ): PreparedEntry | undefined {
+    const sessionId = header.id
     const cached = this.cache.get(sessionId)
-    if (cached === undefined || cached.persistenceIdentity !== persistenceIdentity || cached.revision !== revision) {
-      return undefined
-    }
+    if (
+      cached === undefined
+      || cached.persistenceIdentity !== persistenceIdentity
+      || cached.revision !== revision
+      || (cached.session.header.truncationGeneration ?? 0) !== (header.truncationGeneration ?? 0)
+      || cached.session.header.isSeeded !== header.isSeeded
+    ) return undefined
     this.cache.delete(sessionId)
     this.cache.set(sessionId, cached)
     return cached
@@ -245,6 +253,13 @@ export class SessionObservationReader {
 
   /** Insert or replace the entry for one id, then evict past the capacity. */
   private store(sessionId: SessionId, entry: PreparedEntry): void {
+    // 先打开的旧句柄可能最后才读完。代次只在同一持久化实例内有序。
+    const current = this.cache.get(sessionId)
+    if (
+      current !== undefined
+      && current.persistenceIdentity === entry.persistenceIdentity
+      && (current.session.header.truncationGeneration ?? 0) > (entry.session.header.truncationGeneration ?? 0)
+    ) return
     // Replacing a stale revision only drops the map's reference; live leases
     // keep the old entry alive through their own references.
     this.cache.delete(sessionId)

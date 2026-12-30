@@ -1,4 +1,4 @@
-import { open, readFile, type FileHandle } from 'node:fs/promises'
+import { open, type FileHandle } from 'node:fs/promises'
 import {
   createJsonlGenerationRuntime,
   type JsonlGenerationRuntime,
@@ -17,23 +17,19 @@ export function createJsonlGenerationTestRuntime(
 }
 
 /**
- * 在首次读取和打开重试描述符后分别注入文件变更。
- * @param afterRead - 初次读取结束、重新核对版本前的变更。
- * @param afterOpen - 重读时可通过实际文件句柄安排并发追加、截短或替换。
+ * 在打开快照前后注入文件变更。
+ * @param beforeOpen - 打开前先替换或追加源文件。
+ * @param afterOpen - 在同一个描述符上安排并发追加、截短或替换。
  * @returns 仅在读取时注入文件竞争的测试运行时。
  */
 export function createRacingReadRuntime(
-  afterRead: () => Promise<void>,
+  beforeOpen: () => Promise<void>,
   afterOpen: (handle: FileHandle) => Promise<void>,
 ): JsonlGenerationRuntime {
   return createJsonlGenerationTestRuntime({
     fs: {
-      async readFile(path, signal) {
-        const bytes = await readFile(path, { signal })
-        await afterRead()
-        return bytes
-      },
       async open(path, flags, mode) {
+        await beforeOpen()
         const handle = await open(path, flags, mode)
         try {
           await afterOpen(handle)

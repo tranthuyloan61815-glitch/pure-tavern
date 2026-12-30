@@ -60,7 +60,9 @@
   color: var(--dsh-ui-text, var(--dsw-alias-label-primary));
   text-align: start;
   cursor: pointer;
-  transition: background 140ms ease, border-color 140ms ease;
+  transition:
+    background var(--dsh-ui-motion-base, 140ms) ease,
+    border-color var(--dsh-ui-motion-base, 140ms) ease;
 }
 
 .cardHistoryItem:hover {
@@ -142,4 +144,10 @@
 .cardHistoryQuickBtn:hover {
   color: var(--dsh-ui-text, var(--dsw-alias-label-primary));
   background: var(--dsh-ui-hover, var(--dsw-alias-interactive-bg-hover));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cardHistoryItem {
+    transition: none;
+  }
 }

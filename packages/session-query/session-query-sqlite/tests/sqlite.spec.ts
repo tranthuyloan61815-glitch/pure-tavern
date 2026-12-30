@@ -785,6 +785,101 @@ describe('SQLite session search', () => {
 })
 
 describe('SQLite reconciliation and source lifecycle', () => {
+  it('实时会话的全文命中与事件页都保留截断代次', async () => {
+    const ctx = await liveContext()
+    try {
+      const meta = header('live-generation', 10, { truncationGeneration: 1 })
+      const live = ctx.sessions.prepare(meta.id, {
+        meta, seed: messageEvents('needle'), inheritedEventCount: SessionLogOffset(0), eventState: 'detached',
+      })
+      ctx.sessions.enter(live)
+      ctx.sessions.announce(live)
+      const hits = await ctx.sessionQuery.searchSessions({ query: 'needle' })
+      const events = await ctx.sessionQuery.searchEvents({ sessionId: meta.id, query: 'needle' })
+      expect(hits.items[0]?.header).toEqual(meta)
+      expect(events.session).toEqual(meta)
+      expect(events.items).toHaveLength(1)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('修订不变但继承标记改变时，零长度继承切点也能与无继承区分', async () => {
+    const original = header('seed-flag')
+    TestPersistence.reset([{ meta: original, events: [] }])
+    const ctx = await liveContext()
+    try {
+      await ctx.plugin(TestPersistence)
+      const request = { sessionId: original.id, query: 'needle' }
+      expect((await ctx.sessionQuery.searchEvents(request)).session.isSeeded).toBe(false)
+      TestPersistence.entries.set(original.id, { meta: { ...original, isSeeded: true }, events: [] })
+      expect((await ctx.sessionQuery.searchEvents(request)).session.isSeeded).toBe(true)
+      expect(TestPersistence.reads.get(original.id)).toBe(2)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('持久化修订不变时，列出快照后切代也会重新观察并索引新日志', async () => {
+    const original = header('list-generation')
+    const rewritten = { ...original, truncationGeneration: 1 }
+    TestPersistence.reset([{ meta: original, events: messageEvents('before') }])
+    const ctx = await liveContext()
+    try {
+      await ctx.plugin(TestPersistence)
+      TestPersistence.listEffect = () => {
+        TestPersistence.listEffect = undefined
+        TestPersistence.entries.set(original.id, { meta: rewritten, events: messageEvents('after') })
+      }
+      const hits = await ctx.sessionQuery.searchSessions({ query: 'after' })
+      expect(hits.items[0]?.header).toEqual(rewritten)
+      expect(TestPersistence.reads.get(original.id)).toBe(2)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('打开日志后修订未变但代次变化时，丢弃第一次读取的旧日志', async () => {
+    const original = header('read-generation')
+    const rewritten = { ...original, truncationGeneration: 1 }
+    TestPersistence.reset([{ meta: original, events: messageEvents('before') }])
+    const ctx = await liveContext()
+    try {
+      await ctx.plugin(TestPersistence)
+      TestPersistence.readEffect = () => {
+        TestPersistence.entries.set(original.id, { meta: rewritten, events: messageEvents('after') })
+      }
+      const events = await ctx.sessionQuery.searchEvents({ sessionId: original.id, query: 'after' })
+      expect(events.session).toEqual(rewritten)
+      expect(events.items).toHaveLength(1)
+      expect(TestPersistence.reads.get(original.id)).toBe(2)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('每次列出快照后都切代时只重试一次，后续稳定搜索可以恢复', async () => {
+    const original = header('unstable-generation')
+    TestPersistence.reset([{ meta: original, events: messageEvents('before') }])
+    const ctx = await liveContext()
+    try {
+      await ctx.plugin(TestPersistence)
+      let generation = 0
+      TestPersistence.listEffect = () => {
+        const meta = { ...original, truncationGeneration: ++generation }
+        TestPersistence.entries.set(original.id, { meta, events: messageEvents('after') })
+      }
+      await expect(ctx.sessionQuery.searchSessions({ query: 'after' }))
+        .rejects.toThrow(expectCode('SESSION_QUERY_PERSISTENCE_FAILED'))
+      expect(TestPersistence.reads.get(original.id)).toBe(2)
+      TestPersistence.listEffect = undefined
+      const hits = await ctx.sessionQuery.searchSessions({ query: 'after' })
+      expect(hits.items[0]?.header.truncationGeneration).toBe(generation)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
   it('owns queued request and filter values before waiting for the serializer', async () => {
     const durable = header('owned')
     TestPersistence.reset([{ meta: durable, events: messageEvents('durable needle') }])
@@ -1218,7 +1313,7 @@ describe('SQLite reconciliation and source lifecycle', () => {
     await persistenceAgain.dispose()
   })
 
-  it('等长回滚后重新索引消息，预备会话按新代次观察，旧租约保持原内容', async () => {
+  it.each([true, false])('等长回滚后重新索引消息，保留旧租约与新代次（修订变化：%s）', async (revisionChanged) => {
     const original = header('equal-length-rewrite')
     const rewritten = { ...original, truncationGeneration: 1 }
     const oldEvents = messageEvents('before')
@@ -1231,14 +1326,21 @@ describe('SQLite reconciliation and source lifecycle', () => {
       using previous = await query.observeSession(original.id)
       const before = await query.searchEvents({ sessionId: original.id, query: 'before' })
       expect(before.items).toHaveLength(1)
-      TestPersistence.set({ meta: rewritten, events: newEvents })
+      expect(before.session).not.toHaveProperty('truncationGeneration')
+      if (revisionChanged) TestPersistence.set({ meta: rewritten, events: newEvents })
+      else TestPersistence.entries.set(original.id, { meta: rewritten, events: newEvents })
       using current = await query.observeSession(original.id)
       expect(current.header).toEqual(rewritten)
       expect(current.cursor).toBe(previous.cursor)
       expect(current.events).toEqual(newEvents)
       expect(previous.events).toEqual(oldEvents)
       expect((await query.searchEvents({ sessionId: original.id, query: 'before' })).items).toHaveLength(0)
-      expect((await query.searchEvents({ sessionId: original.id, query: 'after' })).items).toHaveLength(1)
+      const hits = await query.searchSessions({ query: 'after' })
+      const after = await query.searchEvents({ sessionId: original.id, query: 'after' })
+      expect(hits.items[0]?.header.truncationGeneration).toBe(1)
+      expect(after.session.truncationGeneration).toBe(1)
+      expect(after.items).toHaveLength(1)
+      expect(TestPersistence.reads.get(original.id)).toBe(4)
     } finally {
       await ctx.fiber.dispose()
     }
@@ -1354,13 +1456,16 @@ describe('SQLite schema, cancellation, and real persistence integration', () => 
     const staleOwner = await liveContext({ path: stalePath })
     await (staleOwner.sessionQuery as SqliteSessionQueryEngine).close()
     const stale = new DatabaseSync(stalePath)
-    stale.exec(`PRAGMA user_version = ${SESSION_QUERY_SQLITE_SCHEMA_VERSION - 1}`)
+    stale.exec('ALTER TABLE persisted_sessions DROP COLUMN truncation_generation')
+    stale.exec('PRAGMA user_version = 8')
     stale.close()
     const staleCtx = await liveContext({ path: stalePath })
     staleCtx.sessions.create(SessionId('live'), { seed: messageEvents('needle') })
     await staleCtx.sessionQuery.searchSessions({ query: 'needle' })
     await (staleCtx.sessionQuery as SqliteSessionQueryEngine).close()
     const rebuilt = new DatabaseSync(stalePath)
+    expect(rebuilt.prepare('PRAGMA table_info(persisted_sessions)').all())
+      .toContainEqual(expect.objectContaining({ name: 'truncation_generation', type: 'INTEGER' }))
     expect((rebuilt.prepare('PRAGMA user_version').get() as { user_version: number }).user_version)
       .toBe(SESSION_QUERY_SQLITE_SCHEMA_VERSION)
     rebuilt.close()

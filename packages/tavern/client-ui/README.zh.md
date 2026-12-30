@@ -75,11 +75,13 @@ kind: "package-reference"
 | [`src/index.ts`](src/index.ts) | Node 半部入口；一个空操作的 `apply` |
 | [`src/client/index.ts`](src/client/index.ts) | 浏览器入口：slot 注册、快照 store、宽屏 MVU HUD 自动展开、书签平行分叉接线与打开事件 |
 | [`src/client/boot-helpers.ts`](src/client/boot-helpers.ts) | 后台模型路由加载与小说阅读模式持久化恢复辅助（自 `src/client/index.ts` 拆出） |
+| [`src/client/tavern-shortcuts.ts`](src/client/tavern-shortcuts.ts) | 5 项 Pure Tavern 可选键盘快捷键注册（MVU、工作室、新开局、资料库、阅读模式） |
 | [`src/client/api.ts`](src/client/api.ts) | `/api/tavern` 请求包装、经典聊天解析、自定义气泡与主题应用 |
 | [`src/client/locales.ts`](src/client/locales.ts) | 8 语种词典桶出口，聚合 `src/client/locales/{zh,en,ja,es,fr,de,ru,pt}.ts` |
 | [`src/client/tavern-tokens.css`](src/client/tavern-tokens.css) | 浅纸 / 深酒馆双色语义 Design Tokens |
 | [`src/client/tavern-ui.module.css`](src/client/tavern-ui.module.css) | 共享面板、弹窗与工作室基础样式（辅以 `TavernRightGuide.module.css`、`TavernMvuExtras.module.css`、`TavernCardHistorySidebar.module.css`、`TavernWorkbenchViews.module.css`、`TavernQuickStartModal.module.css`、`TavernDockControls.module.css`） |
 | [`src/client/TavernScenariosPage.tsx`](src/client/TavernScenariosPage.tsx) | 一体化剧本工作台主页（配套 `TavernWorkbenchViews.tsx` 与 `TavernWorkbenchViews.module.css`） |
+| [`src/client/TavernCardLobbyView.tsx`](src/client/TavernCardLobbyView.tsx) | 双栏角色卡大厅视图，支持搜索、预览与快速开局 |
 | [`src/client/TavernCardHistorySidebar.tsx`](src/client/TavernCardHistorySidebar.tsx) | 卡片工作台模式隔离历史侧栏（配套 `TavernCardHistorySidebar.module.css`） |
 | [`src/client/TavernGroupChatSection.tsx`](src/client/TavernGroupChatSection.tsx) | 多人群聊剧场导演 UI：群聊模式、发言策略、成员管理与下一轮点名发言人 |
 | [`src/client/TavernCardWorkbenchModal.tsx`](src/client/TavernCardWorkbenchModal.tsx) | 制卡/改卡/抽卡工作台向导弹窗 |
@@ -89,12 +91,15 @@ kind: "package-reference"
 | [`src/client/TavernMvuPanel.tsx`](src/client/TavernMvuPanel.tsx) | 实时 MVU 状态 HUD（含 `MvuVariableTree.tsx`、`TavernSceneRadar.tsx`、`TavernScriptProgressCard.tsx`、`TavernMvuExtras.tsx`） |
 | [`src/client/mvu-polling.ts`](src/client/mvu-polling.ts) | 后台结算或候选项生成仍在运行时，轮询刷新 MVU 状态面板 |
 | [`src/client/TavernMvuDevTools.tsx`](src/client/TavernMvuDevTools.tsx) | 开发者提示词预览弹窗、手动 MVU 脚本与 STscript 执行器（自 `TavernMvuPanel.tsx` 拆出） |
+| [`src/client/TavernMvuSettingsSection.tsx`](src/client/TavernMvuSettingsSection.tsx) | 会话设置、注入开关、后台模型选择、历史检索与 Author's Note 折叠区（自 `TavernMvuPanel.tsx` 拆出） |
 | [`src/client/TavernRightGuide.tsx`](src/client/TavernRightGuide.tsx) | 右侧栏「+」纯酒馆 6 项高频工具箱与快捷操作 |
 | [`src/client/TavernSessionHeaderActions.tsx`](src/client/TavernSessionHeaderActions.tsx) | 对话顶栏「酒馆状态」与「导出」快捷操作 |
 | [`src/client/TavernDockControls.tsx`](src/client/TavernDockControls.tsx) | Hero 选项、行动候选项胶囊、快捷回复与行内重写栏 |
 | [`src/client/TavernStudioPanel.tsx`](src/client/TavernStudioPanel.tsx) | 工作室页签宿主与 `TavernSandboxCard.tsx` 只读沙盒 |
 | [`src/client/studio/`](src/client/studio) | 五个工作室页签、Prompt 透视、分场景写作技巧、`CardEmbeddedBookSection.tsx`（角色卡内置世界书编辑与提升为全局书）及 `ThemeVisualWorkshop.tsx`（后端策展主题预设、小说阅读模式与本地化氛围预设） |
 | [`src/client/studio/StoryScriptsSection.tsx`](src/client/studio/StoryScriptsSection.tsx) | 剧本导入、分幕编辑与游标操作 |
+| [`src/client/studio/CardEditorSection.tsx`](src/client/studio/CardEditorSection.tsx) | 共享角色卡表单模型（`CardForm`）及内嵌世界书编辑字段 |
+| [`src/client/studio/RegexRulesSection.tsx`](src/client/studio/RegexRulesSection.tsx) | 全局正则规则增删改与浏览器端内置实时预览沙盒 |
 
 ### 数据流
 

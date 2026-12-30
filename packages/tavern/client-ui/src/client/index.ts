@@ -25,6 +25,7 @@ import type {
 import './tavern-tokens.css'
 import { applyTavernThemeToDocument, tavernApi } from './api.ts'
 import { listBackgroundModelRoutes, restorePersistedReaderMode } from './boot-helpers.ts'
+import { registerTavernShortcuts } from './tavern-shortcuts.ts'
 import { de, en, es, fr, ja, pt, ru, TAVERN_UI_NS, zh } from './locales.ts'
 import { TavernBrandMark, TavernMvuTitle, TavernSidebarBrandName, TavernStudioTitle } from './TavernBrandMark.tsx'
 import { TavernCardHistorySidebar, type TavernCardHistorySidebarInjected } from './TavernCardHistorySidebar.tsx'
@@ -190,7 +191,10 @@ export function apply(ctx: ClientContext): void {
   void tavernApi.listThemes()
     .then((themes) => {
       const active = themes.find(item => item.active === true)
-      if (active !== undefined) applyTavernThemeToDocument(active)
+      if (active !== undefined) {
+        applyTavernThemeToDocument(active)
+        restorePersistedReaderMode()
+      }
     })
     .catch(() => {})
   restorePersistedReaderMode()
@@ -319,6 +323,7 @@ export function apply(ctx: ClientContext): void {
       onDebugSession: (targetSid, floor) => { void startDebugSession(targetSid, floor) },
       onOpenStudio: (targetSid, tab, resourceId) => { openStudio(targetSid, tab, resourceId) },
       listBackgroundModels: () => listBackgroundModelRoutes(ctx, sessionId),
+      getSessionOpenSource: targetSid => ctx.sessions.binding(targetSid)?.session,
       onForkAtSeq: async (targetSid, atSeq) => {
         const tavern = ctx.sessions.tavern
         if (tavern === undefined) throw new Error('Tavern session controller unavailable')
@@ -747,6 +752,18 @@ export function apply(ctx: ClientContext): void {
 
   ctx.on('tavern/open-mvu', openMvu)
   ctx.on('tavern/open-studio', openStudio)
+
+  registerTavernShortcuts(ctx, {
+    t,
+    mvuTabKind: TAVERN_MVU_KIND,
+    openMvu,
+    openStudio: (sessionId) => { openStudio(sessionId) },
+    openNewGame: () => {
+      void refreshScenarioMetadata()
+      newGameOpen.set(true)
+    },
+    openLibrary: () => { ctx.layout.selectPanel(SCENARIOS_PANEL_ID) },
+  })
 
   // 宽屏进入游玩会话时自动展开右侧「酒馆状态 / MVU」HUD（每会话仅首次触发，尊重用户手动收起与其他已开页签）
   const WIDE_MVU_HUD_MIN_WIDTH = 1180

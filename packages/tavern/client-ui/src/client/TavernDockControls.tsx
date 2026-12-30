@@ -6,6 +6,7 @@ import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { TavernCastMember, TavernQuickReply, TavernScenarioProfile } from '@deepseek-ai/dsh-tavern-asset-library/types'
 import type { TavernCandidateItem } from '@deepseek-ai/dsh-tavern-domain-engine/types'
 import { parseClassicChatClientText, tavernApi } from './api.ts'
+import { useSessionActivating, type SessionOpenStateSource } from './mvu-polling.ts'
 import type { TAVERN_UI_NS } from './locales.ts'
 import dockCss from './TavernDockControls.module.css'
 import css from './tavern-ui.module.css'
@@ -193,7 +194,9 @@ export function TavernHeroOptions({
 export interface TavernNextStepInjected {
   readonly sessionId: SessionId
   readonly sessions: {
-    readonly binding: (id: SessionId) => { readonly session: Pick<ISession, 'prompt'> } | undefined
+    readonly binding: (id: SessionId) => {
+      readonly session: Pick<ISession, 'prompt'> & Partial<SessionOpenStateSource>
+    } | undefined
   }
   readonly fillDraft?: ((sessionId: SessionId, text: string) => boolean) | undefined
 }
@@ -217,6 +220,7 @@ export function TavernNextStepSuggestions({
 }: TavernNextStepProps): ReactNode {
   const agentPreset = useSessions(s => s.byId[sessionId]?.projectionValues?.agentPreset)
   const sessionRunning = useSessions(s => s.byId[sessionId]?.running === true)
+  const sessionActivating = useSessionActivating(sessions.binding(sessionId)?.session)
   const isCreatorMode = agentPreset === 'scenario-creator'
   const [candidates, setCandidates] = useState<readonly TavernCandidateItem[]>([])
   const [candBusy, setCandBusy] = useState(false)
@@ -236,6 +240,7 @@ export function TavernNextStepSuggestions({
       setCandOpen(false)
       return
     }
+    if (sessionActivating) return
     let cancelled = false
     let timer: ReturnType<typeof setTimeout> | undefined
     let attempts = 0
@@ -262,7 +267,7 @@ export function TavernNextStepSuggestions({
       cancelled = true
       if (timer !== undefined) clearTimeout(timer)
     }
-  }, [isCreatorMode, sessionId, sessionRunning])
+  }, [isCreatorMode, sessionActivating, sessionId, sessionRunning])
 
   useEffect(() => {
     if (!candOpen || isCreatorMode) return

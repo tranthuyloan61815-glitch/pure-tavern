@@ -15,6 +15,7 @@ export function assertSessionHeadersCompatible(a: SessionHeader, b: SessionHeade
     || a.cwd !== b.cwd
     || a.parentSession !== b.parentSession
     || a.isSeeded !== b.isSeeded
+    || (a.truncationGeneration ?? 0) !== (b.truncationGeneration ?? 0)
     || (a.delegationDepth ?? 0) !== (b.delegationDepth ?? 0)
   ) {
     throw new SessionQueryError(

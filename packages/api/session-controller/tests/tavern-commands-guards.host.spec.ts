@@ -10,6 +10,7 @@ import {
 } from '@deepseek-ai/dsh-session-persistence'
 import { SessionQueryError } from '@deepseek-ai/dsh-session-query'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
+import { ApiSessionAgentController } from '../src/agent.ts'
 import {
   executeForkAtSwipe,
   executeImportClassicChat,
@@ -31,7 +32,7 @@ function agentStub(options: { status?: string; session?: unknown } = {}) {
 
 /** An agents stand-in answering `resolveAgent` with the given result. */
 function agentsStub(resolved: unknown): never {
-  return { resolveAgent: () => Promise.resolve(resolved) } as never
+  return Object.assign(new ApiSessionAgentController({} as never), { resolveAgent: () => Promise.resolve(resolved) }) as never
 }
 
 /** A session stand-in whose surface names a seq its snapshot does not hold. */
@@ -159,8 +160,9 @@ describe('truncateToFloor failure mapping', () => {
     const rewriteFrom = vi.fn(async () => { throw failure })
     const persistence = persistenceWith(rewriteFrom)
     const cache = { invalidate: vi.fn() }
-    const resolveAgent = vi.fn()
-    await expect(executeTruncateToFloor(truncateCtx({ persistence, cache }), { resolveAgent } as never, {
+    const agents = new ApiSessionAgentController(truncateCtx({}))
+    const resolveAgent = vi.spyOn(agents, 'resolveAgent')
+    await expect(executeTruncateToFloor(truncateCtx({ persistence, cache }), agents, {
       ...request, reactivate: true,
     })).rejects.toMatchObject({ code: 'gateway/internal', message: failure.message })
     expect(rewriteFrom).toHaveBeenCalledOnce()
@@ -228,25 +230,27 @@ describe('truncateToFloor failure mapping', () => {
   })
 
   it('re-resolves no agent when none was live and no reactivation was asked', async () => {
-    const resolved: unknown[] = []
-    const agents = { resolveAgent: (id: SessionId) => { resolved.push(id); return Promise.resolve({ agent: agentStub() }) } } as never
+    const agents = new ApiSessionAgentController(truncateCtx({}))
+    const resolveAgent = vi.spyOn(agents, 'resolveAgent')
     const result = await executeTruncateToFloor(
       truncateCtx({ persistence: persistenceWith(() => Promise.resolve({ generation: 1, retainedCount: 1 })) }),
       agents,
       request,
     )
     expect(result).toEqual({ generation: 1, retainedCount: 1 })
-    expect(resolved).toEqual([])
+    expect(resolveAgent).not.toHaveBeenCalled()
   })
 
-  it('re-resolves an agent on reactivation and reports a failed re-resolve', async () => {
+  it('重开失败仍报告已经提交的代次', async () => {
     const refusal = new RemoteError('session/not-found', 'gone after truncate', { sessionId })
-    const agents = { resolveAgent: () => Promise.resolve({ error: refusal }) } as never
-    await expect(executeTruncateToFloor(
+    const agents = agentsStub({ error: refusal })
+    const rollback = executeTruncateToFloor(
       truncateCtx({ persistence: persistenceWith(() => Promise.resolve({ generation: 1, retainedCount: 1 })) }),
       agents,
       { sessionId, retainedCount: 1, reactivate: true },
-    )).rejects.toThrow(/gone after truncate/)
+    )
+    await expect(rollback).rejects.toMatchObject({ code: 'gateway/internal', cause: refusal })
+    await expect(rollback).rejects.toThrow(/已提交至第 1 代.*重新激活失败/)
   })
 
   it('invalidates the projection cache after a successful truncate', async () => {

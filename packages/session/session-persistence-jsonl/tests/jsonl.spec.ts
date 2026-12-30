@@ -25,9 +25,7 @@ import SessionStore from '@deepseek-ai/dsh-session'
 
 const statRace = vi.hoisted(() => ({
   path: undefined as string | undefined,
-  reads: 0,
-  /** 'settle': the revision changes once and then holds; 'churn': every stat differs. */
-  mode: 'settle' as 'settle' | 'churn',
+  identity: undefined as import('node:fs').BigIntStats | undefined,
 }))
 
 const statFailure = vi.hoisted(() => ({
@@ -73,6 +71,35 @@ const pausedRead = vi.hoisted(() => ({
   finished: undefined as (() => void) | undefined,
 }))
 
+// 只拦截完整快照，不把读取头部的文件操作误计为正文读取。
+vi.mock('../src/file-io.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/file-io.ts')>()
+  return {
+    ...actual,
+    readStableSnapshot: async (...args: Parameters<typeof actual.readStableSnapshot>) => {
+      const [path] = args
+      if (path === readFailure.path && readFailure.error !== undefined) throw readFailure.error
+      if (readTally.enabled) {
+        readTally.bySuffix.set(path, (readTally.bySuffix.get(path) ?? 0) + 1)
+      }
+      if (path !== pausedRead.path || pausedRead.resume === undefined) {
+        return actual.readStableSnapshot(...args)
+      }
+      const resume = pausedRead.resume
+      const finished = pausedRead.finished
+      pausedRead.active = true
+      pausedRead.entered?.()
+      await resume
+      try {
+        return await actual.readStableSnapshot(...args)
+      } finally {
+        pausedRead.active = false
+        finished?.()
+      }
+    },
+  }
+})
+
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>()
   const probeListingRead = async <T>(path: string, read: () => Promise<T>): Promise<T> => {
@@ -92,34 +119,9 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     stat: (async (...args: Parameters<typeof actual.stat>) => {
       if (listingProbe.active) return probeListingRead(String(args[0]), () => actual.stat(...args))
       if (String(args[0]) === statFailure.path && statFailure.error !== undefined) throw statFailure.error
-      const identity = await actual.stat(...args)
-      if (String(args[0]) !== statRace.path || !('mtimeNs' in identity)) return identity
-      statRace.reads += 1
-      if (statRace.mode === 'churn') return { ...identity, mtimeNs: identity.mtimeNs + BigInt(statRace.reads) }
-      if (statRace.reads < 3) return identity
-      return { ...identity, mtimeNs: identity.mtimeNs + 1n }
+      if (String(args[0]) === statRace.path && statRace.identity !== undefined) return statRace.identity
+      return actual.stat(...args)
     }) as typeof actual.stat,
-    readFile: (async (...args: Parameters<typeof actual.readFile>) => {
-      const path = typeof args[0] === 'string' ? args[0] : undefined
-      if (path === readFailure.path && readFailure.error !== undefined) throw readFailure.error
-      if (readTally.enabled && path !== undefined) {
-        readTally.bySuffix.set(path, (readTally.bySuffix.get(path) ?? 0) + 1)
-      }
-      if (path !== pausedRead.path || pausedRead.resume === undefined) {
-        return actual.readFile(...args)
-      }
-      const resume = pausedRead.resume
-      const finished = pausedRead.finished
-      pausedRead.active = true
-      pausedRead.entered?.()
-      await resume
-      try {
-        return await actual.readFile(...args)
-      } finally {
-        pausedRead.active = false
-        finished?.()
-      }
-    }) as typeof actual.readFile,
     readdir: (async (...args: Parameters<typeof actual.readdir>) => {
       if (listingProbe.active) return probeListingRead(String(args[0]), () => actual.readdir(...args))
       if (String(args[0]) === readdirFailure.path && readdirFailure.error !== undefined) {
@@ -294,8 +296,7 @@ afterEach(async () => {
   const directories = dirs.splice(0)
   vi.useRealTimers()
   statRace.path = undefined
-  statRace.reads = 0
-  statRace.mode = 'settle'
+  statRace.identity = undefined
   readTally.bySuffix.clear()
   readTally.enabled = false
   const pausedReadDone = pausedRead.active ? pausedRead.done : undefined
@@ -1630,43 +1631,31 @@ describe('JsonlSessionPersistence: durability and crash semantics', () => {
     expect(readTally.bySuffix.get(rawLogPath(root, '/work', third.id))).toBe(1)
   })
 
-  it('a handle read retries once when the file revision changes during the read', async () => {
-    const m = meta('read-revision-race', '/work')
-    await writeLog(ctx.sessionPersistence, m, oneTurnLog())
-    const handle = await ctx.sessionPersistence.open(m.id, 'read')
+  it('物理指纹相同时，头部代次改变公开修订号并阻止旧正文缓存复用', async () => {
+    const header = meta('same-physical-revision', '/work')
+    await writeLog(ctx.sessionPersistence, header, oneTurnLog())
+    const path = rawLogPath(root, '/work', header.id)
+    await rewriteHeader(path, (row) => { row.truncationGeneration = 1 })
+    statRace.path = path
+    statRace.identity = await stat(path, { bigint: true })
+    const first = await ctx.sessionPersistence.stat(header.id)
+    expect(first?.header.truncationGeneration).toBe(1)
+    expect(await ctx.sessionPersistence.list()).toEqual([first])
+    readTally.enabled = true
+    const reader = await ctx.sessionPersistence.open(header.id, 'read')
     try {
-      const internals = ctx.sessionPersistence as SessionPersistence & { coldLogMemo: Map<SessionId, unknown> }
-      internals.coldLogMemo.clear()
-      statRace.path = rawLogPath(root, '/work', m.id)
-      expect((await handle.read()).events).toEqual(oneTurnLog())
-      // The memo probe, the initial identity, the mismatching post-read stat
-      // (reused as the retry's pre-read identity), and the retry's matching
-      // post-read stat.
-      expect(statRace.reads).toBe(4)
+      expect((await reader.read()).events).toEqual(oneTurnLog())
+      expect(readTally.bySuffix.get(path)).toBe(1)
+      await rewriteHeader(path, (row) => { row.truncationGeneration = 2 })
+      const second = await ctx.sessionPersistence.stat(header.id)
+      expect(second?.header.truncationGeneration).toBe(2)
+      expect(second?.revision).not.toEqual(first?.revision)
+      expect(await ctx.sessionPersistence.list()).toEqual([second])
+      expect((await reader.read()).events).toEqual(oneTurnLog())
+      expect(reader.generation).toBe(2)
+      expect(readTally.bySuffix.get(path)).toBe(2)
     } finally {
-      statRace.path = undefined
-      await handle.close()
-    }
-  })
-
-  it('a continuously churning revision yields the committed prefix instead of looping', async () => {
-    const m = meta('read-revision-churn', '/work')
-    await writeLog(ctx.sessionPersistence, m, oneTurnLog())
-    const handle = await ctx.sessionPersistence.open(m.id, 'read')
-    try {
-      const internals = ctx.sessionPersistence as SessionPersistence & { coldLogMemo: Map<SessionId, unknown> }
-      internals.coldLogMemo.clear()
-      statRace.mode = 'churn'
-      statRace.path = rawLogPath(root, '/work', m.id)
-      // Every stat disagrees, so the bounded read stops after one retry and
-      // serves the retry's pre-read committed prefix — here the whole log.
-      // Four stats: the memo probe, the initial identity, and one mismatching
-      // post-read stat per bounded attempt.
-      expect((await handle.read()).events).toEqual(oneTurnLog())
-      expect(statRace.reads).toBe(4)
-    } finally {
-      statRace.path = undefined
-      await handle.close()
+      await reader.close()
     }
   })
 
@@ -2280,18 +2269,30 @@ describe('JsonlSessionPersistence: scanLog unit', () => {
     ['negative', -1],
     ['unsafe', Number.MAX_SAFE_INTEGER + 1],
   ])('rejects a session header with a %s createdAt', (_label, createdAt) => {
-    const log = JSON.stringify({
-      type: 'session',
+    const baseline = toHeaderLine({
       version: SESSION_FORMAT_VERSION,
-      id: 'invalid-created-at',
-      createdAt,
+      id: SessionId('invalid-created-at'),
+      isSeeded: false,
+      createdAt: 1,
       delegationDepth: 0,
-    }) + '\n'
+    })
+    expect(() => scanLog(Buffer.from(`${JSON.stringify(baseline)}\n`))).not.toThrow()
+    const log = `${JSON.stringify({ ...baseline, createdAt })}\n`
     expect(() => scanLog(Buffer.from(log))).toThrow(/session header/)
   })
 
   it('rejects a session header with negative-zero createdAt', () => {
-    const log = `{"type":"session","version":${SESSION_FORMAT_VERSION},"id":"invalid-created-at","createdAt":-0,"delegationDepth":0}\n`
+    const baseline = toHeaderLine({
+      version: SESSION_FORMAT_VERSION,
+      id: SessionId('invalid-created-at'),
+      isSeeded: false,
+      createdAt: 1,
+      delegationDepth: 0,
+    })
+    const baselineJson = JSON.stringify(baseline)
+    expect(() => scanLog(Buffer.from(`${baselineJson}\n`))).not.toThrow()
+    const log = `${baselineJson.replace('"createdAt":1', '"createdAt":-0')}\n`
+    expect(log).toContain('"createdAt":-0')
     expect(() => scanLog(Buffer.from(log))).toThrow(/session header/)
   })
 
@@ -2301,18 +2302,36 @@ describe('JsonlSessionPersistence: scanLog unit', () => {
     ['fractional', 1.5],
     ['negative', -1],
   ])('rejects a session header with %s delegationDepth', (_label, delegationDepth) => {
-    const log = JSON.stringify({
-      type: 'session',
+    const baseline = toHeaderLine({
       version: SESSION_FORMAT_VERSION,
-      id: 'invalid-depth',
+      id: SessionId('invalid-depth'),
+      isSeeded: false,
       createdAt: 1,
-      ...delegationDepth === undefined ? {} : { delegationDepth },
-    }) + '\n'
+      delegationDepth: 0,
+    })
+    expect(() => scanLog(Buffer.from(`${JSON.stringify(baseline)}\n`))).not.toThrow()
+    const mutated: Record<string, unknown> = { ...baseline }
+    if (delegationDepth === undefined) {
+      delete mutated.delegationDepth
+    } else {
+      mutated.delegationDepth = delegationDepth
+    }
+    const log = `${JSON.stringify(mutated)}\n`
     expect(() => scanLog(Buffer.from(log))).toThrow(/session header/)
   })
 
   it('rejects a session header with negative-zero delegationDepth', () => {
-    const log = `{"type":"session","version":${SESSION_FORMAT_VERSION},"id":"invalid-depth","createdAt":1,"delegationDepth":-0}\n`
+    const baseline = toHeaderLine({
+      version: SESSION_FORMAT_VERSION,
+      id: SessionId('invalid-depth'),
+      isSeeded: false,
+      createdAt: 1,
+      delegationDepth: 0,
+    })
+    const baselineJson = JSON.stringify(baseline)
+    expect(() => scanLog(Buffer.from(`${baselineJson}\n`))).not.toThrow()
+    const log = `${baselineJson.replace('"delegationDepth":0', '"delegationDepth":-0')}\n`
+    expect(log).toContain('"delegationDepth":-0')
     expect(() => scanLog(Buffer.from(log))).toThrow(/session header/)
   })
 
@@ -2333,14 +2352,16 @@ describe('JsonlSessionPersistence: scanLog unit', () => {
   })
 
   it('rejects a session header whose agentPreset is not a string', () => {
-    const log = JSON.stringify({
-      type: 'session',
+    const baseline = toHeaderLine({
       version: SESSION_FORMAT_VERSION,
-      id: 'bad-preset',
+      id: SessionId('bad-preset'),
+      isSeeded: false,
       createdAt: 1,
       delegationDepth: 0,
-      agentPreset: 7,
-    }) + '\n'
+      agentPreset: 'minimal',
+    })
+    expect(() => scanLog(Buffer.from(`${JSON.stringify(baseline)}\n`))).not.toThrow()
+    const log = `${JSON.stringify({ ...baseline, agentPreset: 7 })}\n`
 
     expect(() => scanLog(Buffer.from(log))).toThrow(/session header/)
   })

@@ -19,7 +19,7 @@ import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import TavernAssetLibrary from '@deepseek-ai/dsh-tavern-asset-library'
 import type { TavernCastMember } from '@deepseek-ai/dsh-tavern-asset-library/types'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { applyBackgroundCastUpdates, clearBackgroundEffortCache } from '../src/background-helpers.ts'
+import { applyBackgroundCastUpdates } from '../src/background-helpers.ts'
 import { TavernBackgroundRunner } from '../src/background-runner.ts'
 import { DEFAULT_TAVERN_CONFIG, type ResolvedConfig } from '../src/config.ts'
 
@@ -277,9 +277,7 @@ describe('后台摘要和推理档位', () => {
     expect(adapter.prompts[1]?.user).toContain('乙'.repeat(2000))
   })
 
-  it('模型能力查询短暂失败后会重试，只缓存成功结果', async ({ onTestFinished }) => {
-    clearBackgroundEffortCache()
-    onTestFinished(clearBackgroundEffortCache)
+  it('模型能力查询短暂失败后会重试，只缓存成功结果', async () => {
     const rig = await boot()
     seedTurn(rig)
     const { session, runner, adapter, ctx } = rig

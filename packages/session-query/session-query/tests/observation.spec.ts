@@ -21,6 +21,7 @@ import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SessionProjectionCache, { type CheckpointRecord } from '@deepseek-ai/dsh-session-projection-cache'
 import { describe, expect, it, vi } from 'vitest'
 import { SessionObservationReader } from '../src/observation.ts'
+import { assertSessionHeadersCompatible } from '../src/sources.ts'
 
 declare module '@deepseek-ai/dsh-session-projection/types' {
   interface SessionProjectionMap {
@@ -56,6 +57,7 @@ interface StoredEntry {
   header: SessionHeader
   events: SessionEvent[]
   revision: string
+  inheritedEventCount?: number
 }
 
 interface StubCounters {
@@ -109,7 +111,7 @@ function stubPersistence(
     const handle: SessionHandle = {
       id,
       header: structuredClone(entry.header),
-      inheritedEventCount: SessionLogOffset(0),
+      inheritedEventCount: SessionLogOffset(entry.inheritedEventCount ?? 0),
       access,
       read: (
         _offset?: number,
@@ -222,6 +224,116 @@ describe('SessionObservationReader live path', () => {
 })
 
 describe('SessionObservationReader cold path', () => {
+  it('会话来源不能把不同截断代次视为同一份日志', () => {
+    const meta = header('source-generation')
+    expect(() => {
+      assertSessionHeadersCompatible(meta, { ...meta, truncationGeneration: 1 })
+    }).toThrow(expect.objectContaining({ code: 'SESSION_QUERY_SOURCE_CONFLICT' }))
+  })
+
+  it('同一修订的继承标记变化时重新读取继承切点', async () => {
+    const ctx = await readerContext()
+    try {
+      const meta = header('seed-changed')
+      const events = [messageEvent(0, '继承消息')]
+      const store = new Map<SessionIdType, StoredEntry>([[meta.id, { header: meta, events, revision: 'r1' }]])
+      const counters = { stat: 0, open: 0, read: 0 }
+      ctx.provide('sessionPersistence', stubPersistence(store, counters))
+      const reader = new SessionObservationReader(ctx)
+      using first = await reader.read(meta.id)
+      store.set(meta.id, { header: { ...meta, isSeeded: true }, events, revision: 'r1', inheritedEventCount: 1 })
+      using second = await reader.read(meta.id)
+      expect(first.header.isSeeded).toBe(false)
+      expect(second.header.isSeeded).toBe(true)
+      expect(second.inheritedEventCount).toBe(1)
+      expect(counters.read).toBe(2)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('首次 stat 和打开日志之间切代时重取修订，避免新日志带上旧修订', async () => {
+    const ctx = await readerContext()
+    try {
+      const meta = header('generation-race')
+      const store = new Map([[meta.id, { header: meta, events: [messageEvent(0, '旧消息')], revision: 'r1' }]])
+      const next = { header: { ...meta, truncationGeneration: 1 }, events: [messageEvent(0, '新消息')], revision: 'r2' }
+      const counters = { stat: 0, open: 0, read: 0 }
+      ctx.provide('sessionPersistence', stubPersistence(store, counters, {
+        onStat: () => store.set(meta.id, next),
+      }))
+      const reader = new SessionObservationReader(ctx)
+      using observed = await reader.read(meta.id)
+      expect(observed.header).toEqual(next.header)
+      expect(observed.events).toEqual(next.events)
+      expect(observed.revision).toBe(SessionPersistenceRevision('r2'))
+      expect(counters).toEqual({ stat: 2, open: 2, read: 2 })
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('连续跨代只重试一次，不缓存与快照冲突的日志', async () => {
+    const ctx = await readerContext()
+    try {
+      const meta = header('continual-truncation')
+      const entry = { header: meta, events: [messageEvent(0, '消息')], revision: 'r1' }
+      const store = new Map([[meta.id, entry]])
+      const counters = { stat: 0, open: 0, read: 0 }
+      ctx.provide('sessionPersistence', stubPersistence(store, counters, {
+        onStat: () => {
+          if (counters.stat > 2) return
+          store.set(meta.id, { ...entry, header: { ...meta, truncationGeneration: counters.stat } })
+        },
+      }))
+      const reader = new SessionObservationReader(ctx)
+      await expect(reader.read(meta.id)).rejects.toMatchObject({ code: 'SESSION_QUERY_SOURCE_CONFLICT' })
+      expect(counters.read).toBe(2)
+      using recovered = await reader.read(meta.id)
+      expect(recovered.header.truncationGeneration).toBe(2)
+      expect(counters.read).toBe(3)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('旧代次的并发读取后完成时，保留其租约但不覆盖较新缓存', async () => {
+    const ctx = await readerContext()
+    const resume = Promise.withResolvers<undefined>()
+    try {
+      const meta = header('late-read')
+      const oldEvents = [messageEvent(0, '旧消息')]
+      const store = new Map([[meta.id, { header: meta, events: oldEvents, revision: 'r1' }]])
+      const counters = { stat: 0, open: 0, read: 0 }
+      const persistence = stubPersistence(store, counters)
+      const opened = Promise.withResolvers<undefined>()
+      const open = persistence.open.bind(persistence)
+      vi.spyOn(persistence, 'open').mockImplementationOnce(async (id, access) => {
+        const handle = await open(id, access)
+        opened.resolve(undefined)
+        await resume.promise
+        return handle
+      })
+      ctx.provide('sessionPersistence', persistence)
+      const reader = new SessionObservationReader(ctx)
+      const pending = reader.read(meta.id)
+      await opened.promise
+      const next = { header: { ...meta, truncationGeneration: 1 }, events: [messageEvent(0, '新消息')], revision: 'r1' }
+      store.set(meta.id, next)
+      using current = await reader.read(meta.id)
+      resume.resolve(undefined)
+      using previous = await pending
+      using cached = await reader.read(meta.id)
+      expect(previous.events).toEqual(oldEvents)
+      expect(cached.events).toBe(current.events)
+      expect(cached.header).toEqual(next.header)
+      expect(counters.read).toBe(2)
+    } finally {
+      resume.resolve(undefined)
+      await ctx.fiber.dispose()
+    }
+  })
+
   it('balances an interrupted stored turn in memory and exposes the durable revision', async () => {
     const ctx = await readerContext()
     const meta = header('interrupted-cold')
@@ -749,7 +861,7 @@ describe('SessionObservationReader cold path', () => {
 })
 
 describe('SessionObservationReader cold projections', () => {
-  it('等长重写切换预备会话代次，旧租约仍保留原快照，新租约不复用旧检查点', async () => {
+  it.each(['r1', 'r2'])('等长重写后修订为 %s：旧租约保留原快照，新租约不复用旧检查点', async (revision) => {
     const ctx = await readerContext()
     try {
       await ctx.plugin(SessionProjectionRegistry)
@@ -776,7 +888,7 @@ describe('SessionObservationReader cold projections', () => {
       using previous = await reader.read(meta.id)
       expect(apply).not.toHaveBeenCalled()
       const rewritten = { ...meta, truncationGeneration: 1 }
-      store.set(meta.id, { header: rewritten, events: [messageEvent(0, '新消息')], revision: 'r2' })
+      store.set(meta.id, { header: rewritten, events: [messageEvent(0, '新消息')], revision })
       using current = await reader.read(meta.id)
       expect(current.header).toEqual(rewritten)
       expect(current.cursor).toBe(previous.cursor)

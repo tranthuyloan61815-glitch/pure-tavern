@@ -1,7 +1,7 @@
 import { Context } from '@deepseek-ai/cordis'
 import { createScope } from '@deepseek-ai/dsh-scope'
-import SessionStore, { SESSION_FORMAT_VERSION, SessionId, SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
-import type { Session, SessionEvent, SessionHeader, SurfaceIntent } from '@deepseek-ai/dsh-session'
+import SessionStore, { SESSION_FORMAT_VERSION, Session, SessionId, SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
+import type { SessionEvent, SessionEventInput, SessionHeader, SurfaceIntent } from '@deepseek-ai/dsh-session'
 import type { SessionObservation } from '@deepseek-ai/dsh-session-query'
 import { snapshotSubagentDescriptor } from '@deepseek-ai/dsh-subagent'
 import { subagentIdentityProjectionDefinition } from '@deepseek-ai/dsh-subagent/src/projection.ts'
@@ -18,11 +18,10 @@ function append(
   data: unknown,
   options?: Partial<SurfaceIntent>,
 ): SessionEvent {
-  return (session.append as unknown as (
-    eventType: string,
-    eventData: unknown,
-    eventOptions?: unknown,
-  ) => SessionEvent)(type, data, options)
+  const input = options === undefined ? [type, data] as const : [type, data, options] as const
+  const [appended] = session.append([input as SessionEventInput])
+  if (!appended) throw new Error('测试事件未写入')
+  return appended
 }
 
 function event(type: string, seq: SessionSeq, data: unknown = {}): SessionEvent {
@@ -36,14 +35,7 @@ function event(type: string, seq: SessionSeq, data: unknown = {}): SessionEvent 
 }
 
 function eventSession(header: SessionHeader, events: readonly SessionEvent[]): Session {
-  return {
-    id: header.id,
-    header,
-    inheritedEventCount: SessionLogOffset(0),
-    seq: events.length,
-    eventAt: (seq: number) => events[seq],
-    snapshotEvents: (fromSeq = 0, toSeqExclusive = events.length) => events.slice(fromSeq, toSeqExclusive),
-  } as unknown as Session
+  return Session.create(header.id, events, header)
 }
 
 function cold(
@@ -248,12 +240,13 @@ describe('Session history and Web follow', () => {
     observed.resolve({
       source: 'live',
       header: attached.header,
-      events: attached.snapshotEvents(),
-      cursor: attached.seq - 1,
-      projections: { asOfSeq: attached.seq - 1, values: {} },
+      inheritedEventCount: attached.inheritedEventCount,
+      events: attached.ownEvents(),
+      cursor: SessionSeq(attached.seq - 1),
+      projections: { asOfSeq: SessionSeq(attached.seq - 1), values: {} },
       retain: vi.fn(),
       [Symbol.dispose]: vi.fn(),
-    } as unknown as SessionObservation)
+    })
     await expect(opening).resolves.toMatchObject({
       done: false,
       value: {
@@ -479,18 +472,19 @@ describe('Session history and Web follow', () => {
     const ctx = new Context()
     await ctx.plugin(SessionStore)
     const sessionId = SessionId('promotion-failure')
-    const meta = { version: SESSION_FORMAT_VERSION, id: sessionId, createdAt: 1, cwd: '/workspace' }
+    const meta: SessionHeader = { version: SESSION_FORMAT_VERSION, id: sessionId, createdAt: 1, cwd: '/workspace', isSeeded: false }
     const disposePromotion = vi.fn()
-    const promotion = {
+    const promotion: SessionObservation = {
       source: 'prepared', header: meta, events: [], cursor: -1,
+      inheritedEventCount: SessionLogOffset(0),
       projections: { asOfSeq: -1, values: {} },
       retain: vi.fn(), [Symbol.dispose]: disposePromotion,
-    } as unknown as SessionObservation
-    const source = {
+    }
+    const source: SessionObservation = {
       ...promotion,
       retain: () => promotion,
       [Symbol.dispose]: vi.fn(),
-    } as SessionObservation
+    }
     ctx.provide('sessionQuery', {
       observeSession: () => Promise.resolve(source),
     } as never)
@@ -662,7 +656,7 @@ describe('Session history and Web follow', () => {
     expect(inspect).not.toHaveBeenCalled()
   })
 
-  it('rejects incomplete cold metadata before serving a source', async () => {
+  it('会话头缺少目录时返回未找到；目录在列表与读取之间不一致时保留来源冲突', async () => {
     const first = await setup()
     const sessionId = SessionId('incomplete')
     const address = { kind: 'session' as const, sessionId }
@@ -690,7 +684,9 @@ describe('Session history and Web follow', () => {
       }),
     }) as never)
     await expect(second.history.events({ address, throughSeq: -1 }, signal()))
-      .rejects.toMatchObject({ code: 'session/not-found' })
+      .rejects.toMatchObject({ code: 'SESSION_QUERY_SOURCE_CONFLICT' })
+    const stream = second.web.follow({ address, activate: true }, signal())[Symbol.asyncIterator]()
+    await expect(stream.next()).rejects.toMatchObject({ code: 'SESSION_QUERY_SOURCE_CONFLICT' })
   })
 
   it('serves cold ordinary history and validates every durable subagent descriptor state', async () => {
@@ -768,7 +764,7 @@ describe('Session history and Web follow', () => {
         cursor: -1,
         projections: { asOfSeq: -1, values: {} },
         retain: vi.fn(), [Symbol.dispose]: vi.fn(),
-      } as unknown as SessionObservation),
+      } satisfies SessionObservation),
     } as never)
     const { history } = controllers(ctx, vi.fn())
 

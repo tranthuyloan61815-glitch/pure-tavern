@@ -714,6 +714,58 @@ describe('JsonlSessionPersistence: default Zstandard encoding', () => {
     }
   })
 
+  it('残帧写回失败后直接关闭再冷重开，仍保留全部 8 条可读记录', async () => {
+    const root = await freshRoot()
+    const ctx = await mount(root)
+    const header = meta('preserve-torn-on-writeback-fail', '/proj')
+    vi.spyOn(ctx.logger, 'warn').mockImplementation(() => undefined)
+    await writeLog(ctx.sessionPersistence, header, oneTurnLog())
+    const path = logPath(root, header.cwd, header.id, 'zstd')
+    const recovered: SessionEvent[] = [
+      { type: 'turn/start', seq: SessionSeq(6), time: 7, data: { turn: 2 } },
+      { type: 'step/start', seq: SessionSeq(7), time: 8, data: { turn: 2, step: 1 } },
+      {
+        type: 'assistant/attempt',
+        seq: SessionSeq(8),
+        time: 9,
+        data: {
+          turn: 2,
+          step: 1,
+          stream: [{ type: 'text-chunks', time0: 9, index: 0, dt: [], texts: [deterministicNoise(300_000)] }],
+        },
+      },
+    ]
+    await appendFile(path, await tornFrame(recovered.map(e => JSON.stringify(e)).join('\n') + '\n', (decoded) => {
+      const newlines = decoded.match(/\n/g)?.length ?? 0
+      return newlines >= 2 && !decoded.endsWith('\n')
+    }))
+    const before = await readFile(path)
+
+    const handle = await ctx.sessionPersistence.open(header.id, 'write')
+    expect((await handle.read()).events.map(e => e.seq)).toEqual([0, 1, 2, 3, 4, 5, 6, 7])
+    const service = ctx.sessionPersistence as SessionPersistence & JsonlHandleStorage & {
+      replaceStoredLog(): Promise<void>
+    }
+    const truncateSpy = vi.spyOn(service, 'truncateTornTail')
+    const failure = new Error('atomic writeback refused')
+    vi.spyOn(service, 'replaceStoredLog').mockRejectedValueOnce(failure)
+    const closers: SessionEvent[] = [
+      { type: 'step/end', seq: SessionSeq(8), time: 10, data: { turn: 2, step: 1 } },
+      { type: 'turn/end', seq: SessionSeq(9), time: 11, data: { turn: 2, reason: { kind: 'interrupted' } } },
+    ]
+    await expect(handle.append(closers)).rejects.toBe(failure)
+    expect(truncateSpy).not.toHaveBeenCalled()
+    expect(await readFile(path)).toEqual(before)
+    await handle.close()
+    await ctx.fiber.dispose()
+
+    const restarted = await mount(root)
+    const cold = await readAll(restarted.sessionPersistence, header.id)
+    expect(cold.events.map(e => e.seq)).toEqual([0, 1, 2, 3, 4, 5, 6, 7])
+    expect(cold.events[6]).toEqual(recovered[0])
+    expect(cold.events[7]).toEqual(recovered[1])
+  })
+
   it('drops a frame torn in its header before it has produced plaintext', async () => {
     const root = await freshRoot()
     const ctx = await mount(root)

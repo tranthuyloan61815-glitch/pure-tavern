@@ -11,8 +11,22 @@
 
 import { randomUUID } from 'node:crypto'
 import { readFile, rename, rm, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import type { TavernDerivedId } from './types.ts'
+
+/**
+ * Strip unsafe filename characters and truncate to 96 characters without random fallback.
+ * @param raw - Raw identifier string.
+ * @returns Sanitized stem, or `''` when no safe characters remain.
+ */
+export function sanitizeIdStem(raw: string): string {
+  return raw
+    .trim()
+    .replace(/[^a-zA-Z0-9._-]+/g, '-')
+    .replace(/\.{2,}/g, '-')
+    .replace(/^[.-]+|[.-]+$/g, '')
+    .slice(0, 96)
+}
 
 /**
  * Sanitize user/external identifiers to safe file-stem tokens.
@@ -26,15 +40,11 @@ import type { TavernDerivedId } from './types.ts'
  * @returns A filesystem-safe stem of at most 96 characters.
  */
 export function safeId(raw: string, prefix = 'item'): string {
-  const cleaned = raw
-    .trim()
-    .replace(/[^a-zA-Z0-9._-]+/g, '-')
-    .replace(/\.{2,}/g, '-')
-    .replace(/^[.-]+|[.-]+$/g, '')
+  const cleaned = sanitizeIdStem(raw)
   if (!cleaned) {
     return `${prefix}-${randomUUID().slice(0, 8)}`
   }
-  return cleaned.slice(0, 96)
+  return cleaned
 }
 
 /**
@@ -71,17 +81,31 @@ export async function assertStemFree<T extends TavernDerivedId & { readonly id: 
 }
 
 /**
+ * Process-wide per-path lock queue shared by all `TavernAssetStore` instances.
+ *
+ * Entries are keyed by `resolve(filePath).toLowerCase()` so different store
+ * instances referencing the same directory (even with differing case, slashes,
+ * or relative segments) serialize read-modify-write cycles without leaving lock
+ * or temp files on disk. Keys are deleted as soon as each path's queue drains.
+ */
+const sharedFileLocks = new Map<string, Promise<unknown>>()
+
+/** Return the shared in-process lock map for cross-instance serialization. */
+export function getSharedFileLocks(): Map<string, Promise<unknown>> {
+  return sharedFileLocks
+}
+
+/**
  * Run a read-modify-write cycle against one file with no interleaving.
  *
  * A whole-array rewrite read the file, changed it, and wrote it back, so two
- * concurrent callers — background settlement and a user delete — both read the
- * same array and the second write dropped the first change.
+ * concurrent callers — background settlement and a user delete, or two store
+ * instances rooted at the same directory — both read the same snapshot and the
+ * second write dropped the first change.
  *
- * The queue belongs to the store instance: two stores rooted at one directory
- * serialize against each other only when they share it, which production does
- * not do, and a lock directory on disk was tried and dropped — it lost writes
- * under the full suite's parallel load and a crash could strand it.
- * @param locks - This store's per-path queue.
+ * Paths are normalized with `resolve(filePath).toLowerCase()` so Windows case
+ * variants and relative path spellings contend on the same queue.
+ * @param locks - Lock queue map (shared across stores via {@link getSharedFileLocks}).
  * @param filePath - File the cycle reads and writes.
  * @param cycle - The read-modify-write work.
  * @returns Whatever `cycle` returns.
@@ -91,7 +115,7 @@ export async function withFileLock<T>(
   filePath: string,
   cycle: () => Promise<T>,
 ): Promise<T> {
-  const key = filePath.toLowerCase()
+  const key = resolve(filePath).toLowerCase()
   const previous = locks.get(key) ?? Promise.resolve()
   // A rejected predecessor must not reject this cycle; only its completion matters.
   const next = previous.then(cycle, cycle)

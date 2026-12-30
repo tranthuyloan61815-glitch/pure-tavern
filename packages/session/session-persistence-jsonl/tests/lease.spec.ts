@@ -190,6 +190,44 @@ describe('cross-process write lock', () => {
     await reopened.close()
   })
 
+  it('serializes concurrent cross-cwd first materialization of the same session id', async () => {
+    const root = await freshRoot()
+    const first = await mount(root)
+    const second = await mount(root)
+    const id = 'cross-cwd-race'
+    const [alpha, beta] = await Promise.all([
+      first.create(meta(id, '/project-alpha')),
+      second.create(meta(id, '/project-beta')),
+    ])
+    const outcomes = await Promise.allSettled([
+      alpha.append([...EVENTS]),
+      beta.append([...EVENTS]),
+    ])
+    const fulfilled = outcomes.filter(outcome => outcome.status === 'fulfilled')
+    const rejected = outcomes.filter(outcome => outcome.status === 'rejected')
+    expect(fulfilled).toHaveLength(1)
+    expect(rejected).toHaveLength(1)
+    expect((rejected[0] as PromiseRejectedResult).reason).toBeInstanceOf(SessionAlreadyExistsError)
+    await alpha.close()
+    await beta.close()
+
+    const listed = await first.list()
+    expect(listed.filter(entry => entry.header.id === SessionId(id))).toHaveLength(1)
+    const logs: string[] = []
+    for (const entry of await readdir(root, { withFileTypes: true })) {
+      if (!entry.isDirectory() || entry.name === '.dsh-materialize-locks') continue
+      const projectPath = join(root, entry.name)
+      for (const sessionEntry of await readdir(projectPath, { withFileTypes: true })) {
+        if (!sessionEntry.isDirectory()) continue
+        const files = await readdir(join(projectPath, sessionEntry.name))
+        for (const file of files) {
+          if (file.endsWith('.jsonl') || file.endsWith('.jsonl.zstd')) logs.push(join(projectPath, sessionEntry.name, file))
+        }
+      }
+    }
+    expect(logs).toHaveLength(1)
+  })
+
   it.skipIf(process.platform === 'win32')('removing the lock file forfeits a wedged holder: a fresh inode admits a successor', async () => {
     const root = await freshRoot()
     const first = await mount(root)

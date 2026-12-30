@@ -15,7 +15,9 @@ import { createHash } from 'node:crypto'
 import { mkdtemp, rm, stat } from 'node:fs/promises'
 import { join, parse, resolve, toNamespacedPath } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import type { JsonlPhysicalIdentity } from './generation.ts'
+import type { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionOwnershipLostError } from '@deepseek-ai/dsh-session-persistence'
+import { physicalIdentity, type JsonlPhysicalIdentity } from './file-io.ts'
 
 type MoveFileExW = (existing: string, replacement: string, flags: number) => number
 type CreateSemaphoreW = (security: null, initial: number, maximum: number, name: string) => number
@@ -151,12 +153,14 @@ function retryableReplaceError(error: unknown): boolean {
  * 在调用方的写锁内原子替换已存在的日志。仅重试临时共享冲突，目标改变即停止。
  * @param existing - 已同步并关闭的同目录临时文件。
  * @param replacement - 原日志路径。
+ * @param id - 目标文件改变时需要重新取得写锁的会话。
  * @param expected - 构建候选日志时的物理标识，默认取首次尝试前的标识。
  * @param signal - 替换前或重试等待期间可取消。
  */
 export async function replaceFileWin32(
   existing: string,
   replacement: string,
+  id: SessionId,
   expected?: JsonlPhysicalIdentity,
   signal?: AbortSignal,
 ): Promise<void> {
@@ -169,10 +173,7 @@ export async function replaceFileWin32(
     const current = await stat(to, { bigint: true })
     signal?.throwIfAborted()
     expected ??= current
-    if (current.dev !== expected.dev || current.ino !== expected.ino || current.size !== expected.size
-      || current.mtimeNs !== expected.mtimeNs || current.ctimeNs !== expected.ctimeNs) {
-      throw new Error('替换前目标日志已改变，请重新打开会话。')
-    }
+    if (physicalIdentity(current) !== physicalIdentity(expected)) throw new SessionOwnershipLostError(id)
     try {
       const ok = api.moveFileExW(from, to, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)
       if (ok === 0) throw win32Error('MoveFileExW', api.getLastError(), existing, replacement)

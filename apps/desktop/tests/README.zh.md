@@ -100,6 +100,8 @@ Chromium headless shell revision 1228 已安装在忽略目录 `.desktop-build/p
 
 提供旧安装器和两个原始 blockmap 后，同一运行器还会验证单段 Range、多段 Range 重建、缺少旧 blockmap 时回退，以及 Range 被拒绝时回退。重建的可执行文件通过 SHA-512 和 Authenticode 检查。请求记录区分差分负载字节与全量下载；全量回退不能满足差分成功断言。这些回环结果不证明 CDN Range 支持或已安装应用的缓存可用。
 
+[Pure Tavern 运行时载荷检查](fixtures/tavern-runtime-payload.mjs)及其[单元测试](tavern-runtime-payload.spec.ts)在独立的临时包树中验证桌面载荷包含酒馆宿主与工具模块、全部 8 份语言包、必需的 CSS 模块与 token 以及浏览器入口标记，且不依赖工作区构建产物。
+
 <a id="verification-open"></a>
 
 ## 待验证事项

@@ -51,8 +51,26 @@ export interface TavernSlashResult {
   readonly varOps: readonly MvuCommand[]
 }
 
+/** HTTP 错误与非空响应 JSON 解析失败时抛出的结构化酒馆 API 错误。 */
+export class TavernApiError extends Error {
+  readonly status: number
+  readonly code: string
+
+  constructor(status: number, code: string, message: string) {
+    super(message)
+    this.name = 'TavernApiError'
+    this.status = status
+    this.code = code
+  }
+}
+
+/** `/api/tavern/*` 请求可选控制参数。 */
+export interface TavernApiRequestOptions {
+  readonly signal?: AbortSignal | undefined
+}
+
 /** 将浏览器本地错误规范化为友好字符串。 */
-async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
+async function apiRequest<T>(path: string, init?: RequestInit, options?: TavernApiRequestOptions): Promise<T> {
   // Every caller builds a bare `api/tavern/...` path; the prefixed form guards a
   // path no caller passes.
   /* v8 ignore next -- no caller passes a prefixed path */
@@ -61,26 +79,32 @@ async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
   if (init?.body !== undefined && !(init.body instanceof Uint8Array) && !headers.has('content-type')) {
     headers.set('content-type', 'application/json')
   }
+  const signal = options?.signal ?? init?.signal
   const response = await globalThis.fetch(url, {
     credentials: 'include',
     ...init,
+    ...(signal !== undefined ? { signal } : {}),
     headers,
   })
   const text = await response.text()
   let parsed: Record<string, unknown> = {}
   if (text.trim() !== '') {
     try {
-      parsed = JSON.parse(text) as Record<string, unknown>
+      const raw: unknown = JSON.parse(text)
+      if (raw !== null && typeof raw === 'object' && !Array.isArray(raw)) {
+        parsed = raw as Record<string, unknown>
+      }
     } catch {
       // An error response need not be JSON; the raw text is the message then.
-      // The non-empty guard above means a parse failure always has raw text.
       /* v8 ignore next -- a parse failure here always has text */
-      if (!response.ok) throw new Error(text || `HTTP ${response.status}`)
+      if (!response.ok) throw new TavernApiError(response.status, `HTTP_${response.status}`, text || `HTTP ${response.status}`)
+      throw new TavernApiError(response.status, 'INVALID_JSON', `Invalid JSON response (HTTP ${response.status})`)
     }
   }
   if (!response.ok) {
+    const code = typeof parsed['code'] === 'string' && parsed['code'].trim() !== '' ? parsed['code'] : `HTTP_${response.status}`
     const err = typeof parsed['error'] === 'string' ? parsed['error'] : `HTTP ${response.status}`
-    throw new Error(err)
+    throw new TavernApiError(response.status, code, err)
   }
   return parsed as T
 }
@@ -189,12 +213,33 @@ export function clearTavernThemeFromDocument(): void {
   document.getElementById('dsh-tavern-theme-custom')?.remove()
 }
 
+/** 沙盒试算接口返回结构。 */
+interface TavernSandboxEvalResult {
+  readonly mode: 'prompt-macro' | 'display-template' | 'slash-dry-run'
+  readonly expandedText: string
+  readonly finalText: string
+  readonly sanitizedHtml?: string
+  readonly varOps: readonly MvuCommand[]
+  readonly nextVars?: TavernVarMap
+  readonly slashOutput?: string
+  readonly regexTrace: readonly {
+    readonly id: string
+    readonly scriptName: string
+    readonly matched: boolean
+    readonly skippedRedos: boolean
+    readonly durationMs: number
+  }[]
+  readonly durationMs: number
+}
+
+const sessionPath = (id: string, sub: string): string => `api/tavern/sessions/${encodeURIComponent(id)}/${sub}`
+
 /** `/api/tavern/*` 浏览器客户端 API 合集。 */
 export const tavernApi = {
-  listCards: async (): Promise<TavernCardSummary[]> =>
-    (await apiRequest<{ cards: TavernCardSummary[] }>('api/tavern/cards')).cards,
-  getCard: async (cardId: string): Promise<TavernCardRecord> =>
-    (await apiRequest<{ card: TavernCardRecord }>(`api/tavern/cards/${encodeURIComponent(cardId)}`)).card,
+  listCards: async (options?: TavernApiRequestOptions): Promise<TavernCardSummary[]> =>
+    (await apiRequest<{ cards: TavernCardSummary[] }>('api/tavern/cards', undefined, options)).cards,
+  getCard: async (cardId: string, options?: TavernApiRequestOptions): Promise<TavernCardRecord> =>
+    (await apiRequest<{ card: TavernCardRecord }>(`api/tavern/cards/${encodeURIComponent(cardId)}`, undefined, options)).card,
   importCardBinary: async (bytes: Uint8Array, filename: string): Promise<TavernCardRecord> => {
     const bodyCopy = new Uint8Array(bytes.byteLength)
     bodyCopy.set(bytes)
@@ -243,9 +288,12 @@ export const tavernApi = {
   exportCardJson: async (
     cardId: string,
     spec: 'v2' | 'v3' = 'v2',
+    options?: TavernApiRequestOptions,
   ): Promise<{ filename: string; card: Record<string, unknown> }> =>
     apiRequest<{ filename: string; card: Record<string, unknown> }>(
       `api/tavern/cards/${encodeURIComponent(cardId)}/export${spec === 'v3' ? '?spec=v3' : ''}`,
+      undefined,
+      options,
     ),
   cardPngExportUrl: (cardId: string): string =>
     `./api/tavern/cards/${encodeURIComponent(cardId)}/export?format=png`,
@@ -288,14 +336,14 @@ export const tavernApi = {
     readonly post_history_instructions?: string
     readonly mes_example?: string
     readonly creator_notes?: string
-  }): Promise<TavernCardRecord> =>
+  }, options?: TavernApiRequestOptions): Promise<TavernCardRecord> =>
     (await apiRequest<{ card: TavernCardRecord }>(`api/tavern/cards/${encodeURIComponent(cardId)}`, {
       method: 'PATCH',
       body: JSON.stringify(patch),
-    })).card,
+    }, options)).card,
 
-  listPresets: async (): Promise<TavernPreset[]> =>
-    (await apiRequest<{ presets: TavernPreset[] }>('api/tavern/presets')).presets,
+  listPresets: async (options?: TavernApiRequestOptions): Promise<TavernPreset[]> =>
+    (await apiRequest<{ presets: TavernPreset[] }>('api/tavern/presets', undefined, options)).presets,
   upsertPreset: async (preset: Omit<Partial<TavernPreset>, 'sampling'> & {
     name: string
     sampling?: Omit<TavernPresetSampling, 'reasoningEffort'> & {
@@ -306,33 +354,35 @@ export const tavernApi = {
   deletePreset: async (presetId: string): Promise<boolean> =>
     (await apiRequest<{ deleted: boolean }>(`api/tavern/presets/${encodeURIComponent(presetId)}`, { method: 'DELETE' })).deleted,
 
-  listWorldBooks: async (): Promise<TavernWorldInfoBook[]> =>
-    (await apiRequest<{ books: TavernWorldInfoBook[] }>('api/tavern/worldbooks')).books,
+  listWorldBooks: async (options?: TavernApiRequestOptions): Promise<TavernWorldInfoBook[]> =>
+    (await apiRequest<{ books: TavernWorldInfoBook[] }>('api/tavern/worldbooks', undefined, options)).books,
   upsertWorldBook: async (book: Partial<TavernWorldInfoBook> & { name: string }): Promise<TavernWorldInfoBook> =>
     (await apiRequest<{ book: TavernWorldInfoBook }>('api/tavern/worldbooks', { method: 'POST', body: JSON.stringify(book) })).book,
   deleteWorldBook: async (bookId: string): Promise<boolean> =>
     (await apiRequest<{ deleted: boolean }>(`api/tavern/worldbooks/${encodeURIComponent(bookId)}`, { method: 'DELETE' })).deleted,
 
-  listRegexRules: async (cardId?: string): Promise<TavernRegexRule[]> =>
+  listRegexRules: async (cardId?: string, options?: TavernApiRequestOptions): Promise<TavernRegexRule[]> =>
     (await apiRequest<{ rules: TavernRegexRule[] }>(
       cardId ? `api/tavern/regex?cardId=${encodeURIComponent(cardId)}` : 'api/tavern/regex',
+      undefined,
+      options,
     )).rules,
   upsertRegexRule: async (rule: Partial<TavernRegexRule> & { scriptName: string; findRegex: string }): Promise<TavernRegexRule> =>
     (await apiRequest<{ rule: TavernRegexRule }>('api/tavern/regex', { method: 'POST', body: JSON.stringify(rule) })).rule,
   deleteRegexRule: async (ruleId: string): Promise<boolean> =>
     (await apiRequest<{ deleted: boolean }>(`api/tavern/regex/${encodeURIComponent(ruleId)}`, { method: 'DELETE' })).deleted,
 
-  listThemes: async (): Promise<TavernThemeRecord[]> =>
-    (await apiRequest<{ themes: TavernThemeRecord[] }>('api/tavern/themes')).themes,
-  listThemePresets: async (): Promise<TavernThemeRecord[]> =>
-    (await apiRequest<{ presets: TavernThemeRecord[] }>('api/tavern/themes/presets')).presets,
+  listThemes: async (options?: TavernApiRequestOptions): Promise<TavernThemeRecord[]> =>
+    (await apiRequest<{ themes: TavernThemeRecord[] }>('api/tavern/themes', undefined, options)).themes,
+  listThemePresets: async (options?: TavernApiRequestOptions): Promise<TavernThemeRecord[]> =>
+    (await apiRequest<{ presets: TavernThemeRecord[] }>('api/tavern/themes/presets', undefined, options)).presets,
   upsertTheme: async (theme: Partial<TavernThemeRecord> & { name: string }): Promise<TavernThemeRecord> =>
     (await apiRequest<{ theme: TavernThemeRecord }>('api/tavern/themes', { method: 'POST', body: JSON.stringify(theme) })).theme,
   deleteTheme: async (themeId: string): Promise<boolean> =>
     (await apiRequest<{ deleted: boolean }>(`api/tavern/themes/${encodeURIComponent(themeId)}`, { method: 'DELETE' })).deleted,
 
-  listQuickReplies: async (): Promise<TavernQuickReply[]> =>
-    (await apiRequest<{ quickReplies: TavernQuickReply[] }>('api/tavern/quick-replies')).quickReplies,
+  listQuickReplies: async (options?: TavernApiRequestOptions): Promise<TavernQuickReply[]> =>
+    (await apiRequest<{ quickReplies: TavernQuickReply[] }>('api/tavern/quick-replies', undefined, options)).quickReplies,
   upsertQuickReply: async (quickReply: Partial<TavernQuickReply> & { label: string; message: string }): Promise<TavernQuickReply> =>
     (await apiRequest<{ quickReply: TavernQuickReply }>('api/tavern/quick-replies', {
       method: 'POST',
@@ -341,9 +391,11 @@ export const tavernApi = {
   deleteQuickReply: async (id: string): Promise<boolean> =>
     (await apiRequest<{ deleted: boolean }>(`api/tavern/quick-replies/${encodeURIComponent(id)}`, { method: 'DELETE' })).deleted,
 
-  listScripts: async (sessionId?: string): Promise<TavernScriptRecord[]> =>
+  listScripts: async (sessionId?: string, options?: TavernApiRequestOptions): Promise<TavernScriptRecord[]> =>
     (await apiRequest<{ scripts: TavernScriptRecord[] }>(
       sessionId ? `api/tavern/sessions/${encodeURIComponent(sessionId)}/scripts` : 'api/tavern/scripts',
+      undefined,
+      options,
     )).scripts,
   importScript: async (input: { title: string; rawText: string; boundCardId?: string }): Promise<TavernScriptRecord> =>
     (await apiRequest<{ script: TavernScriptRecord }>('api/tavern/scripts', { method: 'POST', body: JSON.stringify(input) })).script,
@@ -357,25 +409,26 @@ export const tavernApi = {
       `api/tavern/sessions/${encodeURIComponent(sessionId)}/scripts/${encodeURIComponent(scriptId)}/cursor`,
       { method: 'POST', body: JSON.stringify({ cursorIndex }) },
     )).script,
-  renameScript: async (scriptId: string, title: string): Promise<TavernScriptRecord> =>
+  renameScript: async (scriptId: string, title: string, options?: TavernApiRequestOptions): Promise<TavernScriptRecord> =>
     (await apiRequest<{ script: TavernScriptRecord }>(`api/tavern/scripts/${encodeURIComponent(scriptId)}`, {
       method: 'PATCH',
       body: JSON.stringify({ title }),
-    })).script,
+    }, options)).script,
   updateScriptChunks: async (
     scriptId: string,
     chunks: readonly { readonly index: number; readonly title: string; readonly text: string }[],
     title?: string,
+    options?: TavernApiRequestOptions,
   ): Promise<TavernScriptRecord> =>
     (await apiRequest<{ script: TavernScriptRecord }>(`api/tavern/scripts/${encodeURIComponent(scriptId)}`, {
       method: 'PATCH',
       body: JSON.stringify({ chunks, ...(title !== undefined ? { title } : {}) }),
-    })).script,
+    }, options)).script,
   deleteScript: async (scriptId: string): Promise<boolean> =>
     (await apiRequest<{ deleted: boolean }>(`api/tavern/scripts/${encodeURIComponent(scriptId)}`, { method: 'DELETE' })).deleted,
 
-  getUserProfile: async (): Promise<TavernUserProfile> =>
-    (await apiRequest<{ profile: TavernUserProfile }>('api/tavern/profile')).profile,
+  getUserProfile: async (options?: TavernApiRequestOptions): Promise<TavernUserProfile> =>
+    (await apiRequest<{ profile: TavernUserProfile }>('api/tavern/profile', undefined, options)).profile,
   updateUserProfile: async (patch: Partial<TavernUserProfile>): Promise<TavernUserProfile> =>
     (await apiRequest<{ profile: TavernUserProfile }>('api/tavern/profile', { method: 'POST', body: JSON.stringify(patch) })).profile,
   freezeSessionProfile: async (sessionId: string, enabled?: boolean): Promise<TavernSessionProfileSnapshot> =>
@@ -384,11 +437,13 @@ export const tavernApi = {
       body: JSON.stringify(enabled === undefined ? {} : { enabled }),
     })).snapshot,
 
-  getMvu: async (sessionId: string): Promise<SessionMvuResponse> =>
-    apiRequest<SessionMvuResponse>(`api/tavern/sessions/${encodeURIComponent(sessionId)}/mvu`),
-  getMvuTimeline: async (sessionId: string): Promise<TavernMvuTimelineEntry[]> =>
+  getMvu: async (sessionId: string, options?: TavernApiRequestOptions): Promise<SessionMvuResponse> =>
+    apiRequest<SessionMvuResponse>(`api/tavern/sessions/${encodeURIComponent(sessionId)}/mvu`, undefined, options),
+  getMvuTimeline: async (sessionId: string, options?: TavernApiRequestOptions): Promise<TavernMvuTimelineEntry[]> =>
     (await apiRequest<{ timeline: TavernMvuTimelineEntry[] }>(
       `api/tavern/sessions/${encodeURIComponent(sessionId)}/mvu/timeline`,
+      undefined,
+      options,
     )).timeline,
   revertMvuSnapshot: async (sessionId: string, seq: number): Promise<{
     readonly revertedFromSeq: number
@@ -405,8 +460,8 @@ export const tavernApi = {
       body: JSON.stringify({ script }),
     }),
 
-  listMemories: async (sessionId: string): Promise<TavernMemoryEntry[]> =>
-    (await apiRequest<{ memories: TavernMemoryEntry[] }>(`api/tavern/sessions/${encodeURIComponent(sessionId)}/memories`)).memories,
+  listMemories: async (sessionId: string, options?: TavernApiRequestOptions): Promise<TavernMemoryEntry[]> =>
+    (await apiRequest<{ memories: TavernMemoryEntry[] }>(sessionPath(sessionId, 'memories'), undefined, options)).memories,
   upsertMemory: async (
     sessionId: string,
     entry: { id?: string; kind: 'summary' | 'pinned' | 'note'; title: string; content: string; pinned?: boolean },
@@ -421,8 +476,8 @@ export const tavernApi = {
       { method: 'DELETE' },
     )).deleted,
 
-  listCast: async (sessionId: string): Promise<TavernCastMember[]> =>
-    (await apiRequest<{ cast: TavernCastMember[] }>(`api/tavern/sessions/${encodeURIComponent(sessionId)}/cast`)).cast,
+  listCast: async (sessionId: string, options?: TavernApiRequestOptions): Promise<TavernCastMember[]> =>
+    (await apiRequest<{ cast: TavernCastMember[] }>(`api/tavern/sessions/${encodeURIComponent(sessionId)}/cast`, undefined, options)).cast,
   upsertCast: async (sessionId: string, member: Partial<TavernCastMember> & { name: string }): Promise<TavernCastMember> =>
     (await apiRequest<{ member: TavernCastMember }>(`api/tavern/sessions/${encodeURIComponent(sessionId)}/cast`, {
       method: 'POST',
@@ -443,14 +498,15 @@ export const tavernApi = {
       readonly text: string
       readonly revealed?: boolean | undefined
     }[] | undefined
-  }): Promise<TavernCastMember> =>
+  }, options?: TavernApiRequestOptions): Promise<TavernCastMember> =>
     (await apiRequest<{ member: TavernCastMember }>(
       `api/tavern/sessions/${encodeURIComponent(sessionId)}/cast/${encodeURIComponent(memberId)}`,
       { method: 'PATCH', body: JSON.stringify(patch) },
+      options,
     )).member,
 
-  listWritingSkills: async (): Promise<TavernWritingSkill[]> =>
-    (await apiRequest<{ skills?: TavernWritingSkill[] }>('api/tavern/writing-skills')).skills ?? [],
+  listWritingSkills: async (options?: TavernApiRequestOptions): Promise<TavernWritingSkill[]> =>
+    (await apiRequest<{ skills?: TavernWritingSkill[] }>('api/tavern/writing-skills', undefined, options)).skills ?? [],
   upsertWritingSkill: async (skill: {
     readonly id?: string | undefined
     readonly name: string
@@ -476,36 +532,47 @@ export const tavernApi = {
       body: JSON.stringify({ command, ...(sessionId ? { sessionId } : {}) }),
     })).result,
 
-  getGuides: async (sessionId: string): Promise<TavernSessionGuideItem[]> =>
-    (await apiRequest<{ guides: TavernSessionGuideItem[] }>(`api/tavern/sessions/${encodeURIComponent(sessionId)}/guide`)).guides,
+  getGuides: async (sessionId: string, options?: TavernApiRequestOptions): Promise<TavernSessionGuideItem[]> =>
+    (await apiRequest<{ guides: TavernSessionGuideItem[] }>(sessionPath(sessionId, 'guide'), undefined, options)).guides,
   saveGuides: async (sessionId: string, guides: readonly TavernSessionGuideItem[]): Promise<TavernSessionGuideItem[]> =>
     (await apiRequest<{ guides: TavernSessionGuideItem[] }>(`api/tavern/sessions/${encodeURIComponent(sessionId)}/guide`, {
       method: 'PUT',
       body: JSON.stringify({ guides }),
     })).guides,
-  getPlayerName: async (sessionId: string): Promise<string> =>
-    (await apiRequest<{ userName: string }>(`api/tavern/sessions/${encodeURIComponent(sessionId)}/player-name`)).userName,
-  setPlayerName: async (sessionId: string, userName: string): Promise<string> =>
+  getPlayerName: async (sessionId: string, options?: TavernApiRequestOptions): Promise<string> =>
+    (await apiRequest<{ userName: string }>(sessionPath(sessionId, 'player-name'), undefined, options)).userName,
+  setPlayerName: async (sessionId: string, userName: string, options?: TavernApiRequestOptions): Promise<string> =>
     (await apiRequest<{ userName: string }>(`api/tavern/sessions/${encodeURIComponent(sessionId)}/player-name`, {
       method: 'PATCH',
       body: JSON.stringify({ userName }),
-    })).userName,
-  getBackground: async (sessionId: string): Promise<TavernBackgroundView> =>
-    apiRequest<TavernBackgroundView>(`api/tavern/sessions/${encodeURIComponent(sessionId)}/background`),
-  getPromptPreview: async (sessionId: string, draft?: string, previewLimit?: number): Promise<TavernPromptPreview> => {
+    }, options)).userName,
+  getBackground: async (sessionId: string, options?: TavernApiRequestOptions): Promise<TavernBackgroundView> =>
+    apiRequest<TavernBackgroundView>(`api/tavern/sessions/${encodeURIComponent(sessionId)}/background`, undefined, options),
+  getPromptPreview: async (
+    sessionId: string,
+    draft?: string,
+    previewLimit?: number,
+    options?: TavernApiRequestOptions,
+  ): Promise<TavernPromptPreview> => {
     const params = new URLSearchParams()
     if (draft !== undefined && draft.trim() !== '') params.set('draft', draft.trim())
     if (previewLimit !== undefined) params.set('previewLimit', String(previewLimit))
     const qs = params.toString()
     return (await apiRequest<{ preview: TavernPromptPreview }>(
       `api/tavern/sessions/${encodeURIComponent(sessionId)}/prompt-preview${qs !== '' ? `?${qs}` : ''}`,
+      undefined,
+      options,
     )).preview
   },
-  generateCandidates: async (sessionId: string, guidance?: string): Promise<TavernCandidateItem[]> =>
+  generateCandidates: async (
+    sessionId: string,
+    guidance?: string,
+    options?: TavernApiRequestOptions,
+  ): Promise<TavernCandidateItem[]> =>
     (await apiRequest<{ candidates: TavernCandidateItem[] }>(`api/tavern/sessions/${encodeURIComponent(sessionId)}/candidates`, {
       method: 'POST',
       body: JSON.stringify(guidance ? { guidance } : {}),
-    })).candidates,
+    }, options)).candidates,
   retrySettlement: async (sessionId: string): Promise<boolean> =>
     (await apiRequest<{ ok: boolean }>(`api/tavern/sessions/${encodeURIComponent(sessionId)}/settlement/retry`, {
       method: 'POST',
@@ -521,47 +588,58 @@ export const tavernApi = {
     readonly injectGuides?: boolean
     readonly injectWritingSkills?: boolean
     readonly backgroundModel?: { readonly provider: string; readonly model: string } | null
-  }): Promise<TavernSessionSettings> =>
+  }, options?: TavernApiRequestOptions): Promise<TavernSessionSettings> =>
     (await apiRequest<{ settings: TavernSessionSettings }>(`api/tavern/sessions/${encodeURIComponent(sessionId)}/settings`, {
       method: 'PATCH',
       body: JSON.stringify(patch),
-    })).settings,
+    }, options)).settings,
   exportStory: async (
     sessionId: string,
     format: 'markdown' | 'txt' = 'markdown',
+    options?: TavernApiRequestOptions,
   ): Promise<{ filename: string; markdown: string; content?: string; floorCount?: number; chapterCount?: number }> =>
     apiRequest<{ filename: string; markdown: string; content?: string; floorCount?: number; chapterCount?: number }>(
       `api/tavern/sessions/${encodeURIComponent(sessionId)}/export-story${format === 'txt' ? '?format=txt' : ''}`,
+      undefined,
+      options,
     ),
-  summarizeChapter: async (sessionId: string, force = true): Promise<TavernChapterSummaryResult> =>
+  summarizeChapter: async (sessionId: string, force = true, options?: TavernApiRequestOptions): Promise<TavernChapterSummaryResult> =>
     apiRequest<TavernChapterSummaryResult>(`api/tavern/sessions/${encodeURIComponent(sessionId)}/chapters/summarize`, {
       method: 'POST',
       body: JSON.stringify({ force }),
-    }),
-  getSessionRadar: async (sessionId: string): Promise<TavernSessionRadar> =>
-    apiRequest<TavernSessionRadar>(`api/tavern/sessions/${encodeURIComponent(sessionId)}/radar`),
-  getAuthorsNote: async (sessionId: string): Promise<TavernAuthorsNote> =>
-    (await apiRequest<{ authorsNote: TavernAuthorsNote }>(
-      `api/tavern/sessions/${encodeURIComponent(sessionId)}/authors-note`,
-    )).authorsNote,
-  updateAuthorsNote: async (sessionId: string, patch: Partial<Omit<TavernAuthorsNote, 'updatedAt'>>): Promise<TavernAuthorsNote> =>
+    }, options),
+  getSessionRadar: async (sessionId: string, options?: TavernApiRequestOptions): Promise<TavernSessionRadar> =>
+    apiRequest<TavernSessionRadar>(`api/tavern/sessions/${encodeURIComponent(sessionId)}/radar`, undefined, options),
+  getAuthorsNote: async (sessionId: string, options?: TavernApiRequestOptions): Promise<TavernAuthorsNote> =>
+    (await apiRequest<{ authorsNote: TavernAuthorsNote }>(sessionPath(sessionId, 'authors-note'), undefined, options)).authorsNote,
+  updateAuthorsNote: async (
+    sessionId: string,
+    patch: Partial<Omit<TavernAuthorsNote, 'updatedAt'>>,
+    options?: TavernApiRequestOptions,
+  ): Promise<TavernAuthorsNote> =>
     (await apiRequest<{ authorsNote: TavernAuthorsNote }>(
       `api/tavern/sessions/${encodeURIComponent(sessionId)}/authors-note`,
       { method: 'PATCH', body: JSON.stringify(patch) },
+      options,
     )).authorsNote,
-  getContextBudget: async (sessionId: string): Promise<TavernContextBudget> =>
+  getContextBudget: async (sessionId: string, options?: TavernApiRequestOptions): Promise<TavernContextBudget> =>
     (await apiRequest<{ contextBudget: TavernContextBudget }>(
       `api/tavern/sessions/${encodeURIComponent(sessionId)}/context-budget`,
+      undefined,
+      options,
     )).contextBudget,
-  updateContextBudget: async (sessionId: string, patch: Partial<TavernContextBudget>): Promise<TavernContextBudget> =>
+  updateContextBudget: async (
+    sessionId: string,
+    patch: Partial<TavernContextBudget>,
+    options?: TavernApiRequestOptions,
+  ): Promise<TavernContextBudget> =>
     (await apiRequest<{ contextBudget: TavernContextBudget }>(
       `api/tavern/sessions/${encodeURIComponent(sessionId)}/context-budget`,
       { method: 'PATCH', body: JSON.stringify(patch) },
+      options,
     )).contextBudget,
-  getGroupConfig: async (sessionId: string): Promise<TavernGroupConfig> =>
-    (await apiRequest<{ group: TavernGroupConfig }>(
-      `api/tavern/sessions/${encodeURIComponent(sessionId)}/group`,
-    )).group,
+  getGroupConfig: async (sessionId: string, options?: TavernApiRequestOptions): Promise<TavernGroupConfig> =>
+    (await apiRequest<{ group: TavernGroupConfig }>(sessionPath(sessionId, 'group'), undefined, options)).group,
   updateGroupConfig: async (
     sessionId: string,
     patch: Partial<Omit<TavernGroupConfig, 'sessionId' | 'updatedAt' | 'lastSpeakerCardId'>>,
@@ -575,9 +653,11 @@ export const tavernApi = {
       `api/tavern/sessions/${encodeURIComponent(sessionId)}/group/next-speaker`,
       { method: 'POST', body: JSON.stringify({ cardId }) },
     )).group,
-  listBookmarks: async (sessionId: string): Promise<TavernBookmark[]> =>
+  listBookmarks: async (sessionId: string, options?: TavernApiRequestOptions): Promise<TavernBookmark[]> =>
     (await apiRequest<{ bookmarks: TavernBookmark[] }>(
       `api/tavern/sessions/${encodeURIComponent(sessionId)}/bookmarks`,
+      undefined,
+      options,
     )).bookmarks,
   upsertBookmark: async (sessionId: string, input: {
     readonly id?: string
@@ -597,7 +677,7 @@ export const tavernApi = {
       `api/tavern/sessions/${encodeURIComponent(sessionId)}/bookmarks/${encodeURIComponent(bookmarkId)}`,
       { method: 'DELETE' },
     )).deleted,
-  getSwipeDiff: async (sessionId: string, targetSeq: number, a = 0, b = 1): Promise<{
+  getSwipeDiff: async (sessionId: string, targetSeq: number, a = 0, b = 1, options?: TavernApiRequestOptions): Promise<{
     readonly targetSeq: number
     readonly swipeCount: number
     readonly indexA: number
@@ -607,8 +687,10 @@ export const tavernApi = {
   }> =>
     apiRequest(
       `api/tavern/sessions/${encodeURIComponent(sessionId)}/swipes/${String(targetSeq)}/diff?a=${String(a)}&b=${String(b)}`,
+      undefined,
+      options,
     ),
-  searchSessionHistory: async (sessionId: string, query: string, limit = 20): Promise<{
+  searchSessionHistory: async (sessionId: string, query: string, limit = 20, options?: TavernApiRequestOptions): Promise<{
     readonly totalFloors: number
     readonly matches: readonly {
       readonly floor: number
@@ -619,29 +701,33 @@ export const tavernApi = {
       readonly matchedTerms?: readonly string[] | undefined
     }[]
   }> =>
-    apiRequest(`api/tavern/sessions/${encodeURIComponent(sessionId)}/history-search?q=${encodeURIComponent(query)}&limit=${String(limit)}`),
-  getAutoRecall: async (sessionId: string): Promise<{
+    apiRequest(
+      `api/tavern/sessions/${encodeURIComponent(sessionId)}/history-search?q=${encodeURIComponent(query)}&limit=${String(limit)}`,
+      undefined,
+      options,
+    ),
+  getAutoRecall: async (sessionId: string, options?: TavernApiRequestOptions): Promise<{
     readonly autoRecallRelevantFloors: boolean
     readonly autoRecallTopK: number
   }> =>
-    apiRequest(`api/tavern/sessions/${encodeURIComponent(sessionId)}/auto-recall`),
+    apiRequest(`api/tavern/sessions/${encodeURIComponent(sessionId)}/auto-recall`, undefined, options),
   updateAutoRecall: async (sessionId: string, patch: {
     readonly autoRecallRelevantFloors?: boolean
     readonly autoRecallTopK?: number
-  }): Promise<{
+  }, options?: TavernApiRequestOptions): Promise<{
     readonly autoRecallRelevantFloors: boolean
     readonly autoRecallTopK: number
   }> =>
     apiRequest(`api/tavern/sessions/${encodeURIComponent(sessionId)}/auto-recall`, {
       method: 'PATCH',
       body: JSON.stringify(patch),
-    }),
+    }, options),
 
-  runAiAssist: async (task: 'summarize' | 'cast', input: string): Promise<string> =>
+  runAiAssist: async (task: 'summarize' | 'cast', input: string, options?: TavernApiRequestOptions): Promise<string> =>
     (await apiRequest<{ text: string }>('api/tavern/ai/assist', {
       method: 'POST',
       body: JSON.stringify({ task, input }),
-    })).text,
+    }, options)).text,
   evaluateSandbox: async (input: {
     readonly template: string
     readonly mode?: 'prompt-macro' | 'display-template' | 'slash-dry-run'
@@ -653,48 +739,20 @@ export const tavernApi = {
     readonly placement?: number
     readonly depth?: number
     readonly sanitizeHtml?: boolean
-  }): Promise<{
-    readonly mode: 'prompt-macro' | 'display-template' | 'slash-dry-run'
-    readonly expandedText: string
-    readonly finalText: string
-    readonly sanitizedHtml?: string
-    readonly varOps: readonly MvuCommand[]
-    readonly nextVars?: TavernVarMap
-    readonly slashOutput?: string
-    readonly regexTrace: readonly {
-      readonly id: string
-      readonly scriptName: string
-      readonly matched: boolean
-      readonly skippedRedos: boolean
-      readonly durationMs: number
-    }[]
-    readonly durationMs: number
-  }> =>
-    (await apiRequest<{ result: {
-      readonly mode: 'prompt-macro' | 'display-template' | 'slash-dry-run'
-      readonly expandedText: string
-      readonly finalText: string
-      readonly sanitizedHtml?: string
-      readonly varOps: readonly MvuCommand[]
-      readonly nextVars?: TavernVarMap
-      readonly slashOutput?: string
-      readonly regexTrace: readonly {
-        readonly id: string
-        readonly scriptName: string
-        readonly matched: boolean
-        readonly skippedRedos: boolean
-        readonly durationMs: number
-      }[]
-      readonly durationMs: number
-    } }>('api/tavern/sandbox/eval', {
+  }, options?: TavernApiRequestOptions): Promise<TavernSandboxEvalResult> =>
+    (await apiRequest<{ result: TavernSandboxEvalResult }>('api/tavern/sandbox/eval', {
       method: 'POST',
       body: JSON.stringify(input),
-    })).result,
+    }, options)).result,
 
-  listScenarios: async (): Promise<TavernScenarioProfile[]> =>
-    (await apiRequest<{ scenarios: TavernScenarioProfile[] }>('api/tavern/scenarios')).scenarios,
-  getScenario: async (workspaceId: string): Promise<TavernScenarioProfile> =>
-    (await apiRequest<{ scenario: TavernScenarioProfile }>(`api/tavern/scenarios/${encodeURIComponent(workspaceId)}`)).scenario,
+  listScenarios: async (options?: TavernApiRequestOptions): Promise<TavernScenarioProfile[]> =>
+    (await apiRequest<{ scenarios: TavernScenarioProfile[] }>('api/tavern/scenarios', undefined, options)).scenarios,
+  getScenario: async (workspaceId: string, options?: TavernApiRequestOptions): Promise<TavernScenarioProfile> =>
+    (await apiRequest<{ scenario: TavernScenarioProfile }>(
+      `api/tavern/scenarios/${encodeURIComponent(workspaceId)}`,
+      undefined,
+      options,
+    )).scenario,
   createScenario: async (input: {
     readonly title: string
     readonly synopsis?: string | undefined
@@ -730,12 +788,14 @@ export const tavernApi = {
       `api/tavern/scenarios/${encodeURIComponent(workspaceId)}${deleteWorkspace ? '?deleteWorkspace=1' : ''}`,
       { method: 'DELETE' },
     )).deleted,
-  exportScenarioBundle: async (workspaceId: string, includeAvatar = true): Promise<{
+  exportScenarioBundle: async (workspaceId: string, includeAvatar = true, options?: TavernApiRequestOptions): Promise<{
     readonly filename: string
     readonly bundle: Record<string, unknown>
   }> =>
     apiRequest<{ filename: string; bundle: Record<string, unknown> }>(
       `api/tavern/scenarios/${encodeURIComponent(workspaceId)}/export${includeAvatar ? '' : '?includeAvatar=0'}`,
+      undefined,
+      options,
     ),
   importScenarioBundle: async (bundle: unknown): Promise<{
     readonly scenario: TavernScenarioProfile
@@ -745,11 +805,11 @@ export const tavernApi = {
       method: 'POST',
       body: JSON.stringify(bundle),
     }),
-  exportLibraryBackup: async (): Promise<{
+  exportLibraryBackup: async (options?: TavernApiRequestOptions): Promise<{
     readonly filename: string
     readonly backup: Record<string, unknown>
   }> =>
-    apiRequest<{ filename: string; backup: Record<string, unknown> }>('api/tavern/library/export'),
+    apiRequest<{ filename: string; backup: Record<string, unknown> }>('api/tavern/library/export', undefined, options),
   importLibraryBackup: async (backup: unknown): Promise<{
     readonly presets: number
     readonly worldBooks: number

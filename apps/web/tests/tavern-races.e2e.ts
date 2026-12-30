@@ -108,7 +108,7 @@ it('C-25 指引读取失败时禁止覆盖已保存的指引，刷新成功后�
   await guides.getByRole('checkbox', { name: last }).waitFor()
   expect(writes).toBe(1)
   expect(await hostFetch(path)).toMatchObject({ status: 200, body: { guides: [...first, last].map(text => ({ text, enabled: true })) } })
-  expectConsole(journey.console, 1)
+  expectConsole(journey.console, [{ pathname: path, status: 500 }])
 })
 
 it('C-43 旧摘要迟到时，已打开的完整提示词始终保留新草稿', async () => {
@@ -203,7 +203,7 @@ it('C-38 切到另一张卡时，详情未到或失败均不能绑定前一张�
   expect(await journey.hostFetch(base + '/mvu')).toMatchObject({
     status: 200, body: { cardName: sailor, cardId: path.split('/').at(-1) },
   })
-  expectConsole(journey.console, 1)
+  expectConsole(journey.console, [{ pathname: path, status: 500 }])
 })
 
 async function post(page: Page, path: string, body: object) {
@@ -247,6 +247,25 @@ it('C-39 同一时间戳的运行状态仍串行轮询直到主机完成，切�
   const clockStart = Date.now()
   await page.clock.install({ time: clockStart })
   await page.clock.pauseAt(clockStart + 10_000)
+  // 假时钟暂停时 rAF 会挂起；先借 MessageChannel 让微任务和定时器注册完成，再推进一帧。
+  const flushFrameWhilePaused = async () => {
+    await page.evaluate(() => new Promise<void>((resolve) => {
+      const channel = new MessageChannel()
+      channel.port1.onmessage = () => { resolve() }
+      channel.port2.postMessage(null)
+    }))
+    await page.clock.runFor(16)
+  }
+  const waitPanelRefresh = async (action: () => Promise<void>, label: string, exact = false) => {
+    const [mvuRes, bgRes] = await Promise.all([
+      page.waitForResponse(res => res.request().method() === 'GET' && new URL(res.url()).pathname === mvu),
+      page.waitForResponse(res => res.request().method() === 'GET' && new URL(res.url()).pathname === background),
+      action(),
+    ])
+    expect([mvuRes.status(), bgRes.status()]).toEqual([200, 200])
+    await live.getByText(label, { exact }).first().waitFor()
+    await flushFrameWhilePaused()
+  }
   // 先监听响应再推进一个轮询周期，避免网络快于测试注册监听，或主机繁忙时提前进入下一轮。
   const nextPoll = async () => {
     const [response] = await Promise.all([
@@ -259,8 +278,7 @@ it('C-39 同一时间戳的运行状态仍串行轮询直到主机完成，切�
   }
   await page.route(url => url.pathname === background, route => route.fulfill({ json: running }), { times: 2 })
   await commit('第一轮读数')
-  await refresh.click()
-  await live.getByText('第一轮读数').first().waitFor()
+  await waitPanelRefresh(() => refresh.click(), '第一轮读数')
   expect([reads, polls]).toEqual([1, 1])
 
   await using slow = await routeBarrier(page, mvu)
@@ -270,11 +288,17 @@ it('C-39 同一时间戳的运行状态仍串行轮询直到主机完成，切�
   // 一轮的变量还没返回，即使跨过两个轮询周期也不得发起下一轮。
   await page.clock.runFor(2 * pollInterval + 200)
   expect([reads, polls]).toEqual([2, 2])
+  const secondMvu = page.waitForResponse(res => res.request().method() === 'GET' && new URL(res.url()).pathname === mvu)
   slow.release()
+  expect((await secondMvu).status()).toBe(200)
   await live.getByText('第二轮读数').first().waitFor()
+  await flushFrameWhilePaused()
   await commit('主机已完成')
+  const finalMvu = page.waitForResponse(res => res.request().method() === 'GET' && new URL(res.url()).pathname === mvu)
   expect(await nextPoll()).toMatchObject({ statuses: { candidates: { status: 'done', updatedAt: candidates.updatedAt } } })
+  expect((await finalMvu).status()).toBe(200)
   await live.getByText('主机已完成').first().waitFor()
+  await flushFrameWhilePaused()
   await page.clock.runFor(2 * pollInterval + 200)
   expect([reads, polls]).toEqual([3, 3])
 
@@ -282,8 +306,7 @@ it('C-39 同一时间戳的运行状态仍串行轮询直到主机完成，切�
   const settlement = { ...candidates, task: 'settlement', status: 'running' }
   const busy = { ...snapshot, statuses: { ...snapshot.statuses, settlement } }
   await page.route(url => url.pathname === background, route => route.fulfill({ json: busy }), { times: 2 })
-  await refresh.click()
-  await live.getByText('结算中…', { exact: true }).waitFor()
+  await waitPanelRefresh(() => refresh.click(), '结算中…', true)
   await using late = await routeBarrier(page, mvu)
   expect(await nextPoll()).toMatchObject({ statuses: { settlement: { status: 'running' } } })
   await late.waitUntilBlocked()

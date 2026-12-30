@@ -75,7 +75,10 @@ async function fixture(external: boolean) {
   await writeFile(join(source, 'node_modules', 'foo', 'companion.json'), '{}')
   await writeFile(join(source, 'node_modules', 'foo', '$xarchy.binary'), 'neighbor')
   for (const [name, manifest] of [
-    ['@deepseek-ai/libreoffice-kit', { name: '@deepseek-ai/libreoffice-kit', optionalDependencies: { '@deepseek-ai/libreoffice-kit-win32-x64': '0.0.4' }, dependencies: { 'office-codec': '1' } }],
+    ['@deepseek-ai/libreoffice-kit', {
+      name: '@deepseek-ai/libreoffice-kit', optionalDependencies: { '@deepseek-ai/libreoffice-kit-win32-x64': '0.0.4' },
+      dependencies: { 'office-codec': '1' },
+    }],
     ['@deepseek-ai/libreoffice-kit-win32-x64', { name: '@deepseek-ai/libreoffice-kit-win32-x64' }],
     ['office-codec', { name: 'office-codec' }],
   ] as const) {
@@ -183,6 +186,46 @@ it.each([false, true])('unpacks PE files through builder source patterns (extern
   }
 })
 
+it.each([false, true])('酒馆脚本、语言和样式按原字节保留在 app.asar 内，外部暂存：%s', async (external) => {
+  const input = await fixture(external)
+  const assets = '@deepseek-ai/dsh-tavern-asset-library'
+  const domain = '@deepseek-ai/dsh-tavern-domain-engine'
+  const client = '@deepseek-ai/dsh-tavern-client-ui'
+  const entries = new Map<string, string>([
+    [assets + '/lib/types/card-parser.js', 'export function parseCharacterCardBuffer() {}'],
+    [domain + '/lib/types/creator-tools.js', 'export const name = "tavern-creator-tools"'],
+    [domain + '/lib/types/history-recall-tools.js', 'export const name = "tavern-history-recall-tools"'],
+    [client + '/lib/client.js', 'const tagId = "' + client + '/tavern-tokens.css"'],
+    [client + '/src/client/tavern-tokens.css', ':root { --dsh-ui-surface-lowest: #fff; }'],
+    [client + '/src/client/tavern-ui.module.css', '.title::after { content: "酒馆"; }'],
+    ['@deepseek-ai/dsh-web-app/presets/standard.patch.yml', 'name: ' + domain + '/history-recall-tools'],
+    ['@deepseek-ai/dsh-web-app/presets/scenario-creator.patch.yml', 'name: ' + domain + '/creator-tools'],
+  ])
+  for (const name of [assets, domain, client]) {
+    entries.set(name + '/package.json', JSON.stringify({ name, version: '1.0.0' }))
+    entries.set(name + '/lib/index.js', 'export const name = "' + name + '"')
+    for (const locale of ['en', 'zh', 'de', 'fr', 'es', 'ja', 'pt', 'ru']) {
+      entries.set(name + '/locale/' + locale + '.json', JSON.stringify({ title: '酒馆', locale, name }))
+    }
+  }
+  for (const [entry, body] of entries) {
+    const file = join(input.source, 'node_modules', entry)
+    await mkdir(dirname(file), { recursive: true })
+    await writeFile(file, body)
+  }
+
+  const files = await prepareWindowsAsarUnpack(input.context, input.source)
+  await packageFixture(input)
+  await verifyWindowsAsarUnpack(input.source, input.resources, files)
+  const archive = await readAsar(join(input.resources, 'app.asar'))
+  for (const [entry, body] of entries) {
+    const path = join('dsh', 'node_modules', entry)
+    expect(archive.getFile(path).unpacked, path).not.toBe(true)
+    expect(await archive.readFile(path), path).toEqual(Buffer.from(body))
+    await expect(lstat(join(input.resources, 'app.asar.unpacked', path))).rejects.toMatchObject({ code: 'ENOENT' })
+  }
+})
+
 it('rejects an inline PE even when a neighboring unpacked copy exists', async () => {
   const input = await fixture(false)
   const files = await prepareWindowsAsarUnpack(input.context, input.source)
@@ -201,7 +244,8 @@ it.each(['changed', 'missing'] as const)('rejects %s unpacked PE bytes', async (
   const path = join(input.resources, 'app.asar.unpacked', 'dsh', files[0]!)
   if (state === 'changed') await writeFile(path, 'changed')
   else await rm(path)
-  await expect(verifyWindowsAsarUnpack(input.source, input.resources, files)).rejects.toThrow(state === 'changed' ? 'PE bytes changed' : 'ENOENT')
+  await expect(verifyWindowsAsarUnpack(input.source, input.resources, files))
+    .rejects.toThrow(state === 'changed' ? 'PE bytes changed' : 'ENOENT')
 })
 
 it('registers external staging cleanup before a configuration rewrite fails', async () => {
@@ -225,7 +269,8 @@ it.each([true, false])('validates the real builder hook for unsigned=%s', async 
     DSH_DESKTOP_APP_ID: 'com.example.unpack', DSH_DESKTOP_MANDATORY_UPDATE_TEST_ORIGIN: 'https://policy.example.com',
     DSH_DESKTOP_MANDATORY_UPDATE_CONFIG: JSON.stringify({ allowedAuthOrigins: ['https://login.example.com'] }),
     DSH_DESKTOP_TARGET_PLATFORM: 'win32', DSH_DESKTOP_TARGET_ARCH: 'x64', DSH_DESKTOP_UNSIGNED: unsigned ? '1' : '0',
-    DSH_DESKTOP_WINDOWS_CER_FILE: certificate, DOWNLOAD_TEST_ORIGIN: 'https://updates.example.com', DOWNLOAD_TEST_RELEASE_ID: '0123456789abcdef0123456789abcdef',
+    DSH_DESKTOP_WINDOWS_CER_FILE: certificate, DOWNLOAD_TEST_ORIGIN: 'https://updates.example.com',
+    DOWNLOAD_TEST_RELEASE_ID: '0123456789abcdef0123456789abcdef',
   }, 'win32', 'x64', input.source)
   // Qualification replaces files after creating the base configuration; builder owns a separate config object.
   input.config.asarUnpack = [...config.asarUnpack]

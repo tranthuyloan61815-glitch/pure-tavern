@@ -3,6 +3,7 @@ import { createAssistantMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import SessionStore, { SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
 import type { SessionEvent, SessionHeader } from '@deepseek-ai/dsh-session'
 import {
+  SessionHandleClosedError,
   SessionReadOnlyError,
   SessionRewriteUncertainError,
   SessionTruncationConflictError,
@@ -15,7 +16,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { logPath } from '../src/format.ts'
-import type { JsonlHandleStorage, JsonlSessionHandle } from '../src/storage.ts'
+import { LIVE_WRITE_BATCH_MAX_DELAY_MS, type JsonlHandleStorage, type JsonlSessionHandle } from '../src/storage.ts'
 import { meta, oneTurnLog } from '../../session-persistence/tests/contract.ts'
 
 function appendMoreEvents(startSeq: number): SessionEvent[] {
@@ -63,6 +64,8 @@ describe.each(['none', 'zstd'] as const)('JSONL 原子重写与持久化代次 (
   })
 
   afterEach(async () => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
     try {
       await ctx?.fiber.dispose()
     } finally {
@@ -302,6 +305,134 @@ describe.each(['none', 'zstd'] as const)('JSONL 原子重写与持久化代次 (
     expect((await writer.read()).events).toEqual(original)
     expect(report).not.toHaveBeenCalled()
     await writer.close()
+  })
+
+  it('回退期间到达的旧序号不会挡住新游标的连续事件', async () => {
+    const header = meta('rollback-live', root)
+    const writer = await ctx.sessionPersistence.create(header) as JsonlSessionHandle
+    const events = oneTurnLog()
+    await writer.append(events.slice(0, 4))
+    const storage = ctx.sessionPersistence as SessionPersistence & JsonlHandleStorage
+    const publish = storage.rewriteStoredLog.bind(storage)
+    const report = vi.fn()
+    writer.enqueueLive(events[4]!, report)
+    vi.spyOn(storage, 'rewriteStoredLog').mockImplementationOnce(async (...args) => {
+      writer.enqueueLive(events[5]!, report)
+      writer.enqueueLive(events[2]!, report)
+      return publish(...args)
+    })
+    await Promise.all([writer.rewriteFrom(1, [events[1]!]), writer.drainLive()])
+    writer.enqueueLive(events[3]!, report)
+    await writer.close()
+    await remount()
+    const reader = await ctx.sessionPersistence.open(header.id, 'read')
+    expect((await reader.read()).events).toEqual(events.slice(0, 4))
+    expect(reader.generation).toBe(1)
+    await reader.close()
+  })
+
+  it('关闭在释放写锁前停止接收实时事件，释放期间和之后均拒绝排空', async () => {
+    const header = meta('closing-lease', root)
+    const writer = await ctx.sessionPersistence.create(header) as JsonlSessionHandle
+    const storage = ctx.sessionPersistence as SessionPersistence & JsonlHandleStorage
+    const acquire = storage.acquireWriteLease.bind(storage)
+    const entered = Promise.withResolvers<undefined>()
+    const resume = Promise.withResolvers<undefined>()
+    vi.spyOn(storage, 'acquireWriteLease').mockImplementationOnce(async (input) => {
+      const lease = await acquire(input)
+      const release = lease.release.bind(lease)
+      vi.spyOn(lease, 'release').mockImplementationOnce(async () => {
+        await release()
+        entered.resolve(undefined)
+        await resume.promise
+      })
+      return lease
+    })
+    await writer.flush()
+    const append = vi.spyOn(storage, 'persistBatch')
+    const report = vi.fn()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const closing = writer.close()
+    await entered.promise
+    try {
+      writer.enqueueLive(oneTurnLog()[0]!, report)
+      await expect(writer.drainLive()).rejects.toBeInstanceOf(SessionHandleClosedError)
+      await vi.advanceTimersByTimeAsync(LIVE_WRITE_BATCH_MAX_DELAY_MS)
+    } finally {
+      resume.resolve(undefined)
+      await closing
+    }
+    writer.enqueueLive(oneTurnLog()[0]!, report)
+    await expect(writer.drainLive()).rejects.toBeInstanceOf(SessionHandleClosedError)
+    await vi.advanceTimersByTimeAsync(LIVE_WRITE_BATCH_MAX_DELAY_MS)
+    expect(report).toHaveBeenCalledTimes(2)
+    expect(report).toHaveBeenCalledWith(expect.any(SessionHandleClosedError))
+    expect(append).not.toHaveBeenCalled()
+    const reopened = await ctx.sessionPersistence.open(header.id, 'write')
+    expect((await reopened.read()).events).toEqual([])
+    await reopened.close()
+  })
+
+  it('调用方期望代次过期时保留当前代次的自动排空', async () => {
+    const writer = await ctx.sessionPersistence.create(meta('stale-caller', root)) as JsonlSessionHandle
+    await writer.truncateTo(0)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const report = vi.fn()
+    writer.enqueueLive(oneTurnLog()[0]!, report)
+    await expect(writer.truncateTo(0, { expectedGeneration: 0 })).rejects.toBeInstanceOf(SessionTruncationConflictError)
+    const storage = ctx.sessionPersistence as SessionPersistence & JsonlHandleStorage
+    const append = vi.spyOn(storage, 'persistBatch')
+    await vi.advanceTimersByTimeAsync(LIVE_WRITE_BATCH_MAX_DELAY_MS)
+    expect(append).toHaveBeenCalledOnce()
+    await writer.drainLive()
+    expect((await writer.read()).events).toEqual(oneTurnLog().slice(0, 1))
+    expect(report).not.toHaveBeenCalled()
+    await writer.close()
+  })
+
+  it('持锁期间发现磁盘已换代，拒绝沿旧游标排空、追加或在关闭时回放', async () => {
+    const header = meta('stale-writer', root)
+    const writer = await ctx.sessionPersistence.create(header) as JsonlSessionHandle
+    const events = oneTurnLog()
+    await writer.append(events.slice(0, 3))
+    const storage = ctx.sessionPersistence as SessionPersistence & JsonlHandleStorage
+    // 模拟绕过当前句柄的外部重写，保留合法的新代文件。
+    await storage.rewriteStoredLog(header, 1, [], SessionLogOffset(0))
+    const append = vi.spyOn(storage, 'persistBatch')
+    const report = vi.fn()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    writer.enqueueLive(events[3]!, report)
+    const rewrite = writer.truncateTo(0, { expectedGeneration: 0 })
+    const queued = writer.append([events[3]!])
+    const conflict = { name: 'SessionTruncationConflictError', expectedGeneration: 0, actualGeneration: 1 }
+    await Promise.all([rewrite, queued].map(operation => expect(operation).rejects.toMatchObject(conflict)))
+    await vi.advanceTimersByTimeAsync(LIVE_WRITE_BATCH_MAX_DELAY_MS)
+    await expect(writer.drainLive()).rejects.toMatchObject(conflict)
+    await expect(writer.append([events[3]!])).rejects.toMatchObject(conflict)
+    writer.enqueueLive(events[4]!, report)
+    expect(report).toHaveBeenCalledWith(expect.objectContaining(conflict))
+    await writer.close()
+    expect(append).not.toHaveBeenCalled()
+    await remount()
+    const reopened = await ctx.sessionPersistence.open(header.id, 'write')
+    expect((await reopened.read()).events).toEqual(events.slice(0, 1))
+    await reopened.append(events.slice(1))
+    await reopened.close()
+  })
+
+  it('外部换代后直接追加也要检查磁盘，读操作不能让旧游标冒充新代次', async () => {
+    const header = meta('stale-direct-append', root)
+    const writer = await ctx.sessionPersistence.create(header) as JsonlSessionHandle
+    const events = oneTurnLog()
+    await writer.append(events.slice(0, 4))
+    const storage = ctx.sessionPersistence as SessionPersistence & JsonlHandleStorage
+    await storage.rewriteStoredLog(header, 1, [], SessionLogOffset(0))
+    const path = logPath(root, root, header.id, compression)
+    const before = await readFile(path)
+    await expect(writer.read()).rejects.toBeInstanceOf(SessionTruncationConflictError)
+    await expect(writer.append([events[4]!])).rejects.toBeInstanceOf(SessionTruncationConflictError)
+    await writer.close()
+    expect(await readFile(path)).toEqual(before)
   })
 
   it('发布前取消会保留原文件以及重写期间加入的实时事件，排空后可继续重写', async () => {

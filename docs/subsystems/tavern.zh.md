@@ -8,7 +8,7 @@ Pure Tavern 是 DSH 内兼容 SillyTavern 的角色扮演能力：绑定到会�
 
 ## 会话事件
 
-Pure Tavern 在 `SessionEventMap` 中拥有十二种 `tavern/*` 事件类型，声明于 [`packages/core/session/src/types.ts`](../../packages/core/session/src/types.ts)。其中 `tavern/greeting` 是表面事件：它直接嵌入一条助手消息，且从不引用 `sourceEventSeqs`。
+Pure Tavern 在 `SessionEventMap` 中拥有十四种 `tavern/*` 事件类型，声明于 [`packages/core/session/src/types.ts`](../../packages/core/session/src/types.ts)。其中 `tavern/greeting` 是表面事件：它直接嵌入一条助手消息，且从不引用 `sourceEventSeqs`。
 
 | 事件 | 载荷 | 写入方 |
 |---|---|---|
@@ -24,6 +24,8 @@ Pure Tavern 在 `SessionEventMap` 中拥有十二种 `tavern/*` 事件类型，�
 | `tavern/posture-updated` | 目标楼层、摘要、人物姿势 | 后台结算 |
 | `tavern/background-status` | 目标楼层、任务、状态、错误 | 后台任务的启动、完成与失败 |
 | `tavern/settings-updated` | 行为开关、注入模式与开关、后台模型 | `PATCH /api/tavern/sessions/:id/settings` |
+| `tavern/world-timed-state` | 回合编号、按词条记录的 sticky/cooldown 截止回合、时间戳 | `agent/assemble-request`（`onTimedState` 回调） |
+| `tavern/floor-speaker` | 目标楼层、swipe 下标、发言角色卡 id、角色卡显示名称快照 | `agent/turn-stopping`（群聊发言人记录） |
 
 其中三种携带[消息投影](../../packages/core/session/src/tavern-projections.ts)：`tavern/swipe-added`、`tavern/swipe-selected` 与 `tavern/message-edited` 改写已有楼层面向模型的消息，而不改变其序列位置。当投影的判定与历史不符时会抛错——负的 swipe 下标、表面上不存在的目标、无法承载 swipe 的楼层类型，或消息角色与目标楼层不一致。
 

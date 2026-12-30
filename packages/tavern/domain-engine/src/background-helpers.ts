@@ -369,38 +369,48 @@ export async function applyBackgroundCastUpdates(options: {
   }
 }
 
-/** Cached least reasoning effort per `${provider}\0${model}` route, capped FIFO. */
-const minEffortCache = new Map<string, ReasoningEffortId | null>()
-const MIN_EFFORT_CACHE_LIMIT = 64
+/** 由调用方持有，按提供方和模型缓存最低推理档位；null 表示模型没有推理档位。 */
+export type BackgroundEffortCache = Map<string, ReasoningEffortId | null>
 
-/** Clear the cached minimum reasoning efforts (for unit tests). */
-export function clearBackgroundEffortCache(): void {
-  minEffortCache.clear()
-}
+/** 每个后台执行器最多缓存的模型路由数，按首次写入顺序淘汰。 */
+export const MIN_EFFORT_CACHE_LIMIT = 64
 
 async function resolveMinReasoningEffort(
   ctx: Context,
   provider: string,
   model: string,
   signal?: AbortSignal,
+  effortCache?: BackgroundEffortCache,
 ): Promise<ReasoningEffortId | null> {
   const key = `${provider}\0${model}`
-  if (minEffortCache.has(key)) return minEffortCache.get(key) ?? null
+  const cached = effortCache?.get(key)
+  if (cached !== undefined) return cached
   const llm = ctx.get('llm')
   if (typeof llm?.resolveModelInfo !== 'function') return null
   const info = await llm.resolveModelInfo(provider, model, signal).catch(() => undefined)
   if (!info || signal?.aborted) return null
   // 能力查询成功但模型没有推理档位，才缓存空结果。
   const minEffort = info.reasoning?.efforts[0]?.id ?? null
-  if (minEffortCache.size >= MIN_EFFORT_CACHE_LIMIT) {
-    const oldest = minEffortCache.keys().next().value
-    if (oldest !== undefined) minEffortCache.delete(oldest)
+  if (effortCache === undefined) return minEffort
+  if (effortCache.size >= MIN_EFFORT_CACHE_LIMIT && !effortCache.has(key)) {
+    const oldest = effortCache.keys().next().value
+    if (oldest !== undefined) effortCache.delete(oldest)
   }
-  minEffortCache.set(key, minEffort)
+  effortCache.set(key, minEffort)
   return minEffort
 }
 
-/** Run one background model call, automatically requesting the route's least reasoning effort. */
+/**
+ * 使用所选模型的最低可用推理档位执行一次后台调用。
+ * @param ctx - 提供模型服务的上下文。
+ * @param session - 决定后台模型的会话。
+ * @param config - 后台采样配置。
+ * @param systemPrompt - 系统提示词。
+ * @param userPrompt - 任务正文。
+ * @param signal - 传入时可取消能力查询和生成，省略时不附加取消信号。
+ * @param effortCache - 传入时复用成功的能力查询结果，省略时每次独立查询。
+ * @returns 去除首尾空白的模型回复。
+ */
 export async function runBackgroundLlm(
   ctx: Context,
   session: Session,
@@ -408,6 +418,7 @@ export async function runBackgroundLlm(
   systemPrompt: string,
   userPrompt: string,
   signal?: AbortSignal,
+  effortCache?: BackgroundEffortCache,
 ): Promise<string> {
   // oxlint-disable-next-line typescript/no-deprecated -- 读取后台模型配置
   const settings = resolveSessionSettings(session.snapshotEvents())
@@ -421,7 +432,7 @@ export async function runBackgroundLlm(
   if (llm === undefined) {
     throw new Error('NO_LLM_SERVICE: 后台模型服务尚未就绪。')
   }
-  const minEffort = await resolveMinReasoningEffort(ctx, selection.provider, selection.model, signal)
+  const minEffort = await resolveMinReasoningEffort(ctx, selection.provider, selection.model, signal, effortCache)
   let text = ''
   for await (const chunk of llm.stream({
     provider: selection.provider,
@@ -433,9 +444,6 @@ export async function runBackgroundLlm(
     maxTokens: config.backgroundSampling.maxTokens,
     temperature: config.backgroundSampling.temperature,
     ...(minEffort !== null ? { reasoningEffort: minEffort } : {}),
-    // The prescreen is the only caller that passes a signal; the settlement and
-    // candidate calls run without one and rely on `stop()` instead.
-    /* v8 ignore next 3 -- only the prescreen passes a signal */
     ...(signal !== undefined ? { signal } : {}),
   })) {
     if (chunk.type === 'text-delta') text += chunk.text

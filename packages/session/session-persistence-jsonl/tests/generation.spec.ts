@@ -227,7 +227,7 @@ describe('JSONL 原子重写', () => {
     })
   })
 
-  it.each([2, 222222])('重读时路径再次替换，返回已打开文件的完整内容和物理标识（时间 %i）', async (time) => {
+  it.each([2, 222222])('打开后路径再次替换，返回已打开文件的完整内容和物理标识（时间 %i）', async (time) => {
     const root = await tempRoot()
     const path = join(root, 'session.jsonl')
     const content = (generation: number, timestamp: number) =>
@@ -271,6 +271,42 @@ describe('JSONL 原子重写', () => {
       expect(result.identity.size).toBe(BigInt(Buffer.byteLength(pinned)))
       expect(await readFile(path, 'utf8')).toBe(pinned + line(event1))
     }
+  })
+
+  it.each(['mtimeNs', 'ctimeNs'] as const)('原地等长重写仅改变 %s 时，拒绝由两次读取拼成的 [1,4]', async (field) => {
+    const path = join(await tempRoot(), 'session.jsonl')
+    await writeFile(path, Buffer.from([1, 2]))
+    const observed: number[] = []
+    const identities = await stat(path, { bigint: true })
+    const openFile = vi.fn(async () => {
+      const handle = await open(path, 'r')
+      const read = handle.read.bind(handle)
+      const getStat = handle.stat.bind(handle)
+      let stats = 0
+      vi.spyOn(handle, 'stat').mockImplementation(async (options) => {
+        expect(options).toEqual({ bigint: true })
+        const current = await getStat({ bigint: true })
+        // 时间戳精度依赖文件系统，固定另一项时间以单独验证每个字段。
+        return Object.assign(current, {
+          mtimeNs: identities.mtimeNs,
+          ctimeNs: identities.ctimeNs,
+          [field]: identities[field] + BigInt(stats++),
+        })
+      })
+      Object.defineProperty(handle, 'read', {
+        value: async (buffer: Buffer, offset: number, _length: number, position: number) => {
+          const result = await read(buffer, offset, 1, position)
+          observed.push(buffer[offset]!)
+          if (position === 0) await writeFile(path, Buffer.from([3, 4]))
+          return result
+        },
+      })
+      return handle
+    })
+    const runtime = createJsonlGenerationTestRuntime({ fs: { open: openFile } })
+    await expect(runtime.readStable(path)).rejects.toBeInstanceOf(JsonlGenerationSourceChangedError)
+    expect(openFile).toHaveBeenCalledOnce()
+    expect(observed).toEqual([1, 4])
   })
 })
 
@@ -909,6 +945,7 @@ describe('JSONL immutable generation publication', () => {
       fs: {
         async open(path, flags, mode) {
           const handle = await open(path, flags, mode)
+          if (flags !== 'wx') return handle
           const close = handle.close.bind(handle)
           vi.spyOn(handle, 'writeFile').mockImplementation(async () => {
             if (++writes > 1) throw new Error('写入失败')
@@ -1307,19 +1344,12 @@ describe('JSONL immutable generation publication', () => {
     }
   })
 
-  it('bounds a bracketed physical read and does not rerun migration after a publication race', async () => {
+  it('单次读取后发布前源文件改变，不重复迁移', async () => {
     const root = await tempRoot()
     const request = options(root)
     const first = Buffer.from(line(header(0)) + line(event0))
     const second = Buffer.from(line(header(0)) + line(event0) + line(event1))
     await writeFile(request.sourcePath, first)
-    let stats = 0
-    const statFile = async (path: string) => {
-      const value = await stat(path, { bigint: true })
-      if (path !== request.sourcePath) return value
-      stats += 1
-      return stats === 2 ? { ...value, mtimeNs: value.mtimeNs + 1n } : value
-    }
     const base = adapter()
     const createRestore = vi.fn((value: Record<string, unknown>) => base.createRestore(value))
     const barrier = vi.fn(async (phase: string, attempt: number) => {
@@ -1328,10 +1358,9 @@ describe('JSONL immutable generation publication', () => {
 
     await expect(ensureWithOverrides(
       { ...request, format: { ...base, createRestore } },
-      { fs: { stat: statFile }, barrier },
+      { barrier },
     )).rejects.toBeInstanceOf(JsonlGenerationSourceChangedError)
 
-    expect(stats).toBeGreaterThan(2)
     expect(createRestore).toHaveBeenCalledOnce()
     expect(await readFile(request.sourcePath)).toEqual(second)
     await expect(readFile(request.currentPath)).rejects.toMatchObject({ code: 'ENOENT' })

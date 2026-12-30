@@ -5,11 +5,13 @@
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+const sessionId = SessionId('replace-race')
 const MOVEFILE_WRITE_THROUGH = 0x00000008
 const MOVEFILE_REPLACE_EXISTING = 0x00000001
 const ERROR_FILE_NOT_FOUND = 2
@@ -130,7 +132,7 @@ describe('Windows 日志替换', () => {
       setLastError(calls === 1 ? ERROR_SHARING_VIOLATION : ERROR_ACCESS_DENIED)
       return 0
     })
-    await replaceFileWin32(tmp, path)
+    await replaceFileWin32(tmp, path, sessionId)
     expect(waits).toEqual([10, 30, 90])
     expect(readFileSync(path, 'utf8')).toBe('完整新日志')
     expect(existsSync(tmp)).toBe(false)
@@ -149,7 +151,7 @@ describe('Windows 日志替换', () => {
       return 0
     })
     const { replaceFileWin32 } = await importWithMove(move)
-    await expect(replaceFileWin32(tmp, path)).rejects.toMatchObject({ win32Code, code })
+    await expect(replaceFileWin32(tmp, path, sessionId)).rejects.toMatchObject({ win32Code, code })
     expect(move).toHaveBeenCalledTimes(attempts)
     expect(waits).toEqual(attempts === 1 ? [] : [10, 30, 90])
     expect(readFileSync(path, 'utf8')).toBe('原始日志')
@@ -163,7 +165,7 @@ describe('Windows 日志替换', () => {
       setLastError(ERROR_SHARING_VIOLATION)
       return 0
     })
-    await expect(replaceFileWin32(tmp, path)).rejects.toBe(denied)
+    await expect(replaceFileWin32(tmp, path, sessionId)).rejects.toBe(denied)
     await expect(publishNewFileWin32(tmp, path)).rejects.toMatchObject({ code: 'EBUSY' })
     expect(waits).toEqual([])
   })
@@ -183,7 +185,7 @@ describe('Windows 日志替换', () => {
       return 0
     })
     const { replaceFileWin32 } = await importWithMove(move)
-    await expect(replaceFileWin32(tmp, path, undefined, controller.signal)).rejects.toBe(reason)
+    await expect(replaceFileWin32(tmp, path, sessionId, undefined, controller.signal)).rejects.toBe(reason)
     expect(move).toHaveBeenCalledOnce()
     expect(wait).toHaveBeenCalledExactlyOnceWith(10, undefined, { signal: controller.signal })
     expect(readFileSync(path, 'utf8')).toBe('原始日志')
@@ -198,7 +200,10 @@ describe('Windows 日志替换', () => {
       return 0
     })
     const { replaceFileWin32 } = await importWithMove(move)
-    await expect(replaceFileWin32(tmp, path)).rejects.toThrow('目标日志已改变')
+    const { SessionOwnershipLostError } = await import('@deepseek-ai/dsh-session-persistence')
+    const result = replaceFileWin32(tmp, path, sessionId)
+    await expect(result).rejects.toBeInstanceOf(SessionOwnershipLostError)
+    await expect(result).rejects.toMatchObject({ sessionId })
     expect(move).toHaveBeenCalledOnce()
     expect(waits).toEqual([10])
     expect(readFileSync(path, 'utf8')).toBe('别的日志')

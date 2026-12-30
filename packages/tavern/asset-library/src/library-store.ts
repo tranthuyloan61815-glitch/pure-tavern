@@ -89,7 +89,7 @@ import {
   type BookmarkInput,
   type SessionConfigPatch,
 } from './session-assets-store.ts'
-import { atomicWriteFile, readJsonListing, withFileLock } from './store-io.ts'
+import { atomicWriteFile, getSharedFileLocks, readJsonListing, withFileLock } from './store-io.ts'
 import {
   deleteWritingSkillInDir,
   listWritingSkillsFromDir,
@@ -166,8 +166,8 @@ export class TavernAssetStore {
   }
 
   private initialized = false
-  /** Serializes read-modify-write cycles per file for this store. */
-  private readonly fileLocks = new Map<string, Promise<unknown>>()
+  /** Shared per-path lock queue serializing read-modify-write cycles across store instances. */
+  private readonly fileLocks = getSharedFileLocks()
   private readyPromise: Promise<void> | null = null
 
   constructor(readonly rootDir: string) {

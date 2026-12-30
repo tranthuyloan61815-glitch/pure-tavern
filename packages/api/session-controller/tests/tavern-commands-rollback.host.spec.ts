@@ -114,6 +114,78 @@ describe('酒馆按楼层回溯并重开持久化会话', () => {
     await agent.whenIdle()
   }
 
+  it('参数无效、保留长度越界和代次冲突都保留原活跃代理', async () => {
+    const { sessionId, session, cut } = await importStory()
+    const original = ctx.agents.get(sessionId)
+    const dispose = vi.spyOn(agents, 'disposeAgent')
+    const request = { sessionId, retainedCount: cut }
+    await expect(commands.truncateToFloor({ ...request, expectedGeneration: -1 }))
+      .rejects.toMatchObject({ code: 'gateway/bad-request' })
+    await expect(commands.truncateToFloor({ sessionId, retainedCount: session.seq + 1 }))
+      .rejects.toMatchObject({ code: 'gateway/bad-request' })
+    await expect(commands.truncateToFloor({ ...request, expectedGeneration: 1 })).rejects.toMatchObject({
+      code: 'session/truncation-conflict', details: { sessionId, expectedGeneration: 1, actualGeneration: 0 },
+    })
+    expect(dispose).not.toHaveBeenCalled()
+    expect(ctx.agents.get(sessionId)).toBe(original)
+    expect(live(sessionId)).toBe(session)
+  })
+
+  it('提交前写句柄缺少重写能力时恢复原日志和活跃代理', async () => {
+    const { sessionId, session, cut } = await importStory()
+    const before = session.ownEvents()
+    const open = ctx.sessionPersistence.open.bind(ctx.sessionPersistence)
+    vi.spyOn(ctx.sessionPersistence, 'open').mockImplementationOnce(async (...args) => {
+      const writer = await open(...args)
+      Object.defineProperty(writer, 'rewriteFrom', { value: undefined })
+      return writer
+    })
+    await expect(commands.truncateToFloor({ sessionId, retainedCount: cut })).rejects.toThrow(/rewriteFrom/)
+    expect(ctx.agents.get(sessionId)?.session).toBe(live(sessionId))
+    expect(live(sessionId).ownEvents().slice(0, before.length)).toEqual(before)
+    expect((await commands.truncateToFloor({ sessionId, retainedCount: cut, expectedGeneration: 0 })).generation).toBe(1)
+  })
+
+  it('写锁已被其他写入方占用时明确拒绝，释放后不需要重建控制器', async () => {
+    const { sessionId, cut } = await importStory()
+    await agents.disposeAgent(sessionId)
+    const request = { sessionId, retainedCount: cut, expectedGeneration: 0 }
+    {
+      await using owner = await ctx.sessionPersistence.open(sessionId, 'write')
+      await expect(commands.truncateToFloor(request)).rejects.toMatchObject({ code: 'session/writer-held', details: { sessionId } })
+      expect(owner.generation).toBe(0)
+    }
+    expect((await commands.truncateToFloor(request)).generation).toBe(1)
+  })
+
+  it('同一会话在恢复完成后才开始下一次回溯，其他会话可独立提交', async () => {
+    const { sessionId, cut } = await importStory()
+    const other = await importStory()
+    const restoring = Promise.withResolvers<undefined>()
+    const release = Promise.withResolvers<undefined>()
+    const resolve = agents.resolveAgent.bind(agents)
+    vi.spyOn(agents, 'resolveAgent').mockImplementationOnce(async (id) => {
+      restoring.resolve(undefined)
+      await release.promise
+      return resolve(id)
+    })
+    const request = { sessionId, retainedCount: cut }
+    const first = commands.truncateToFloor({ ...request, expectedGeneration: 0 })
+    await restoring.promise
+    const second = commands.truncateToFloor({ ...request, expectedGeneration: 1 })
+    try {
+      const independent = await commands.truncateToFloor({ sessionId: other.sessionId, retainedCount: other.cut })
+      expect(independent.generation).toBe(1)
+      await using reader = await ctx.sessionPersistence.open(sessionId, 'read')
+      expect(reader.generation).toBe(1)
+    } finally {
+      release.resolve(undefined)
+    }
+    expect((await first).generation).toBe(1)
+    expect((await second).generation).toBe(2)
+    expect(live(sessionId).header.truncationGeneration).toBe(2)
+  })
+
   it('保留回复的重生成、选中分支、修订、发言人和异步结算，删除后续楼层并能继续对话', async () => {
     const { sessionId, session, greeting, floor, cut } = await importStory()
     const targetSeq = floor.seq

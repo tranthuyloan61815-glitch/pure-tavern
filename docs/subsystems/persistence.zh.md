@@ -25,23 +25,17 @@ interface SessionHandleReadResult {
 
 ```ts type-equiv
 /**
- * One open channel onto a stored session. A handle is single-owner state, not
- * a shared service: `read` never backtracks below what this handle already
- * observed, a `write` handle reads its own successful appends, and `close()`
- * is the one teardown (idempotent, uncancellable; `Symbol.asyncDispose`
- * delegates to it). Every operation on a closed handle rejects with
- * `SessionHandleClosedError`.
+ * 单一所有者持有的会话日志句柄。写句柄可读到自己的成功写入。关闭不可取消且幂等，
+ * `Symbol.asyncDispose` 委托给 `close()`；关闭后其他操作均以 `SessionHandleClosedError` 拒绝。
  *
- * Freshness across handles: once an `append` or `flush` resolves on a write
- * handle, every read STARTED afterwards on the same backend instance — on any
- * handle, or through `stat`/`list` — observes at least that prefix.
- * Reads concurrent with a mutation carry no ordering promise beyond the valid
- * contiguous prefix.
+ * 同一代次内，读取不能退回到之前已观察前缀之前。写句柄完成追加或刷新后，同一后端实例上新发起的
+ * 读取（含其他句柄与 `stat`、`list`）至少观察到该前缀。原子替换会推进代次，新日志可以更短；
+ * 并发读取必须返回同一代次内的连续片段。
  */
 interface SessionHandle extends AsyncDisposable {
   /** The stored session this handle addresses. */
   readonly id: SessionId
-  /** The immutable stored header, fixed at `create`/`open`. */
+  /** 当前观察到的不可变会话头；跨代次读取或替换成功时可更新整个快照。 */
   readonly header: SessionHeader
   /**
    * Exact fork-inherited prefix length stored with the log; `0` when
@@ -79,18 +73,14 @@ interface SessionHandle extends AsyncDisposable {
   append(events: readonly SessionEvent[], options?: SessionHandleAppendOptions): Promise<void>
 
   /**
-   * The durability barrier — the one operation that promises storage: on
-   * resolution every acknowledged append is durable and the session is
-   * materialized for other processes; an empty created session becomes
-   * durably listable here. Callers that must survive a crash flush; a backend
-   * whose `append` already persists on resolution treats this as
-   * materialize-if-needed. Rejects with `SessionReadOnlyError` on a read
-   * handle.
-   * @param options - optional cancellation observed before the barrier starts.
+   * 追加写入的持久化屏障，原子替换另有独立的持久化保证。
+   * 成功返回时，当前日志的已确认追加都已持久化，空会话也可被其他进程列出。
+   * 追加本身已持久化的后端仅需按需创建存储。只读句柄抛出 `SessionReadOnlyError`。
+   * @param options - 开始前可取消；省略时不取消。
    */
   flush(options?: SessionHandleFlushOptions): Promise<void>
 
-  /** 当前会话物理日志的 Epoch/Generation 代次；每次成功 `truncateTo` 后单调递增。 */
+  /** 当前会话物理日志的代次；每次成功截断或原子替换后单调递增。 */
   readonly generation?: number
 
   /**
@@ -100,6 +90,21 @@ interface SessionHandle extends AsyncDisposable {
    * @param options - 可选期望 Generation 与取消信号。
    */
   truncateTo?(retainedCount: number, options?: SessionHandleTruncateOptions): Promise<SessionHandleTruncateResult>
+
+  /**
+   * 在同一写锁内原子替换日志后缀，读者只能看到完整的旧日志或新日志。缺少此能力时不能分步截断再追加。
+   * 调用时复制替换事件。只读句柄抛出 SessionReadOnlyError，前缀超出当前日志范围时抛出 RangeError。
+   * 提交前失败保留原日志和代次；替换后未能确认持久化时抛出 SessionRewriteUncertainError，只能关闭句柄并重新打开核对。
+   * @param retainedCount - 保留的前缀长度 k，也是首条替换事件的 seq。
+   * @param replacementEvents - 从 k 开始连续编号的新后缀；空数组表示仅保留前缀。
+   * @param options - 可选的预期代次和提交前取消信号；代次不符时抛出 SessionTruncationConflictError。
+   * @returns 持久化屏障完成后返回 `{ generation: g + 1, retainedCount: k + replacementEvents.length }`，g 为原代次。
+   */
+  rewriteFrom?(
+    retainedCount: number,
+    replacementEvents: readonly SessionEvent[],
+    options?: SessionHandleTruncateOptions,
+  ): Promise<SessionHandleTruncateResult>
 
   /**
    * Release the handle: a read handle frees local resources; a write handle
@@ -196,6 +201,8 @@ interface SessionHeader {
    * would replay history the model can no longer act on.
    */
   readonly agentPreset?: string
+  /** 会话日志的截断代次。省略表示第 0 代，显式值必须是正安全整数。 */
+  readonly truncationGeneration?: number
 }
 ```
 

@@ -5,12 +5,11 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { LlmAttemptId, createUserMessage } from '@deepseek-ai/dsh-llm'
 import type TypertGatewayService from '@deepseek-ai/dsh-api-gateway'
-import SessionStore, { SESSION_FORMAT_VERSION, SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
+import SessionStore, { SESSION_FORMAT_VERSION, Session, SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
 import type { SessionEvent, SessionHeader } from '@deepseek-ai/dsh-session'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import SessionController from '../src/index.ts'
-import type { ApiSessionAgentController } from '../src/agent.ts'
 import { createSessionTestController, testSessionPersistence } from './test-remote.ts'
 
 const defaults = {
@@ -147,10 +146,7 @@ describe('SessionController facade', () => {
     }
     await expect(resolveUploadAgent(sessionId)).resolves.toBe(agent)
     const activationError = new RemoteError('session/not-found', 'missing upload session', { sessionId })
-    vi.spyOn(
-      (controller as unknown as { agents: ApiSessionAgentController }).agents,
-      'resolveAgent',
-    ).mockResolvedValueOnce({ error: activationError })
+    vi.spyOn(controller['agents'], 'resolveAgent').mockResolvedValueOnce({ error: activationError })
     await expect(resolveUploadAgent(sessionId)).rejects.toBe(activationError)
 
     await expect(controller.resolveAgent(sessionId)).resolves.toEqual({ agent })
@@ -198,7 +194,7 @@ describe('SessionController facade', () => {
   })
 
   it.each(['success', 'domain-error', 'throw'] as const)(
-    'promotes a prepared follow observation in the background: %s',
+    '历史会话激活结束后提供首帧并报告失败：%s',
     async (outcome) => {
       const ctx = new Context()
       await ctx.plugin(SessionStore)
@@ -217,11 +213,11 @@ describe('SessionController facade', () => {
         }),
       }) as never)
       const controller = await createSessionTestController(ctx, defaults)
-      const agents = (controller as unknown as { agents: ApiSessionAgentController }).agents
+      const agents = controller['agents']
       const apiError = vi.fn()
       ctx.on('api-session/error', apiError)
       const logError = vi.spyOn(ctx.logger, 'error').mockImplementation(() => {})
-      const live = { id: sessionId, session: { id: sessionId }, ctx, status: 'idle' } as unknown as Agent
+      const live = { id: sessionId, session: Session.create(sessionId, [], header), ctx, status: 'idle' } as Agent
       const resolve = vi.spyOn(agents, 'resolveObservedAgent')
       if (outcome === 'success') resolve.mockResolvedValue({ agent: live })
       else if (outcome === 'domain-error') {
@@ -257,7 +253,7 @@ describe('SessionController facade', () => {
     },
   )
 
-  it('waits for an admitted background promotion during teardown', async () => {
+  it('关闭订阅不会发送尚未就绪的首帧，主机退出时等待已接收的激活任务', async () => {
     const ctx = new Context()
     await ctx.plugin(SessionStore)
     await ctx.plugin(SessionProjectionRegistry)
@@ -275,14 +271,14 @@ describe('SessionController facade', () => {
       }),
     }) as never)
     const controller = await createSessionTestController(ctx, defaults)
-    const agents = (controller as unknown as { agents: ApiSessionAgentController }).agents
+    const agents = controller['agents']
     const started = Promise.withResolvers<undefined>()
     const release = Promise.withResolvers<undefined>()
     vi.spyOn(agents, 'resolveObservedAgent').mockImplementation(async () => {
       started.resolve(undefined)
       await release.promise
       return {
-        agent: { id: sessionId, session: { id: sessionId }, ctx, status: 'idle' } as unknown as Agent,
+        agent: { id: sessionId, session: Session.create(sessionId, [], header), ctx, status: 'idle' } as Agent,
       }
     })
     const iterator = controller.follow({
@@ -290,16 +286,15 @@ describe('SessionController facade', () => {
       activate: true,
     }, new AbortController().signal)[Symbol.asyncIterator]()
 
-    await expect(iterator.next()).resolves.toMatchObject({ value: { type: 'snapshot' } })
-    const waiting = iterator.next()
+    const opening = iterator.next()
     await started.promise
     let disposed = false
     const disposal = ctx.fiber.dispose().then(() => { disposed = true })
-    await Promise.resolve()
+    await expect(opening).resolves.toMatchObject({ done: true })
     expect(disposed).toBe(false)
 
     release.resolve(undefined)
     await disposal
-    await expect(waiting).resolves.toMatchObject({ done: true })
+    expect(disposed).toBe(true)
   })
 })

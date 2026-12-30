@@ -21,8 +21,8 @@ import SessionStore, { SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import TavernAssetLibrary from '@deepseek-ai/dsh-tavern-asset-library'
 import { WorkspaceId } from '@deepseek-ai/dsh-workspace'
-import { afterEach, describe, expect, it } from 'vitest'
-import { clearBackgroundEffortCache } from '../src/background-helpers.ts'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { type BackgroundEffortCache, MIN_EFFORT_CACHE_LIMIT, runBackgroundLlm } from '../src/background-helpers.ts'
 import { TavernBackgroundRunner } from '../src/background-runner.ts'
 import { DEFAULT_TAVERN_CONFIG, type ResolvedConfig } from '../src/config.ts'
 
@@ -65,7 +65,6 @@ class ScriptedAdapter extends LlmAdapter {
 const tempDirs: string[] = []
 const contexts: Context[] = []
 afterEach(async () => {
-  clearBackgroundEffortCache()
   for (const ctx of contexts.splice(0)) await ctx.fiber.dispose()
   for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true })
 })
@@ -862,7 +861,76 @@ describe('prescreenWorldInfo', () => {
   })
 })
 
+/** 首次查询无推理档位，后续查询返回可关闭推理的同一路由。 */
+function mockEffortChange({ ctx, adapter }: Rig) {
+  const model = { provider: 'mock', id: 'mock', name: 'mock' }
+  const info = { ...model, reasoning: { efforts: [{ id: ReasoningEffortId('off'), name: '关闭' }] } }
+  const lookup = vi.fn().mockResolvedValueOnce(model).mockResolvedValue(info)
+  Object.assign(ctx.llm, { resolveModelInfo: lookup })
+  Object.assign(adapter, { resolveModel: async () => info })
+  return lookup
+}
+
 describe('automatic minimum reasoning effort', () => {
+  it('同一上下文的两个执行器分别查询并复用各自的模型能力', async () => {
+    const rig = await boot({ withDefaultModel: true })
+    const other = new TavernBackgroundRunner(rig.ctx, rig.ctx.tavernAssets.store)
+    seedTurn(rig)
+    rig.adapter.reply = '{"candidates":[{"kind":"action","text":"推门"}]}'
+    const lookup = mockEffortChange(rig)
+    for (const runner of [rig.runner, other, rig.runner, other]) await runner.generateCandidates(rig.session)
+    expect(lookup).toHaveBeenCalledTimes(2)
+    expect(rig.adapter.options.map(call => call.reasoningEffort)).toEqual([undefined, 'off', undefined, 'off'])
+  })
+
+  it('第 65 个模型淘汰最早写入的模型，命中不会改变淘汰顺序', async () => {
+    const { ctx, session } = await boot()
+    const cache: BackgroundEffortCache = new Map()
+    const lookup = vi.fn(async (provider: string, id: string) => ({ provider, id, name: id }))
+    Object.assign(ctx.llm, { resolveModelInfo: lookup })
+    let updatedAt = 0
+    const call = async (index: number): Promise<void> => {
+      session.append('tavern/settings-updated', {
+        backgroundModel: { provider: 'mock', model: `model-${index}` },
+        updatedAt: ++updatedAt,
+      })
+      await runBackgroundLlm(ctx, session, DEFAULT_TAVERN_CONFIG, '系统', '任务', undefined, cache)
+    }
+    expect(MIN_EFFORT_CACHE_LIMIT).toBe(64)
+    for (let i = 0; i < MIN_EFFORT_CACHE_LIMIT; i++) await call(i)
+    await call(0)
+    expect(lookup).toHaveBeenCalledTimes(64)
+    await call(64)
+    expect(cache.size).toBe(64)
+    await call(1)
+    expect(lookup).toHaveBeenCalledTimes(65)
+    await call(0)
+    expect(lookup).toHaveBeenCalledTimes(66)
+    expect(cache.size).toBe(64)
+  })
+
+  it('直接调用未提供缓存时每次重新查询推理档位', async () => {
+    const rig = await boot({ withDefaultModel: true })
+    const lookup = mockEffortChange(rig)
+    const { ctx, session, adapter } = rig
+    await runBackgroundLlm(ctx, session, DEFAULT_TAVERN_CONFIG, '系统', '任务')
+    await runBackgroundLlm(ctx, session, DEFAULT_TAVERN_CONFIG, '系统', '任务')
+    expect(lookup).toHaveBeenCalledTimes(2)
+    expect(adapter.options.map(call => call.reasoningEffort)).toEqual([undefined, 'off'])
+  })
+
+  it('停止执行器时清空其持有的模型能力缓存', async () => {
+    const rig = await boot({ withDefaultModel: true })
+    seedTurn(rig)
+    rig.adapter.reply = '{"candidates":[{"kind":"action","text":"推门"}]}'
+    mockEffortChange(rig)
+    await rig.runner.generateCandidates(rig.session)
+    const cache = rig.runner['minEffortCache']
+    expect(cache.size).toBe(1)
+    rig.runner.stop()
+    expect(cache.size).toBe(0)
+  })
+
   it('passes efforts[0].id from resolveModelInfo and caches it per route', async () => {
     const rig = await boot({ withDefaultModel: true })
     let lookups = 0

@@ -6,7 +6,7 @@ import { stripTavernPreviewMarkup, type TavernCardRecord, type TavernCardSummary
 import { parseClassicChatClientText, tavernApi, tavernCardAvatarUrl } from '../api.ts'
 import type { TAVERN_UI_NS } from '../locales.ts'
 import css from '../tavern-ui.module.css'
-import { CardEmbeddedBookSection } from './CardEmbeddedBookSection.tsx'
+import { CardEditorSection, cardToForm, emptyCardForm, type CardForm } from './CardEditorSection.tsx'
 
 export interface CardsTabProps {
   readonly sessionId: SessionId
@@ -20,55 +20,6 @@ export interface CardsTabProps {
   readonly focusCardId?: string | undefined
   readonly onQuoteResource?: ((refText: string) => void) | undefined
   readonly autoRefreshToken?: number | undefined
-}
-
-/** The card fields the inline and wide editors hold. */
-interface CardForm {
-  readonly name: string
-  readonly creator: string
-  readonly tags: string
-  readonly greetings: readonly string[]
-  readonly description: string
-  readonly personality: string
-  readonly scenario: string
-  readonly systemPrompt: string
-  readonly postHistory: string
-  readonly mesExample: string
-  readonly creatorNotes: string
-}
-
-/** Create an empty card form for building a new character card from scratch. */
-function emptyCardForm(): CardForm {
-  return {
-    name: '',
-    creator: '',
-    tags: '',
-    greetings: [''],
-    description: '',
-    personality: '',
-    scenario: '',
-    systemPrompt: '',
-    postHistory: '',
-    mesExample: '',
-    creatorNotes: '',
-  }
-}
-
-/** Fill the inline card editor from a stored card. */
-function cardToForm(card: TavernCardRecord): CardForm {
-  return {
-    name: card.name,
-    creator: card.creator,
-    tags: card.tags.join(', '),
-    greetings: [...card.greetings],
-    description: card.data.description,
-    personality: card.data.personality,
-    scenario: card.data.scenario,
-    systemPrompt: card.data.system_prompt,
-    postHistory: card.data.post_history_instructions,
-    mesExample: card.data.mes_example,
-    creatorNotes: card.data.creator_notes,
-  }
 }
 
 /** Trigger a client-side Blob file download. */
@@ -149,15 +100,6 @@ export function CardsTab({
   }, [cards])
 
   const deferredSearch = useDeferredValue(searchQuery)
-
-  useEffect(() => {
-    if (!wideEditor) return
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setWideEditor(false)
-    }
-    document.addEventListener('keydown', onKeyDown)
-    return () => { document.removeEventListener('keydown', onKeyDown) }
-  }, [wideEditor])
 
   const filteredCards = useMemo(() => {
     const q = deferredSearch.trim().toLowerCase()
@@ -419,209 +361,32 @@ export function CardsTab({
     )
   }
 
-  const renderCardEditorFields = (form: CardForm, twoColumn: boolean): ReactNode => {
-    const basicFields = (
-      <div className={css.section}>
-        <div className={css.sectionTitle}>{t('studio.basicInfo')}</div>
-        {editingCard !== null && (
-          <div className={css.row}>
-            {editingCard.hasAvatar
-              ? (
-                <img
-                  src={`${tavernCardAvatarUrl(editingCard.cardId)}?v=${avatarRevs[editingCard.cardId] ?? 0}`}
-                  alt={editingCard.name}
-                  className={css.avatar}
-                />
-              )
-              : (
-                <div
-                  className={css.avatarFallback}
-                  data-avatar-initial={Array.from(editingCard.name.trim())[0]?.toUpperCase() ?? ''}
-                  aria-hidden="true"
-                />
-              )}
-            <button
-              type="button"
-              className={css.btn}
-              disabled={busy}
-              onClick={() => { avatarInputRef.current?.click() }}
-            >
-              {t('cards.uploadAvatar')}
-            </button>
-          </div>
-        )}
-        <input
-          type="text" className={css.input} value={form.name}
-          onChange={(e) => { setCardField('name', e.target.value) }}
-          aria-label={t('cards.name')} placeholder={t('cards.name')}
-        />
-        <input
-          type="text" className={css.input} value={form.creator}
-          onChange={(e) => { setCardField('creator', e.target.value) }}
-          aria-label={t('cards.creator')} placeholder={t('cards.creator')}
-        />
-        <input
-          type="text" className={css.input} value={form.tags}
-          onChange={(e) => { setCardField('tags', e.target.value) }}
-          aria-label={t('cards.tags')} placeholder={t('cards.tags')}
-        />
-        {form.greetings.map((greeting, index) => (
-          <div key={index} className={css.row}>
-            <textarea
-              className={css.textarea}
-              value={greeting}
-              onChange={(e) => {
-                const value = e.target.value
-                setGreetings(form, form.greetings.map((g, i) => (i === index ? value : g)))
-              }}
-              aria-label={`${t('cards.greetings')} ${index + 1}`}
-              placeholder={t('cards.greetings')}
-            />
-            {form.greetings.length > 1 && (
-              <button
-                type="button"
-                className={css.btn}
-                disabled={busy}
-                onClick={() => { setGreetings(form, form.greetings.filter((_, i) => i !== index)) }}
-              >
-                {t('cards.removeGreeting')}
-              </button>
-            )}
-          </div>
-        ))}
-        <button type="button" className={css.btn} disabled={busy} onClick={() => { setGreetings(form, [...form.greetings, '']) }}>
-          {t('cards.addGreeting')}
-        </button>
-      </div>
-    )
-    const designFields = (
-      <div className={css.section}>
-        <div className={css.sectionTitle}>{t('studio.characterDesign')}</div>
-        <textarea
-          className={css.textarea} value={form.description}
-          onChange={(e) => { setCardField('description', e.target.value) }}
-          aria-label={t('cards.description')} placeholder={t('cards.description')}
-        />
-        <input
-          type="text" className={css.input} value={form.personality}
-          onChange={(e) => { setCardField('personality', e.target.value) }}
-          aria-label={t('cards.personality')} placeholder={t('cards.personality')}
-        />
-        <input
-          type="text" className={css.input} value={form.scenario}
-          onChange={(e) => { setCardField('scenario', e.target.value) }}
-          aria-label={t('cards.scenario')} placeholder={t('cards.scenario')}
-        />
-        <textarea
-          className={css.textarea} value={form.creatorNotes}
-          onChange={(e) => { setCardField('creatorNotes', e.target.value) }}
-          aria-label={t('cards.creatorNotes')} placeholder={t('cards.creatorNotes')}
-        />
-      </div>
-    )
-    const advancedFields = (
-      <details open className={css.detailsDisclosure}>
-        <summary className={css.detailsSummary}>{t('studio.advancedPrompts')}</summary>
-        <textarea
-          className={css.textarea} value={form.systemPrompt}
-          onChange={(e) => { setCardField('systemPrompt', e.target.value) }}
-          aria-label={t('cards.systemPrompt')} placeholder={t('cards.systemPrompt')}
-        />
-        <textarea
-          className={css.textarea} value={form.postHistory}
-          onChange={(e) => { setCardField('postHistory', e.target.value) }}
-          aria-label={t('cards.postHistory')} placeholder={t('cards.postHistory')}
-        />
-        <textarea
-          className={css.textarea} value={form.mesExample}
-          onChange={(e) => { setCardField('mesExample', e.target.value) }}
-          aria-label={t('cards.mesExample')} placeholder={t('cards.mesExample')}
-        />
-      </details>
-    )
-    return twoColumn
-      ? (
-        <div className={css.wideTwoCol}>
-          <div className={css.section}>{basicFields}{advancedFields}</div>
-          {designFields}
-        </div>
-      )
-      : <>{basicFields}{designFields}{advancedFields}</>
-  }
-
-  const editorTitle = creatingNew ? t('cards.createTitle') : t('cards.edit')
-
   return (
     <>
-      {cardForm !== null && (editingCard !== null || creatingNew) && !wideEditor && (
-        <div className={css.section}>
-          <div className={css.row}>
-            <div className={css.sectionTitle}>{editorTitle}</div>
-            {editingCard !== null && renderQuoteButton(editingCard.name, editingCard.cardId)}
-            <button type="button" className={css.btn} disabled={busy} onClick={() => { setWideEditor(true) }}>
-              {t('cards.wideEdit')}
-            </button>
-          </div>
-          {renderCardEditorFields(cardForm, false)}
-          {editingCard !== null && (
-            <CardEmbeddedBookSection
-              cardId={editingCard.cardId}
-              initialEntries={editingCard.worldInfoEntries}
-              busy={busy}
-              onSaved={(updated) => {
-                setEditingCard(updated)
-                formDirtyRef.current = false
-              }}
-              onReload={onReload}
-              onStatus={onStatus}
-              onError={onError}
-              t={t}
-            />
-          )}
-          <div className={css.row}>
-            <button
-              type="button" className={`${css.btn} ${css.btnPrimary}`} disabled={busy}
-              onClick={() => { void saveCard(editingCard, cardForm) }}
-            >
-              {t('cards.saveEdit')}
-            </button>
-            <button type="button" className={css.btn} disabled={busy} onClick={cancelEditCard}>
-              {t('cards.cancelEdit')}
-            </button>
-          </div>
-        </div>
-      )}
-      {cardForm !== null && (editingCard !== null || creatingNew) && wideEditor && (
-        <div className={css.wideBackdrop} role="dialog" aria-modal="true" aria-label={editorTitle}>
-          <div className={css.wideModal}>
-            <div className={css.wideModalHeader}>
-              <div className={css.wideModalTitle}>{editorTitle}</div>
-              <div className={css.row}>
-                {editingCard !== null && renderQuoteButton(editingCard.name, editingCard.cardId)}
-                <button type="button" className={css.btn} onClick={() => { setWideEditor(false) }}>
-                  {t('cards.closeWide')}
-                </button>
-                <button type="button" className={css.btn} onClick={cancelEditCard}>
-                  {t('common.close')}
-                </button>
-              </div>
-            </div>
-            <div className={css.wideModalBody}>
-              {renderCardEditorFields(cardForm, true)}
-            </div>
-            <div className={css.wideModalFooter}>
-              <button type="button" className={css.btn} disabled={busy} onClick={cancelEditCard}>
-                {t('cards.cancelEdit')}
-              </button>
-              <button
-                type="button" className={`${css.btn} ${css.btnPrimary}`} disabled={busy}
-                onClick={() => { void saveCard(editingCard, cardForm) }}
-              >
-                {t('cards.saveEdit')}
-              </button>
-            </div>
-          </div>
-        </div>
+      {cardForm !== null && (editingCard !== null || creatingNew) && (
+        <CardEditorSection
+          editingCard={editingCard}
+          creatingNew={creatingNew}
+          wideEditor={wideEditor}
+          cardForm={cardForm}
+          avatarRevs={avatarRevs}
+          busy={busy}
+          onOpenAvatarPicker={() => { avatarInputRef.current?.click() }}
+          onSetCardField={setCardField}
+          onSetGreetings={setGreetings}
+          onSetWideEditor={setWideEditor}
+          onSave={saveCard}
+          onCancel={cancelEditCard}
+          onEmbeddedBookSaved={(updated) => {
+            setEditingCard(updated)
+            formDirtyRef.current = false
+          }}
+          onReload={onReload}
+          onStatus={onStatus}
+          onError={onError}
+          renderQuoteButton={renderQuoteButton}
+          t={t}
+        />
       )}
       <div className={css.section}>
         <div className={css.row}>

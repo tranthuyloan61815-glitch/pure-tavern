@@ -150,6 +150,12 @@ body[data-ds-dark-theme] {
   --dsh-ui-font-mono: "SF Mono", "JetBrains Mono", "Fira Code", Consolas,
     "Liberation Mono", Menlo, Courier, "PingFang SC", "Microsoft YaHei";
 
+  /* Motion durations */
+  --dsh-ui-motion-fast: 110ms;
+  --dsh-ui-motion-base: 140ms;
+  --dsh-ui-motion-slow: 180ms;
+  --dsh-ui-motion-meter: 260ms;
+
   /* Controlled stacking ladder */
   --dsh-z-base: 0;
   --dsh-z-sticky: 10;
@@ -159,4 +165,21 @@ body[data-ds-dark-theme] {
   --dsh-z-backdrop: 50;
   --dsh-z-modal: 60;
   --dsh-z-toast: 70;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dsh-ui-motion-fast: 0.01ms;
+    --dsh-ui-motion-base: 0.01ms;
+    --dsh-ui-motion-slow: 0.01ms;
+    --dsh-ui-motion-meter: 0.01ms;
+  }
+
+  html {
+    scroll-behavior: auto;
+  }
+
+  [data-tavern-floor-flash='true'] {
+    animation: none !important;
+  }
 }

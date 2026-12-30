@@ -8,7 +8,7 @@ import type {
   TavernWorldInfoBook,
 } from '@deepseek-ai/dsh-tavern-asset-library/types'
 import { tavernApi } from './api.ts'
-import { zh, type TAVERN_UI_NS, type TavernUiKey } from './locales.ts'
+import type { TAVERN_UI_NS, TavernUiKey } from './locales.ts'
 import css from './tavern-ui.module.css'
 
 /** Starting task offered by the Card Workbench modal. */
@@ -86,62 +86,69 @@ function isResourcePrefix(value: string): value is ResourcePrefix {
   return Object.hasOwn(RESOURCE_TAB_BY_PREFIX, value)
 }
 
-const CONFIRM_BEFORE_WRITE = '先给出最小改动方案并等我确认；未经我确认，不要写入或修改任何资产。'
-
 /**
  * 生成卡片工作台首条指令，要求先读资产并在写入前等待确认。
  * @param input - 任务、目标资产及补充要求。
- * @param t - 当前语言的翻译函数；独立调用默认使用中文资产名称。
+ * @param t - 当前语言的翻译函数。
  * @returns 启动卡片工作台时提交的指令。
  */
 export function buildCardWorkbenchPrompt(
   input: CardWorkbenchPromptInput,
-  t: (key: TavernUiKey) => string = key => zh[key],
+  t: PropsLocale<typeof TAVERN_UI_NS>['t'],
 ): string {
   const notes = (input.notes ?? '').trim()
   const targetId = (input.targetId ?? '').trim()
   const targetKind = input.targetKind ?? 'card'
   const targetName = (input.targetName ?? '').trim() || targetId
-  const ref = targetId !== ''
-    ? `${t(ASSET_KIND_LABEL_KEYS[targetKind])}「${targetName}」(id=${targetId})`
-    : ''
+  const confirm = t('cardWorkbench.promptConfirm')
+  const notesSuffix = notes !== '' ? t('cardWorkbench.promptNotes', { notes }) : ''
 
   if (input.task === 'blank') {
-    return [
-      '请先调用 tavern_list_assets 查看资产库里已有的角色卡、剧本、世界书与预设清单，',
-      '并简要说明我们接下来可以做什么。',
-      '先给出最小操作方案并等我确认；未经我确认，不要写入或修改任何资产。',
-      ...(notes !== '' ? [`补充要求：「${notes}」`] : []),
-    ].join('')
+    return `${t('cardWorkbench.promptBlankIntro')}${t('cardWorkbench.promptBlankConfirm')}${notesSuffix}`
   }
 
   if (input.task === 'edit-card') {
+    const kindLabel = t(ASSET_KIND_LABEL_KEYS['card'])
     const detail = targetId !== ''
-      ? `请调用 tavern_list_assets（detailKind="card", id="${targetId}"）读取${ref}的完整设定与开场白，`
-      : '请先调用 tavern_list_assets 列出可用角色卡，并让我选择要修改的目标，'
+      ? `${t('cardWorkbench.promptCallRead', { detailKind: 'card', targetId })}${t('cardWorkbench.promptEditCardRead', {
+        targetKind: kindLabel,
+        targetName,
+        targetId,
+      })}`
+      : t('cardWorkbench.promptEditCardList')
     const action = notes !== ''
-      ? `按以下要求进行最小定向修订：「${notes}」，保留未提及字段不变。`
-      : '先总结现有结构与可改进点，并询问我想修改哪些字段。'
-    return `${detail}${action}${CONFIRM_BEFORE_WRITE}`
+      ? t('cardWorkbench.promptEditCardNotes', { notes })
+      : t('cardWorkbench.promptEditCardExplore')
+    return `${detail}${action}${confirm}`
   }
 
   if (input.task === 'from-script') {
+    const kindLabel = t(ASSET_KIND_LABEL_KEYS['script'])
     const detail = targetId !== ''
-      ? `请调用 tavern_list_assets（detailKind="script", id="${targetId}"）分批读取${ref}的正文，`
-      : '请先调用 tavern_list_assets 列出可用剧本，并让我选择参考剧本，'
+      ? `${t('cardWorkbench.promptCallRead', { detailKind: 'script', targetId })}${t('cardWorkbench.promptFromScriptRead', {
+        targetKind: kindLabel,
+        targetName,
+        targetId,
+      })}`
+      : t('cardWorkbench.promptFromScriptList')
     const action = notes !== ''
-      ? `按以下要求抽取人物与设定并规划最小建卡方案：「${notes}」。`
-      : '分批抽取人物、关系与设定，先给出拟建人物卡清单与最小建卡方案。'
-    return `${detail}${action}${CONFIRM_BEFORE_WRITE}${notes !== '' ? `\n补充要求：「${notes}」` : ''}`
+      ? t('cardWorkbench.promptFromScriptNotes', { notes })
+      : t('cardWorkbench.promptFromScriptExplore')
+    return `${detail}${action}${confirm}${notesSuffix !== '' ? `\n${notesSuffix}` : ''}`
   }
 
+  const kindLabel = t(ASSET_KIND_LABEL_KEYS[targetKind])
   const detail = targetId !== ''
-    ? `请调用 tavern_list_assets（detailKind="${targetKind}", id="${targetId}"）读取${ref}的现有内容，`
-    : '请先调用 tavern_list_assets 列出可修改的剧本、世界书与预设，并让我选择目标，'
+    ? `${t('cardWorkbench.promptCallRead', { detailKind: targetKind, targetId })}${t('cardWorkbench.promptEditResRead', {
+      targetKind: kindLabel,
+      targetName,
+      targetId,
+    })}`
+    : t('cardWorkbench.promptEditResList')
   const action = notes !== ''
-    ? `按以下要求进行最小定向增删改：「${notes}」，保留未提及条目不变。`
-    : '先总结现有条目与可改进点，并询问我想修改哪些内容。'
-  return `${detail}${action}${CONFIRM_BEFORE_WRITE}${notes !== '' ? `\n补充要求：「${notes}」` : ''}`
+    ? t('cardWorkbench.promptEditResNotes', { notes })
+    : t('cardWorkbench.promptEditResExplore')
+  return `${detail}${action}${confirm}${notesSuffix !== '' ? `\n${notesSuffix}` : ''}`
 }
 
 /** Resolve a grouped resource option value into its Studio tab and resource id. */
@@ -283,8 +290,7 @@ export function TavernCardWorkbenchModal({
         <div className={css.statusLine}>{t('cardWorkbench.subtitle')}</div>
 
         <div
-          className={css.workbenchSkillGrid}
-          style={{ gridTemplateColumns: 'repeat(2, minmax(0, 1fr))' }}
+          className={`${css.workbenchSkillGrid} ${css.workbenchSkillGridTwoCol}`}
           role="radiogroup"
           aria-label={t('cardWorkbench.title')}
         >

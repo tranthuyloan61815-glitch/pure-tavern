@@ -252,7 +252,10 @@ export const TavernBookmarksSection = memo(function TavernBookmarksSection({
       setNotice(t('bookmarks.floorNotVisible'))
       return
     }
-    el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    const prefersReducedMotion = typeof window !== 'undefined'
+      && typeof window.matchMedia === 'function'
+      && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    el.scrollIntoView({ behavior: prefersReducedMotion ? 'auto' : 'smooth', block: 'center' })
     el.setAttribute('data-tavern-floor-flash', 'true')
     if (flashTimerRef.current !== null) clearTimeout(flashTimerRef.current)
     flashTimerRef.current = setTimeout(() => {

@@ -47,7 +47,10 @@
   color: var(--dsh-ui-text, var(--dsw-alias-label-primary));
   text-align: start;
   cursor: pointer;
-  transition: border-color 140ms ease, background 140ms ease, transform 140ms ease;
+  transition:
+    border-color var(--dsh-ui-motion-base, 140ms) ease,
+    background var(--dsh-ui-motion-base, 140ms) ease,
+    transform var(--dsh-ui-motion-base, 140ms) ease;
 }
 
 .rightGuideCard:hover {
@@ -126,4 +129,13 @@
   color: var(--dsh-ui-text-muted, var(--dsw-alias-label-secondary));
   cursor: pointer;
   user-select: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rightGuideCard {
+    transition: none;
+  }
+  .rightGuideCard:hover {
+    transform: none;
+  }
 }

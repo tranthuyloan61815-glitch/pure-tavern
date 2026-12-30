@@ -116,7 +116,7 @@ export function apiSessionSubagentOwnershipError(sessionId: SessionId): ApiSessi
 export class ApiSessionAgentController {
   private readonly resumes = new Map<SessionId, Promise<Agent>>()
   private readonly handles = new Map<SessionId, AgentHandle>()
-  private readonly claims = new Map<SessionId, Promise<void>>()
+  private readonly mutations = new Map<SessionId, Promise<void>>()
   private readonly imageAdmissionChains = new WeakMap<Agent, Promise<void>>()
 
   /** @param ctx - Host context carrying Agent, model, persistence, and Typert services. */
@@ -234,7 +234,7 @@ export class ApiSessionAgentController {
   async createSession(request: ApiSessionCreateRequest): Promise<ApiSessionCreated> {
     const named = request.sessionId
     if (named === undefined) return this.created(await this.createMinted(request.cwd, await this.composeAgent(request.agentPreset)))
-    return this.inOrder(named, async () => this.created(await this.claim(named, request)))
+    return this.serializeSessionMutation(named, async () => this.created(await this.claim(named, request)))
   }
 
   /**
@@ -324,14 +324,20 @@ export class ApiSessionAgentController {
     return handle.agent
   }
 
-  private async inOrder<Value>(sessionId: SessionId, operation: () => Promise<Value>): Promise<Value> {
-    const result = (this.claims.get(sessionId) ?? Promise.resolve()).then(operation)
+  /**
+   * 同一标识的认领和回溯按序执行，前一项失败不阻塞后续操作。
+   * @param sessionId - 操作针对的会话。
+   * @param operation - 从读取活跃状态到完成恢复的完整操作。
+   * @returns 当前操作的结果。
+   */
+  async serializeSessionMutation<Value>(sessionId: SessionId, operation: () => Promise<Value>): Promise<Value> {
+    const result = (this.mutations.get(sessionId) ?? Promise.resolve()).then(operation)
     const settled = result.then(() => undefined, () => undefined)
-    this.claims.set(sessionId, settled)
+    this.mutations.set(sessionId, settled)
     try {
       return await result
     } finally {
-      if (this.claims.get(sessionId) === settled) this.claims.delete(sessionId)
+      if (this.mutations.get(sessionId) === settled) this.mutations.delete(sessionId)
     }
   }
 
@@ -434,6 +440,19 @@ export class ApiSessionAgentController {
     const handle = this.handles.get(sessionId)
     this.handles.delete(sessionId)
     if (handle !== undefined) await handle.dispose()
+  }
+
+  /** 回收挂接失败的新会话，保留并发请求已使用的会话。
+   * @param agent - 创建请求持有的原始实例。
+   */
+  async discardBlankAgent(agent: Agent): Promise<void> {
+    if (this.handles.get(agent.id)?.agent === agent && agent.status === 'idle' && this.isBlank(agent.session)) {
+      await this.disposeAgent(agent.id)
+      // 关闭写句柄可能已将空会话头落盘。持久化接口不删除已提交的日志，归档可避免它再次出现在普通列表。
+      if (await this.ctx.get('sessionPersistence')?.stat(agent.id) !== undefined && this.ctx.agents.get(agent.id) === undefined) {
+        await this.ctx.workspaceRegistry.archiveSession(agent.id)
+      }
+    }
   }
 
   /** Whether no turn or tavern card/greeting has started, by the predicate the preset registry's `select` enforces. */

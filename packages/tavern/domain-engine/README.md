@@ -65,6 +65,7 @@ Roleplay sessions run under the `standard` preset or no preset and receive only 
 | [`src/preset-engine.ts`](src/preset-engine.ts) | Preset slot compilation, sampling overrides, World Info merge, narrative damper |
 | [`src/regex-engine.ts`](src/regex-engine.ts) | SillyTavern regex script execution by placement with ReDoS catastrophic-backtracking guard |
 | [`src/macro-slash.ts`](src/macro-slash.ts) | Template scanning, scoped `{{if}}` resolution, expansion order, and STscript commands (including `/an` and group commands) |
+| [`src/macro-templates.ts`](src/macro-templates.ts) | Evaluates scoped `{{if}}` blocks and Mini-EJS expressions without executing template code (extracted from `macro-slash.ts`) |
 | [`src/macro-registry.ts`](src/macro-registry.ts) | One handler per macro, variable-shorthand expressions, dice, and comparison |
 | [`src/st-template.ts`](src/st-template.ts) | Sandboxed display-layer ST template engine (`{{#when}}`, `{{#each}}`, deterministic dice, prototype-pollution guards) |
 | [`src/sandbox-eval.ts`](src/sandbox-eval.ts) | Read-only macro / ST template / regex / HTML sanitization sandbox evaluator |
@@ -82,8 +83,11 @@ Roleplay sessions run under the `standard` preset or no preset and receive only 
 | [`src/background-runner.ts`](src/background-runner.ts) | Single-pass aftermath (MVU/posture/cast/candidates), auto-seeded cast discovery, early chapter summaries, and configurable World Info prescreening |
 | [`src/background-helpers.ts`](src/background-helpers.ts) | Background LLM minimum-reasoning resolution, cast update/discovery helpers, and cached transcript extraction (extracted from `background-runner.ts`) |
 | [`src/http-routes.ts`](src/http-routes.ts) | Checks owner access and sends `/api/tavern/*` requests to [route handlers](src/routes/) |
+| [`src/routes/asset-cards.ts`](src/routes/asset-cards.ts) | Character card create, import, edit, and export route handlers |
+| [`src/routes/session-story.ts`](src/routes/session-story.ts) | Session story export, history search, background task, and diagnostic route handlers |
 | [`src/routes/preset-input.ts`](src/routes/preset-input.ts) | Reads preset prompts, sampling parameters, and World Info settings |
 | [`src/creator-tools.ts`](src/creator-tools.ts) | Scenario & card authoring tool set (with `src/creator-tools-helpers.ts`) |
+| [`src/creator-tools-authoring.ts`](src/creator-tools-authoring.ts) | Six asset-writing tools for cards, World Info books, regex rules, story scripts, writing skills, and original restore (extracted from `creator-tools.ts`) |
 | [`src/history-recall-tools.ts`](src/history-recall-tools.ts) | Read-only history floor and state recall tool set |
 | [`src/preset-ids.ts`](src/preset-ids.ts) | Shared `scenario-creator` Agent Preset id |
 

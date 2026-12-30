@@ -8,7 +8,6 @@ const K1 = 1.5
 const B = 0.75
 const SNIPPET_WINDOW = 240
 const MAX_CACHE_ENTRIES = 64
-const FNV_PRIME = 0x01000193
 
 const STOPWORDS = new Set([
   'the', 'and', 'for', 'with', 'that', 'this', 'from',
@@ -104,19 +103,21 @@ function buildSnippet(text: string, matchedTerms: readonly string[]): string {
 /** Okapi BM25 index over a fixed set of story floors. */
 export class TavernHistoryBm25Index {
   private readonly docs: readonly IndexedDocument[]
-  private readonly idf: ReadonlyMap<string, number>
+  private readonly df: ReadonlyMap<string, number>
+  private readonly totalLength: number
   private readonly avgDocLength: number
   private readonly maxDocFloor: number
 
   /**
-   * Precompute term frequencies, document lengths, average length, and IDF.
-   * @param docs - Story floors to index.
+   * 复用前缀的分词结果，追加时保留旧索引的独立统计。
+   * @param docs - 本次新增的楼层；没有前缀时为全部楼层。
+   * @param prefix - 位于新增楼层之前的完整索引。
    */
-  constructor(docs: readonly Bm25FloorDocument[]) {
-    const df = new Map<string, number>()
-    const indexed: IndexedDocument[] = []
-    let totalLength = 0
-    let maxDocFloor = 0
+  constructor(docs: readonly Bm25FloorDocument[], prefix?: TavernHistoryBm25Index) {
+    const df = new Map(prefix?.df)
+    const indexed = prefix?.docs.slice() ?? []
+    let totalLength = prefix?.totalLength ?? 0
+    let maxDocFloor = prefix?.maxDocFloor ?? 0
     for (const doc of docs) {
       const terms = tokenizeForBm25(doc.text)
       const tf = new Map<string, number>()
@@ -127,12 +128,9 @@ export class TavernHistoryBm25Index {
       if (doc.floor > maxDocFloor) maxDocFloor = doc.floor
     }
     const n = indexed.length
-    const idf = new Map<string, number>()
-    for (const [term, count] of df) {
-      idf.set(term, Math.log(1 + (n - count + 0.5) / (count + 0.5)))
-    }
     this.docs = indexed
-    this.idf = idf
+    this.df = df
+    this.totalLength = totalLength
     this.avgDocLength = n > 0 ? totalLength / n : 0
     this.maxDocFloor = maxDocFloor
   }
@@ -143,8 +141,13 @@ export class TavernHistoryBm25Index {
    * @returns Matching hits sorted by descending score and descending floor.
    */
   search(opts: Bm25SearchOptions): Bm25SearchHit[] {
-    const queryTerms = [...new Set(tokenizeForBm25(opts.query))]
-    if (queryTerms.length === 0 || this.docs.length === 0) return []
+    // 追加会改变所有词的逆文档频率，只按当前语料规模计算本次查询涉及的词。
+    const weights = new Map<string, number>()
+    for (const term of new Set(tokenizeForBm25(opts.query))) {
+      const count = this.df.get(term)
+      if (count !== undefined) weights.set(term, Math.log(1 + (this.docs.length - count + 0.5) / (count + 0.5)))
+    }
+    if (weights.size === 0) return []
     const limit = Math.min(20, Math.max(1, Math.floor(opts.limit ?? 6)))
     const recencyBoost = opts.recencyBoost ?? 0
     const hits: Bm25SearchHit[] = []
@@ -156,10 +159,9 @@ export class TavernHistoryBm25Index {
       if (opts.excludeFloors?.has(doc.floor) === true) continue
       let score = 0
       const matchedTerms: string[] = []
-      for (const term of queryTerms) {
+      for (const [term, idf] of weights) {
         const freq = tf.get(term)
         if (freq === undefined || freq === 0) continue
-        const idf = this.idf.get(term) ?? 0
         if (this.avgDocLength > 0) {
           score += idf * (freq * (K1 + 1)) / (freq + K1 * (1 - B + B * length / this.avgDocLength))
         }
@@ -202,31 +204,20 @@ function sessionCacheSlot(cacheKey: string): string | null {
   return parts.slice(0, -2).join(':')
 }
 
-// 回滚后序号和楼层数可能复用。按楼层顺序把元数据与正文一起计入指纹。
-function fingerprint(docs: readonly Bm25FloorDocument[]): number {
-  let hash = 0x811c9dc5 ^ docs.length
-  for (const { seq, floor, role, text } of docs) {
-    hash = Math.imul(hash ^ seq, FNV_PRIME)
-    hash = Math.imul(hash ^ floor, FNV_PRIME)
-    hash = Math.imul(hash ^ (role === 'user' ? 1 : 0), FNV_PRIME)
-    hash = Math.imul(hash ^ text.length, FNV_PRIME)
-    // 每次混入两个 UTF-16 码元，奇数长度的末尾单独处理。
-    let i = 0
-    for (; i + 1 < text.length; i += 2) {
-      const pair = text.charCodeAt(i) | (text.charCodeAt(i + 1) << 16)
-      hash = Math.imul(hash ^ pair, FNV_PRIME)
-    }
-    if (i < text.length) hash = Math.imul(hash ^ text.charCodeAt(i), FNV_PRIME)
-  }
-  return hash
+// 回滚可复用序号、长度甚至尾楼。逐楼比较独立快照，不能用指纹或末尾相同代替正文相同。
+function matchesPrefix(previous: readonly Bm25FloorDocument[], docs: readonly Bm25FloorDocument[]): boolean {
+  return previous.length <= docs.length && previous.every((prev, i) => {
+    const doc = docs[i]
+    return doc?.seq === prev.seq && doc.floor === prev.floor && doc.role === prev.role && doc.text === prev.text
+  })
 }
 
 /**
- * 只复用版本和楼层内容都相同的索引；每个会话槽位仅保留最近的版本。
+ * 同版本精确命中时复用索引；跨版本仅当旧楼层是当前历史的完整前缀时增量追加。
  * @param cacheKey - 调用方提供的版本键，如 `${sessionId}:${latestSeq}:${docs.length}`。
  * @param docs - 按剧情顺序排列的楼层。
  * @param slot - 显式槽位；省略时从版本键推导，无法推导时按完整键缓存。
- * @returns 命中的索引或基于当前楼层重建的索引。
+ * @returns 对应当前全部楼层的索引，每个会话槽位仅保留最近的版本。
  */
 export function getOrBuildBm25Index(
   cacheKey: string,
@@ -234,21 +225,18 @@ export function getOrBuildBm25Index(
   slot: string | null = sessionCacheSlot(cacheKey),
 ): TavernHistoryBm25Index {
   const key = slot === null ? `key:${cacheKey}` : `slot:${slot}`
-  const version = `${cacheKey}#${String(fingerprint(docs))}`
   const cached = indexCache.get(key)
-  // 指纹相同时核对快照，避免碰撞导致已删除的剧情重新出现在结果里。
-  if (cached?.version === version && cached.docs.length === docs.length && docs.every((doc, i) => {
-    const prev = cached.docs[i]
-    return prev?.seq === doc.seq && prev.floor === doc.floor && prev.role === doc.role && prev.text === doc.text
-  })) {
+  const prefix = cached && matchesPrefix(cached.docs, docs) ? cached : undefined
+  if (prefix?.version === cacheKey && prefix.docs.length === docs.length) {
     indexCache.delete(key)
-    indexCache.set(key, cached)
-    return cached.index
+    indexCache.set(key, prefix)
+    return prefix.index
   }
-  const snapshot = docs.map(({ seq, floor, role, text }) => ({ seq, floor, role, text }))
-  const index = new TavernHistoryBm25Index(snapshot)
+  const suffix = docs.slice(prefix?.docs.length ?? 0).map(({ seq, floor, role, text }) => ({ seq, floor, role, text }))
+  const index = new TavernHistoryBm25Index(suffix, prefix?.index)
+  const snapshot = prefix ? prefix.docs.concat(suffix) : suffix
   indexCache.delete(key)
-  indexCache.set(key, { version, docs: snapshot, index })
+  indexCache.set(key, { version: cacheKey, docs: snapshot, index })
   while (indexCache.size > MAX_CACHE_ENTRIES) {
     const oldest = indexCache.keys().next()
     if (oldest.done === true) break

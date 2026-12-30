@@ -18,7 +18,7 @@ import {
   TavernCardWorkbenchOverlay,
   type CardWorkbenchLaunchFocus,
 } from '../src/client/TavernCardWorkbenchModal.tsx'
-import { en, zh } from '../src/client/locales.ts'
+import { de, en, es, fr, ja, pt, ru, zh } from '../src/client/locales.ts'
 
 afterEach(() => {
   cleanup()
@@ -115,14 +115,46 @@ describe('buildCardWorkbenchPrompt', () => {
     ['preset', 'Preset'],
   ] as const)('使用当前语言标注 %s，并保留工具参数原值', (targetKind, label) => {
     const prompt = buildCardWorkbenchPrompt({ task: 'edit-resource', targetKind, targetId: 'item' }, makeTranslate(en))
-    expect(prompt).toContain(`${label}「item」`)
+    expect(prompt).toContain(`${label} "item"`)
     expect(prompt).toContain(`detailKind="${targetKind}"`)
+    expect(prompt).not.toMatch(/[\u4e00-\u9fff\u300c\u300d]/u)
+  })
+
+  it.each([
+    ['en', en],
+    ['de', de],
+    ['es', es],
+    ['fr', fr],
+    ['pt', pt],
+    ['ru', ru],
+  ] as const)('non-CJK locale %s produces coherent prompts without CJK characters', (_code, dict) => {
+    const translate = makeTranslate(dict)
+    for (const task of ['edit-card', 'from-script', 'edit-resource', 'blank'] as const) {
+      const prompt = buildCardWorkbenchPrompt(
+        { task, targetKind: 'worldbook', targetId: 'wb-1', targetName: 'Manor Lore', notes: 'keep tone calm' },
+        translate,
+      )
+      expect(prompt).toContain('tavern_list_assets')
+      expect(prompt).toContain('keep tone calm')
+      expect(prompt).not.toMatch(/[\u4e00-\u9fff\u300c\u300d]/u)
+    }
+  })
+
+  it('ja locale produces Japanese prompt with localized asset label', () => {
+    const prompt = buildCardWorkbenchPrompt(
+      { task: 'edit-resource', targetKind: 'worldbook', targetId: 'wb-1', targetName: '屋敷設定', notes: '簡潔に' },
+      makeTranslate(ja),
+    )
+    expect(prompt).toContain('ワールドブック「屋敷設定」')
+    expect(prompt).toContain('detailKind="worldbook"')
+    expect(prompt).toContain('呼び出し')
+    expect(prompt).toContain('簡潔に')
   })
 
   it('asks the Agent to read the target via tavern_list_assets and wait for confirmation', () => {
     const prompt = buildCardWorkbenchPrompt({
       task: 'edit-card', targetKind: 'card', targetId: 'card-1', targetName: '伊丽丝', notes: '语气更克制',
-    })
+    }, t)
     expect(prompt).toContain('tavern_list_assets')
     expect(prompt).toContain('card-1')
     expect(prompt).toContain('最小')

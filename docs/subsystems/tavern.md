@@ -8,7 +8,7 @@ Source: [`packages/tavern/domain-engine/src/index.ts`](../../packages/tavern/dom
 
 ## Session events
 
-Pure Tavern owns twelve `tavern/*` event types in `SessionEventMap`, declared in [`packages/core/session/src/types.ts`](../../packages/core/session/src/types.ts). One of them, `tavern/greeting`, is a surface event: it embeds an assistant message directly and never cites `sourceEventSeqs`.
+Pure Tavern owns fourteen `tavern/*` event types in `SessionEventMap`, declared in [`packages/core/session/src/types.ts`](../../packages/core/session/src/types.ts). One of them, `tavern/greeting`, is a surface event: it embeds an assistant message directly and never cites `sourceEventSeqs`.
 
 | Event | Payload | Written by |
 |---|---|---|
@@ -24,6 +24,8 @@ Pure Tavern owns twelve `tavern/*` event types in `SessionEventMap`, declared in
 | `tavern/posture-updated` | target floor, summary, character postures | background settlement |
 | `tavern/background-status` | target floor, task, status, error | background task start, completion, and failure |
 | `tavern/settings-updated` | behavior toggles, injection mode and switches, background model | `PATCH /api/tavern/sessions/:id/settings` |
+| `tavern/world-timed-state` | turn, per-entry sticky/cooldown deadline turns, timestamp | `agent/assemble-request` (`onTimedState` callback) |
+| `tavern/floor-speaker` | target floor, swipe index, speaker card id, speaker card name snapshot | `agent/turn-stopping` (group chat speaker tracking) |
 
 Three of these carry a [message projection](../../packages/core/session/src/tavern-projections.ts): `tavern/swipe-added`, `tavern/swipe-selected`, and `tavern/message-edited` rewrite an existing floor's model-visible message without changing its sequence position. A projection throws when its decision does not fit the history — a negative swipe index, a target absent from the surface, a floor type that cannot carry a swipe, or a message whose role disagrees with the target floor.
 

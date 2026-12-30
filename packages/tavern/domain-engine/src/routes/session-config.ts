@@ -24,7 +24,13 @@ async function readConfigUpdate({ ctx, req, res }: TavernRouteContext, sessionId
     sendJson(res, 404, { error: 'SESSION_NOT_FOUND' })
     return null
   }
-  return readBoundedJson(req, res)
+  const body = await readBoundedJson(req, res)
+  if (body === null) return null
+  if (ctx.sessions.get(sessionId) === undefined) {
+    sendJson(res, 404, { error: 'SESSION_NOT_FOUND' })
+    return null
+  }
+  return body
 }
 
 /**
@@ -55,6 +61,10 @@ export async function handleSessionConfigRoutes(
     }
     const body = await readBoundedJson(req, res)
     if (body === null) return true
+    if (ctx.sessions.get(sessionId) === undefined) {
+      sendJson(res, 404, { error: 'SESSION_NOT_FOUND' })
+      return true
+    }
     const cursorIndex = asOptionalNumber(body['cursorIndex'])
     if (cursorIndex === undefined || !Number.isInteger(cursorIndex) || cursorIndex < 0) {
       sendJson(res, 400, { code: 'BAD_REQUEST', error: 'cursorIndex 必须是从零开始的整数。' })
@@ -64,6 +74,10 @@ export async function handleSessionConfigRoutes(
     if (script === null) { sendJson(res, 404, { error: 'SCRIPT_NOT_FOUND' }); return true }
     if (cursorIndex >= script.chunks.length) {
       sendJson(res, 400, { code: 'BAD_REQUEST', error: 'cursorIndex 超出剧本分幕范围。' })
+      return true
+    }
+    if (ctx.sessions.get(sessionId) === undefined) {
+      sendJson(res, 404, { error: 'SESSION_NOT_FOUND' })
       return true
     }
     const saved = await assetStore.setSessionScriptCursor(sessionId, script.id, cursorIndex)
@@ -76,6 +90,8 @@ export async function handleSessionConfigRoutes(
     if (session === undefined) { sendJson(res, 404, { error: 'SESSION_NOT_FOUND' }); return true }
     const body = await readBoundedJson(req, res)
     if (body === null) return true
+    const liveSession = ctx.sessions.get(sessionId)
+    if (liveSession === undefined) { sendJson(res, 404, { error: 'SESSION_NOT_FOUND' }); return true }
     const readMvuInjectMode = (v: unknown): 'summary' | 'display-only' | undefined =>
       v === 'summary' || v === 'display-only' ? v : undefined
     const readPromptMode = (v: unknown): 'full' | 'high-freedom' | 'minimal' | undefined =>
@@ -114,7 +130,7 @@ export async function handleSessionConfigRoutes(
     const injectGuides = asOptionalBoolean(body['injectGuides'])
     const injectWritingSkills = asOptionalBoolean(body['injectWritingSkills'])
     const backgroundModel = readBackgroundModel(body['backgroundModel'])
-    session.append('tavern/settings-updated', {
+    liveSession.append('tavern/settings-updated', {
       ...(autoCandidates !== undefined ? { autoCandidates } : {}),
       ...(mvuInjectMode !== undefined ? { mvuInjectMode } : {}),
       ...(promptMode !== undefined ? { promptMode } : {}),
@@ -127,7 +143,7 @@ export async function handleSessionConfigRoutes(
       updatedAt: Date.now(),
     })
     // oxlint-disable-next-line typescript/no-deprecated -- 返回更新后的完整设置快照
-    sendJson(res, 200, { settings: resolveSessionSettings(session.snapshotEvents()) })
+    sendJson(res, 200, { settings: resolveSessionSettings(liveSession.snapshotEvents()) })
     return true
   }
 
@@ -295,6 +311,15 @@ export async function handleSessionConfigRoutes(
       const rawMuted = asOptionalStringArray(body['mutedCardIds'])
       const rawTalk = talkReader(body['talkativenessByCardId'])
       const rawNext = body['nextSpeakerCardId']
+      let cards: NonNullable<Awaited<ReturnType<typeof assetStore.getCard>>>[] = []
+      if (rawMembers !== undefined && rawMembers.length > 0) {
+        const foundCards = await Promise.all(rawMembers.map(id => assetStore.getCard(id)))
+        cards = foundCards.filter((card): card is NonNullable<typeof card> => card !== null)
+      }
+      if (ctx.sessions.get(sessionId) === undefined) {
+        sendJson(res, 404, { error: 'SESSION_NOT_FOUND' })
+        return true
+      }
       const updated = await assetStore.updateSessionConfig(sessionId, {
         groupConfig: {
           ...(typeof body['enabled'] === 'boolean' ? { enabled: body['enabled'] } : {}),
@@ -306,11 +331,7 @@ export async function handleSessionConfigRoutes(
           ...(rawNext === null || typeof rawNext === 'string' ? { nextSpeakerCardId: rawNext } : {}),
         },
       })
-      if (rawMembers !== undefined && rawMembers.length > 0) {
-        const foundCards = await Promise.all(rawMembers.map(id => assetStore.getCard(id)))
-        const cards = foundCards.filter((card): card is NonNullable<typeof card> => card !== null)
-        if (cards.length > 0) await ensureCardsSeededInCast(assetStore, sessionId, cards)
-      }
+      if (cards.length > 0) await ensureCardsSeededInCast(assetStore, sessionId, cards)
       sendJson(res, 200, { group: updated.groupConfig })
       return true
     }

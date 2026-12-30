@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os'
 import { delimiter, dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { checkPnpm } from './pnpm-smoke.mjs'
+import { checkTavernRuntimePayload } from './tavern-runtime-payload.mjs'
 
 const runtime = process.argv[2]
 assert.ok(runtime, 'Pass the filtered resources/dsh directory')
@@ -132,6 +133,7 @@ function checkHtml() {
   assert.match(markdown, /\| x\s+\| 7\s+\|/u)
 }
 
+let tavern
 try {
   const builtin = requireRuntime('node-addon-require-builtin')
   assert.equal(typeof builtin.requireBuiltin('internal/modules/esm/loader').getOrInitializeCascadedLoader, 'function')
@@ -147,6 +149,8 @@ try {
   await checkPty()
   console.error('runtime payload: search')
   await checkSearch()
+  console.error('桌面运行时：检查酒馆包、语言文件、智能体预设和客户端样式')
+  tavern = await checkTavernRuntimePayload(root, descriptor)
   console.error('runtime payload: checks complete; awaiting process exit')
 } finally {
   // This private tree contains only fixture files; Windows may release handles after terminal exit.
@@ -155,6 +159,17 @@ try {
 
 // Natural event-loop drain includes node-pty's worker and console-list helper teardown.
 process.once('beforeExit', () => {
-  console.log(JSON.stringify({ node: process.versions.node, platform: process.platform, arch: process.arch,
-    koffi: true, sharp: true, html: true, pty: true, pnpm: true, grep: true, glob: true }))
+  console.log(JSON.stringify({
+    node: process.versions.node,
+    platform: process.platform,
+    arch: process.arch,
+    koffi: true,
+    sharp: true,
+    html: true,
+    pty: true,
+    pnpm: true,
+    grep: true,
+    glob: true,
+    ...tavern,
+  }))
 })

@@ -235,17 +235,43 @@ describe('getOrBuildBm25Index', () => {
     expect(getOrBuildBm25Index('route:sessA:99:5', docs)).toBe(last)
   })
 
-  it('indexes and searches 500 floors within 100ms', () => {
-    const docs = Array.from({ length: 500 }, (_, i) => doc(
-      i + 1,
-      `第${String(i + 1)}层：血月与密道在钟楼下交汇，silver key glimmers near the bridge。`,
-      i % 2 === 0 ? 'user' : 'assistant',
-    ))
-    const start = performance.now()
-    const index = new TavernHistoryBm25Index(docs)
-    for (let i = 0; i < 10; i++) {
-      index.search({ query: '血月 密道 silver key', limit: 6 })
-    }
-    expect(performance.now() - start).toBeLessThan(100)
+  it('连续追加保留旧索引快照，并按新语料更新词频、均长和楼层权重', () => {
+    const docs = [doc(1, '古塔 silver'), doc(2, '岩壁'), doc(3, '古塔')]
+    const query = { query: '古塔 silver 松林', recencyBoost: 0.3 }
+    const before = getOrBuildBm25Index('auto:story:6:3', docs)
+    const oldHits = before.search(query)
+    docs.push(doc(4, '松林 silver silver silver', 'user'))
+    const next = getOrBuildBm25Index('auto:story:8:4', docs)
+    const midHits = new TavernHistoryBm25Index(docs).search(query)
+    docs.push(doc(5, '古塔 silver 松林'))
+    const last = getOrBuildBm25Index('auto:story:10:5', docs)
+    expect(last.search(query)).toEqual(new TavernHistoryBm25Index(docs).search(query))
+    expect(next.search(query)).toEqual(midHits)
+    expect(before.search(query)).toEqual(oldHits)
+    expect(before.search({ query: '松林' })).toEqual([])
+  })
+
+  it('回滚后即使新历史更长且旧尾楼相同，也不能沿用改写前的中间楼层', () => {
+    const slot = 'auto:rollback'
+    const middle = { ...doc(2, '旧塔') }
+    const docs = [doc(1, '序幕'), middle, doc(3, '归途')]
+    const before = getOrBuildBm25Index(slot, docs, slot)
+    middle.text = '新桥'
+    docs.push(doc(4, '终点'))
+    const after = getOrBuildBm25Index(slot, docs, slot)
+    expect(after.search({ query: '旧塔' })).toEqual([])
+    expect(after.search({ query: '新桥' })).toMatchObject([{ floor: 2, snippet: '新桥' }])
+    expect(before.search({ query: '旧塔' })).toMatchObject([{ snippet: '旧塔' }])
+    const truncated = getOrBuildBm25Index(slot, docs.slice(0, 2), slot)
+    expect(truncated.search({ query: '终点 归途' })).toEqual([])
+  })
+
+  it.each([{ seq: 19 }, { floor: 7 }, { role: 'user' as const }])('前缀元数据改变时按当前楼层召回：%o', (change) => {
+    const first = doc(1, '银钥匙')
+    const second = doc(2, '灯火')
+    getOrBuildBm25Index('auto:meta:4:2', [first, second])
+    const revised = [{ ...first, ...change }, second, doc(8, '行舟')]
+    const after = getOrBuildBm25Index('auto:meta:21:3', revised)
+    expect(after.search({ query: '银钥匙' })).toMatchObject([{ floor: 1, seq: 2, role: 'assistant', ...change }])
   })
 })

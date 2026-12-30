@@ -18,6 +18,7 @@ import {
   materializeAppendBatch,
   SessionAlreadyOwnedError,
   SessionHandleClosedError,
+  SessionOwnershipLostError,
   SessionPersistenceNotFoundError,
   SessionPersistenceRevision,
   SessionReadOnlyError,
@@ -39,19 +40,28 @@ import type { SessionWriteLease } from './lease.ts'
 /** Maximum intentional wait before a routed live session batch starts writing. */
 export const LIVE_WRITE_BATCH_MAX_DELAY_MS = 200
 
+/** 待原子发布的残尾修复：从有效前缀字节偏移起补回已恢复记录与新批次。 */
+export interface TornTailRepair {
+  readonly truncateTo: number
+  readonly recoveredTail: readonly SessionEvent[]
+}
+
 /** The file-storage primitives the handle drives on its owning service. */
 export interface JsonlHandleStorage {
-  /** Append encoded lines; `isMaterialized` selects create-vs-extend publication. */
+  /** Append encoded lines; `isMaterialized` selects create-vs-extend publication, `repair` atomically replaces a torn tail. */
   persistBatch(
     header: SessionHeader,
     events: readonly SessionEvent[],
     isMaterialized: boolean,
     inheritedEventCount: SessionLogOffset,
+    repair?: TornTailRepair,
   ): Promise<void>
   /** Materialize the header-only artifact for an explicitly flushed empty session. */
   persistHeader(header: SessionHeader, inheritedEventCount: SessionLogOffset): Promise<void>
   /** Truncate a torn physical tail before the first new append lands. */
   truncateTornTail(header: SessionHeader, truncateTo: number): Promise<void>
+  /** 持锁时读取目标日志头，确认追加或尾部修复仍使用同一代游标。 */
+  readWriteGeneration(header: SessionHeader): Promise<number>
   /** Resolve the current-generation artifact path, or `undefined` when absent. */
   resolveCurrentLog(id: SessionId, signal?: AbortSignal): Promise<string | undefined>
   /** 从同一物理快照读取事件、日志头和继承边界。 */
@@ -111,7 +121,9 @@ export class JsonlSessionHandle implements SessionHandle {
   /** Set when a drain failed; the automatic timer stays quiet until the next drain. */
   private drainPaused = false
   private draining: Promise<void> | undefined
-  private uncertain: SessionRewriteUncertainError | undefined
+  private invalidated: SessionRewriteUncertainError | SessionTruncationConflictError | SessionOwnershipLostError | undefined
+  /** 关闭开始后仍接收在途事件，最后一次排空结束后才封闭入口。 */
+  private liveClosed = false
 
   constructor(
     private readonly storage: JsonlHandleStorage,
@@ -202,7 +214,8 @@ export class JsonlSessionHandle implements SessionHandle {
     const source = await this.storage.readStoredLogSnapshot(path, this.id, signal)
     const generation = source.header.truncationGeneration ?? 0
     const observed = this.generation
-    if (generation < observed) {
+    // 写句柄的游标只随自己的提交推进，不能通过并行读取把旧游标绑定到新代次。
+    if (generation < observed || (this.access === 'write' && generation !== observed)) {
       throw new SessionTruncationConflictError(this.id, observed, generation)
     }
     if (generation === observed && source.events.length < this.observedLength) {
@@ -263,7 +276,7 @@ export class JsonlSessionHandle implements SessionHandle {
   }
 
   /**
-   * 原子提交保留前缀和新的连续后缀。发布前失败可重试，发布结果不确定时只能关闭并重新打开。
+   * 原子提交保留前缀和新的连续后缀。调用方代次过期可重试；磁盘换代、失去写锁或发布结果不确定时必须重开。
    * @param retainedCount - 保留的前缀长度。
    * @param replacementEvents - 从保留位置起连续编号的替换事件。
    * @param options - 期望代次和提交前取消信号。
@@ -301,7 +314,8 @@ export class JsonlSessionHandle implements SessionHandle {
         throw new RangeError(`会话「${this.id}」的 ${operation} 保留条数 ${retainedCount} 超出当前日志长度`)
       }
 
-      const bufferedEvents = this.buffered.slice()
+      const bufferedEvents = this.buffered
+      this.buffered = []
       const previousWindow = this.batchWindow
       const wasPaused = this.drainPaused
       this.cancelBatchTimer()
@@ -315,8 +329,14 @@ export class JsonlSessionHandle implements SessionHandle {
           expectedGeneration: this.generation,
           ...(signal === undefined ? {} : { signal }),
         })
-        // 发布期间新到的事件仍需按新游标排空，不能随本次快照一起删除。
-        this.buffered.splice(0, bufferedEvents.length)
+        // 在途事件可能来自被截去的后缀。只接续从新游标开始的连续事件，不能让旧序号堵住队首。
+        let next = result.retainedCount
+        this.buffered = this.buffered.filter((event) => {
+          if (event.seq !== next) return false
+          next += 1
+          return true
+        })
+        if (this.buffered.length === 0) this.batchWindow = undefined
         this.snapshotHeader = result.header
         this.state.inheritedEventCount = result.inheritedEventCount
         this.state.cursor = result.retainedCount
@@ -328,9 +348,12 @@ export class JsonlSessionHandle implements SessionHandle {
         this.drainPaused = false
         return { generation: result.generation, retainedCount: result.retainedCount }
       } catch (error) {
-        if (error instanceof SessionRewriteUncertainError) {
-          this.uncertain = error
+        if (error instanceof SessionRewriteUncertainError || error instanceof SessionTruncationConflictError
+          || error instanceof SessionOwnershipLostError) {
+          // 调用方的代次已在换队前核对；存储层的代次冲突意味着当前游标已经失效。
+          this.invalidated = error
         } else {
+          this.buffered = bufferedEvents.concat(this.buffered)
           this.drainPaused = wasPaused
           this.batchWindow = previousWindow ?? this.batchWindow
         }
@@ -358,7 +381,7 @@ export class JsonlSessionHandle implements SessionHandle {
       // until a full pass leaves the routed buffer empty. The chain never
       // rejects because run() swallows each operation's rejection after its
       // caller observed it.
-      while (this.uncertain === undefined) {
+      while (this.invalidated === undefined) {
         try {
           await this.drainLive()
         } catch (error: unknown) {
@@ -368,7 +391,9 @@ export class JsonlSessionHandle implements SessionHandle {
         await this.chain
         if (this.buffered.length === 0) break
       }
-      // After a drain failure the chain may still hold in-flight mutations.
+      // 最后一次检查与停止接收之间不能让出执行权。释放写锁期间，路由表仍持有本句柄。
+      this.liveClosed = true
+      this.cancelBatchTimer()
       await this.chain
       // Free the in-process claim no matter how the kernel-lock release
       // fares: a skipped releaseHandle would wedge the id in this process
@@ -397,13 +422,13 @@ export class JsonlSessionHandle implements SessionHandle {
   }
 
   /**
-   * 在首个实时事件到达时启动写入计时。若重写结果不确定，拒收新事件并报告原始错误。
+   * 在首个实时事件到达时启动写入计时。句柄失效或完成最终排空后拒收事件并报告原因。
    * @param event - 实时事件，入队时由持久化层复制。
    * @param reportBackgroundFailure - 报告事件拒收或后台排空失败；普通排空失败会保留缓冲供显式重试。
    */
   enqueueLive(event: SessionEvent, reportBackgroundFailure: (error: unknown) => void): void {
-    if (this.uncertain !== undefined) {
-      reportBackgroundFailure(this.uncertain)
+    if (this.liveClosed || this.invalidated !== undefined) {
+      reportBackgroundFailure(this.invalidated ?? new SessionHandleClosedError(this.id, 'enqueueLive'))
       return
     }
     this.buffered.push(structuredClone(event))
@@ -412,6 +437,7 @@ export class JsonlSessionHandle implements SessionHandle {
   }
 
   private scheduleBatch(): void {
+    if (this.liveClosed || this.invalidated !== undefined) return
     const window = this.batchWindow
     if (window === undefined || this.batchTimer !== undefined || this.drainPaused || this.draining !== undefined) return
     this.batchTimer = setTimeout(() => {
@@ -432,6 +458,7 @@ export class JsonlSessionHandle implements SessionHandle {
    * order so `session/flush` can retry and reject loudly.
    */
   drainLive(): Promise<void> {
+    if (this.liveClosed) return Promise.reject(new SessionHandleClosedError(this.id, 'drainLive'))
     return this.draining ??= this.drainBuffered().finally(() => {
       this.draining = undefined
       this.scheduleBatch()
@@ -465,21 +492,30 @@ export class JsonlSessionHandle implements SessionHandle {
     if (batch.length === 0) return
     await this.ensureLease()
     assertContiguous(this.id, batch, this.state.cursor)
-    // Commit any pending torn-tail repair first, clearing each step's state
-    // only once it lands so a failed step retries on the next mutation:
-    // truncate the torn bytes, then durably rewrite the complete events
-    // recovered from them (already counted in the primed cursor).
-    if (this.state.tornTruncateTo !== undefined) {
-      await this.storage.truncateTornTail(this.header, this.state.tornTruncateTo)
-      this.state.tornTruncateTo = undefined
+    // Commit any pending torn-tail repair together with the new batch in one
+    // atomic replacement so a writeback failure never truncates recovered
+    // records away from disk. Clear the repair state only after it lands.
+    if (this.state.tornTruncateTo === undefined && this.state.recoveredTail !== undefined && this.state.recoveredTail.length > 0) {
+      throw new Error(`session "${this.id}": recovered tail has no torn-tail truncation offset`)
     }
-    if (this.state.recoveredTail !== undefined) {
-      if (this.state.recoveredTail.length > 0) {
-        await this.storage.persistBatch(this.header, this.state.recoveredTail, this.state.materialized, this.state.inheritedEventCount)
+    const repair: TornTailRepair | undefined = this.state.tornTruncateTo === undefined
+      ? undefined
+      : {
+        truncateTo: this.state.tornTruncateTo,
+        recoveredTail: this.state.recoveredTail ?? [],
       }
-      this.state.recoveredTail = undefined
+    try {
+      await this.storage.persistBatch(this.header, batch, this.state.materialized, this.state.inheritedEventCount, repair)
+    } catch (error) {
+      if (error instanceof SessionRewriteUncertainError || error instanceof SessionTruncationConflictError
+        || error instanceof SessionOwnershipLostError) {
+        this.invalidated = error
+        this.cancelBatchTimer()
+      }
+      throw error
     }
-    await this.storage.persistBatch(this.header, batch, this.state.materialized, this.state.inheritedEventCount)
+    this.state.tornTruncateTo = undefined
+    this.state.recoveredTail = undefined
     this.state.materialized = true
     this.state.cursor += batch.length
     this.state.primed = undefined
@@ -522,7 +558,7 @@ export class JsonlSessionHandle implements SessionHandle {
   }
 
   private assertCertain(): void {
-    if (this.uncertain !== undefined) throw this.uncertain
+    if (this.invalidated !== undefined) throw this.invalidated
   }
 }
 
@@ -700,7 +736,8 @@ export class JsonlBackendTracker {
       }
       yield ctx.on('session/event', (session: Session, event) => {
         writers.get(session.id)?.enqueueLive(event, (error) => {
-          if (error instanceof SessionRewriteUncertainError) {
+          if (error instanceof SessionRewriteUncertainError || error instanceof SessionTruncationConflictError
+            || error instanceof SessionOwnershipLostError || error instanceof SessionHandleClosedError) {
             ctx.logger.warn(`会话「${session.id}」已停止接收实时事件：${error.message}`)
             return
           }

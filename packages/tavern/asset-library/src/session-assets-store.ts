@@ -11,7 +11,14 @@
 
 import { createHash, randomUUID } from 'node:crypto'
 import { join } from 'node:path'
-import { atomicWriteFile, readJsonSafe, replaceOrAppend, safeId, withFileLock } from './store-io.ts'
+import {
+  atomicWriteFile,
+  readJsonSafe,
+  replaceOrAppend,
+  safeId,
+  sanitizeIdStem,
+  withFileLock,
+} from './store-io.ts'
 import type {
   TavernAuthorsNote,
   TavernBookmark,
@@ -54,9 +61,69 @@ export interface SessionConfigPatch {
 /** Per-path read-modify-write queue owned by the store instance. */
 export type FileLocks = Map<string, Promise<unknown>>
 
-// safeId 会截断标识并合并特殊字符；散列完整标识，避免不同会话在大小写不敏感的磁盘上共用进度。
-function scriptCursorPath(dir: string, sessionId: string): string {
+// safeId 会截断标识并合并特殊字符；散列完整标识，避免不同会话在大小写不敏感或长前缀磁盘上共用文件。
+function sessionAssetHashPath(dir: string, sessionId: string): string {
   return join(dir, `${createHash('sha256').update(sessionId).digest('hex')}.json`)
+}
+
+// 仅用于读取旧版未散列文件；纯特殊字符标识返回 null，避免每次调用生成随机文件名。
+function legacySessionAssetPath(dir: string, sessionId: string): string | null {
+  const stem = sanitizeIdStem(sessionId)
+  return stem ? join(dir, `${stem}.json`) : null
+}
+
+function isOwnedRecord(value: unknown, sessionId: string): boolean {
+  return value !== null
+    && typeof value === 'object'
+    && !Array.isArray(value)
+    && 'sessionId' in value
+    && value.sessionId === sessionId
+}
+
+function isOwnedArray(value: unknown, sessionId: string): boolean {
+  return Array.isArray(value) && value.every(item => isOwnedRecord(item, sessionId))
+}
+
+async function readSessionRecord<T extends { readonly sessionId: string }>(
+  dir: string,
+  sessionId: string,
+): Promise<T | null> {
+  const hashedPath = sessionAssetHashPath(dir, sessionId)
+  const hashed = await readJsonSafe<T>(hashedPath)
+  if (hashed !== null) {
+    if (!isOwnedRecord(hashed, sessionId)) {
+      throw new Error(`tavern session asset "${hashedPath}" does not belong to session "${sessionId}"`)
+    }
+    return hashed
+  }
+  const legacyPath = legacySessionAssetPath(dir, sessionId)
+  if (legacyPath === null) return null
+  const legacy = await readJsonSafe<T>(legacyPath)
+  if (legacy === null || !isOwnedRecord(legacy, sessionId)) return null
+  return legacy
+}
+
+async function readSessionList<T extends { readonly sessionId: string }>(
+  dir: string,
+  sessionId: string,
+): Promise<T[]> {
+  const hashedPath = sessionAssetHashPath(dir, sessionId)
+  const hashed = await readJsonSafe<T[]>(hashedPath)
+  if (hashed !== null) {
+    if (!isOwnedArray(hashed, sessionId)) {
+      throw new Error(`tavern session asset "${hashedPath}" does not belong to session "${sessionId}"`)
+    }
+    return hashed
+  }
+  const legacyPath = legacySessionAssetPath(dir, sessionId)
+  if (legacyPath === null) return []
+  const legacy = await readJsonSafe<T[]>(legacyPath)
+  if (legacy === null || !isOwnedArray(legacy, sessionId)) return []
+  return legacy
+}
+
+function scriptCursorPath(dir: string, sessionId: string): string {
+  return sessionAssetHashPath(dir, sessionId)
 }
 
 /**
@@ -136,8 +203,7 @@ export async function listMemoriesInDir(
   dirs: SessionAssetDirs,
   sessionId: string,
 ): Promise<TavernMemoryEntry[]> {
-  const raw = await readJsonSafe<TavernMemoryEntry[]>(join(dirs.memories, `${safeId(sessionId)}.json`))
-  return raw ?? []
+  return readSessionList<TavernMemoryEntry>(dirs.memories, sessionId)
 }
 
 /**
@@ -154,9 +220,7 @@ export async function upsertMemoryInDir(
   sessionId: string,
   entry: MemoryInput,
 ): Promise<TavernMemoryEntry> {
-  // The lock is a directory beside the file, so the parent directory must exist
-  // before the cycle can claim it.
-  const filePath = join(dirs.memories, `${safeId(sessionId)}.json`)
+  const filePath = sessionAssetHashPath(dirs.memories, sessionId)
   return withFileLock(fileLocks, filePath, async () => {
     const all = await listMemoriesInDir(dirs, sessionId)
     const now = Date.now()
@@ -191,7 +255,7 @@ export async function deleteMemoryInDir(
   sessionId: string,
   memoryId: string,
 ): Promise<boolean> {
-  const filePath = join(dirs.memories, `${safeId(sessionId)}.json`)
+  const filePath = sessionAssetHashPath(dirs.memories, sessionId)
   return withFileLock(fileLocks, filePath, async () => {
     const all = await listMemoriesInDir(dirs, sessionId)
     const next = all.filter(m => m.id !== memoryId)
@@ -211,8 +275,7 @@ export async function listCastInDir(
   dirs: SessionAssetDirs,
   sessionId: string,
 ): Promise<TavernCastMember[]> {
-  const raw = await readJsonSafe<TavernCastMember[]>(join(dirs.cast, `${safeId(sessionId)}.json`))
-  return raw ?? []
+  return readSessionList<TavernCastMember>(dirs.cast, sessionId)
 }
 
 /**
@@ -233,7 +296,7 @@ export async function upsertCastMemberInDir(
   sessionId: string,
   member: CastMemberInput,
 ): Promise<TavernCastMember> {
-  const filePath = join(dirs.cast, `${safeId(sessionId)}.json`)
+  const filePath = sessionAssetHashPath(dirs.cast, sessionId)
   return withFileLock(fileLocks, filePath, async () => {
     const all = await listCastInDir(dirs, sessionId)
     const now = Date.now()
@@ -276,7 +339,7 @@ export async function patchCastMemberInDir(
   memberId: string,
   updater: (current: TavernCastMember) => TavernCastMember,
 ): Promise<TavernCastMember | null> {
-  const filePath = join(dirs.cast, `${safeId(sessionId)}.json`)
+  const filePath = sessionAssetHashPath(dirs.cast, sessionId)
   return withFileLock(fileLocks, filePath, async () => {
     const all = await listCastInDir(dirs, sessionId)
     const idx = all.findIndex(member => member.id === memberId)
@@ -302,7 +365,7 @@ export async function deleteCastMemberInDir(
   sessionId: string,
   memberId: string,
 ): Promise<boolean> {
-  const filePath = join(dirs.cast, `${safeId(sessionId)}.json`)
+  const filePath = sessionAssetHashPath(dirs.cast, sessionId)
   return withFileLock(fileLocks, filePath, async () => {
     const all = await listCastInDir(dirs, sessionId)
     const next = all.filter(m => m.id !== memberId)
@@ -402,7 +465,7 @@ export async function freezeUserProfileInDir(
     enabled,
     frozenAt: Date.now(),
   }
-  await atomicWriteFile(join(dirs.sessionProfiles, `${safeId(sessionId)}.json`), JSON.stringify(snapshot, null, 2))
+  await atomicWriteFile(sessionAssetHashPath(dirs.sessionProfiles, sessionId), JSON.stringify(snapshot, null, 2))
   return snapshot
 }
 
@@ -416,7 +479,7 @@ export async function getSessionUserProfileInDir(
   dirs: SessionAssetDirs,
   sessionId: string,
 ): Promise<TavernSessionProfileSnapshot | null> {
-  return readJsonSafe<TavernSessionProfileSnapshot>(join(dirs.sessionProfiles, `${safeId(sessionId)}.json`))
+  return readSessionRecord<TavernSessionProfileSnapshot>(dirs.sessionProfiles, sessionId)
 }
 
 /**
@@ -429,8 +492,8 @@ export async function listBookmarksInDir(
   dirs: SessionAssetDirs,
   sessionId: string,
 ): Promise<TavernBookmark[]> {
-  const raw = await readJsonSafe<TavernBookmark[]>(join(dirs.bookmarks, `${safeId(sessionId)}.json`))
-  return (raw ?? []).sort((a, b) => b.updatedAt - a.updatedAt)
+  const raw = await readSessionList<TavernBookmark>(dirs.bookmarks, sessionId)
+  return raw.sort((a, b) => b.updatedAt - a.updatedAt)
 }
 
 /**
@@ -447,7 +510,7 @@ export async function upsertBookmarkInDir(
   sessionId: string,
   input: BookmarkInput,
 ): Promise<TavernBookmark> {
-  const filePath = join(dirs.bookmarks, `${safeId(sessionId)}.json`)
+  const filePath = sessionAssetHashPath(dirs.bookmarks, sessionId)
   return withFileLock(fileLocks, filePath, async () => {
     const all = await listBookmarksInDir(dirs, sessionId)
     const now = Date.now()
@@ -485,7 +548,7 @@ export async function deleteBookmarkInDir(
   sessionId: string,
   bookmarkId: string,
 ): Promise<boolean> {
-  const filePath = join(dirs.bookmarks, `${safeId(sessionId)}.json`)
+  const filePath = sessionAssetHashPath(dirs.bookmarks, sessionId)
   return withFileLock(fileLocks, filePath, async () => {
     const all = await listBookmarksInDir(dirs, sessionId)
     const next = all.filter(b => b.id !== bookmarkId)
@@ -505,7 +568,7 @@ export async function getSessionConfigInDir(
   dirs: SessionAssetDirs,
   sessionId: string,
 ): Promise<TavernSessionConfigRecord | null> {
-  return readJsonSafe<TavernSessionConfigRecord>(join(dirs.sessionConfigs, `${safeId(sessionId)}.json`))
+  return readSessionRecord<TavernSessionConfigRecord>(dirs.sessionConfigs, sessionId)
 }
 
 const DEFAULT_AUTHORS_NOTE: TavernAuthorsNote = {
@@ -532,7 +595,7 @@ export async function updateSessionConfigInDir(
   sessionId: string,
   patch: SessionConfigPatch,
 ): Promise<TavernSessionConfigRecord> {
-  const filePath = join(dirs.sessionConfigs, `${safeId(sessionId)}.json`)
+  const filePath = sessionAssetHashPath(dirs.sessionConfigs, sessionId)
   return withFileLock(fileLocks, filePath, async () => {
     const existing = await getSessionConfigInDir(dirs, sessionId)
     const now = Date.now()

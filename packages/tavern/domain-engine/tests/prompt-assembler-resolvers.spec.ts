@@ -13,6 +13,7 @@ import {
   deriveSessionMvuProjection,
   findActiveCardBinding,
   findLatestAssistantFloor,
+  getCachedSessionFold,
   resolveFoldedFloorMessage,
   resolveLatestBackgroundStatus,
   resolveSessionCandidates,
@@ -37,6 +38,25 @@ function ev(seq: number, type: string, data: unknown): SessionEvent {
 const assistantMsg = (text: string) => createAssistantMessage({
   content: [{ type: 'text', text }],
   source: { provider: 'm', model: 'm' },
+})
+
+describe('提示词组装快照', () => {
+  it('同一快照复用扫描结果，等长重写中间设置且尾事件不变时重新读取', () => {
+    const log = [
+      ev(0, 'tavern/settings-updated', { injectGuides: false, updatedAt: 1 }),
+      ev(1, 'tavern/settings-updated', { promptMode: 'minimal', updatedAt: 2 }),
+      ev(2, 'tavern/settings-updated', { autoCandidates: false, updatedAt: 3 }),
+    ]
+    const session = { snapshotEvents: () => Object.freeze([...log]) }
+    const first = getCachedSessionFold(session)
+    expect(first.assemblyState.settings.promptMode).toBe('minimal')
+    expect(getCachedSessionFold(session).assemblyState).toBe(first.assemblyState)
+    log[1] = ev(1, 'tavern/settings-updated', { promptMode: 'full', updatedAt: 4 })
+    const next = getCachedSessionFold(session)
+    expect(next.assemblyState.settings).toMatchObject({ promptMode: 'full', injectGuides: false, autoCandidates: false })
+    expect(next.eventBySeq.get(SessionSeq(1))).toBe(log[1])
+    expect(first.assemblyState.settings.promptMode).toBe('minimal')
+  })
 })
 
 describe('findActiveCardBinding', () => {
@@ -279,7 +299,10 @@ describe('findLatestAssistantFloor', () => {
     })
     expect(findLatestAssistantFloor([greeting, edited])?.text).toBe('修订')
 
-    const appended = { seq: SessionSeq(4), type: 'assistant/message', time: 4, surfaceOp: 'append', data: { turn: 1, step: 1, message: assistantMsg('正文'), stream: [] } } as SessionEvent
+    const appended = {
+      seq: SessionSeq(4), type: 'assistant/message', time: 4, surfaceOp: 'append',
+      data: { turn: 1, step: 1, message: assistantMsg('正文'), stream: [] },
+    } as SessionEvent
     expect(findLatestAssistantFloor([greeting, appended])?.text).toBe('正文')
   })
 
@@ -319,7 +342,9 @@ describe('deriveSessionMvuProjection', () => {
   it('applies commits in order and keeps the newest diff and summary', () => {
     const events = [
       ev(1, 'tavern/state-committed', { targetSeq: 1, variables: { a: 1 }, summary: '一', changes: [] }),
-      ev(2, 'tavern/state-committed', { targetSeq: 2, variables: { a: 2 }, summary: '二', changes: [{ kind: 'set', path: 'a', before: 1, after: 2 }] }),
+      ev(2, 'tavern/state-committed', {
+        targetSeq: 2, variables: { a: 2 }, summary: '二', changes: [{ kind: 'set', path: 'a', before: 1, after: 2 }],
+      }),
     ]
     const projection = deriveSessionMvuProjection(events, [])
     expect(projection.variables).toEqual({ a: 2 })
@@ -338,7 +363,10 @@ describe('deriveSessionMvuProjection', () => {
 
   it('skips a commit whose swipe is not the active one', () => {
     const events = [
-      { seq: SessionSeq(1), type: 'assistant/message', time: 1, surfaceOp: 'append', data: { turn: 1, step: 1, message: assistantMsg('x'), stream: [] } } as SessionEvent,
+      {
+        seq: SessionSeq(1), type: 'assistant/message', time: 1, surfaceOp: 'append',
+        data: { turn: 1, step: 1, message: assistantMsg('x'), stream: [] },
+      } as SessionEvent,
       ev(2, 'tavern/swipe-selected', { targetSeq: 1, swipeIndex: 1, updatedAt: 2 }),
       ev(3, 'tavern/state-committed', { targetSeq: 1, swipeIndex: 0, variables: { a: 1 }, summary: '', changes: [] }),
       ev(4, 'tavern/state-committed', { targetSeq: 1, swipeIndex: 1, variables: { a: 2 }, summary: '', changes: [] }),
@@ -348,7 +376,10 @@ describe('deriveSessionMvuProjection', () => {
 
   it('keeps a commit whose swipe matches the active one and one with no swipe', () => {
     const events = [
-      { seq: SessionSeq(1), type: 'assistant/message', time: 1, surfaceOp: 'append', data: { turn: 1, step: 1, message: assistantMsg('x'), stream: [] } } as SessionEvent,
+      {
+        seq: SessionSeq(1), type: 'assistant/message', time: 1, surfaceOp: 'append',
+        data: { turn: 1, step: 1, message: assistantMsg('x'), stream: [] },
+      } as SessionEvent,
       ev(2, 'tavern/swipe-added', { targetSeq: 1, swipeIndex: 2, message: assistantMsg('y'), activate: true }),
       ev(3, 'tavern/state-committed', { targetSeq: 1, swipeIndex: 2, variables: { a: 2 }, summary: '', changes: [] }),
       ev(4, 'tavern/state-committed', { targetSeq: 9, variables: { b: 1 }, summary: '', changes: [] }),
@@ -360,7 +391,10 @@ describe('deriveSessionMvuProjection', () => {
 
   it('honours an explicit swipe map over the log', () => {
     const events = [
-      { seq: SessionSeq(1), type: 'assistant/message', time: 1, surfaceOp: 'append', data: { turn: 1, step: 1, message: assistantMsg('x'), stream: [] } } as SessionEvent,
+      {
+        seq: SessionSeq(1), type: 'assistant/message', time: 1, surfaceOp: 'append',
+        data: { turn: 1, step: 1, message: assistantMsg('x'), stream: [] },
+      } as SessionEvent,
       ev(2, 'tavern/state-committed', { targetSeq: 1, swipeIndex: 0, variables: { a: 1 }, summary: '', changes: [] }),
     ]
     const map = new Map([[1, 3]])

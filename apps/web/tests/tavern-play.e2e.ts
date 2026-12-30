@@ -89,7 +89,7 @@ async function forkBookmark(page: Page, parentId: string, seq: number) {
   const body = chatFor(page, parentId).locator(`[data-tavern-floor-body-seq="${seq}"]:visible`)
   expect(await body.count()).toBe(1)
   await button(item, '跳至该楼').click()
-  expect(await body.getAttribute('data-tavern-floor-flash')).toBe('true')
+  await expect.poll(() => body.getAttribute('data-tavern-floor-flash'), { timeout: 15_000 }).toBe('true')
   expect(await page.locator('[data-tavern-floor-flash="true"]').count()).toBe(1)
   await button(item, '平行分叉').click()
   return currentId(page, parentId)

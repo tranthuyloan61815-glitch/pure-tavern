@@ -225,7 +225,7 @@ export async function assembleTavernMessages(opts: {
     }
   }
 
-  const scanned = scanSessionAssemblyState(events)
+  const scanned = surface.assemblyState
   const sessionSettings = scanned.settings
   const isMinimal = sessionSettings.promptMode === 'minimal'
   const effectiveWorldInfo = !isMinimal && sessionSettings.injectWorldInfo
@@ -390,7 +390,7 @@ export async function assembleTavernMessages(opts: {
   if (!isMinimal && sessionConfig?.autoRecallRelevantFloors === true && rawTranscript.length > 6) {
     const recentWindow = 6
     const docs: Bm25FloorDocument[] = rawTranscript.map((msg, idx) => {
-      const raw = extractMessageText(msg)
+      const raw = recentTexts[idx] ?? extractMessageText(msg)
       return {
         floor: idx + 1,
         seq: idx + 1,
@@ -403,8 +403,9 @@ export async function assembleTavernMessages(opts: {
     for (let f = Math.max(1, docs.length - recentWindow + 1); f <= docs.length; f++) {
       excludeFloors.add(f)
     }
-    const latestSeq = events.at(-1)?.seq ?? 0
-    const bm25 = getOrBuildBm25Index(`auto:${opts.session.id}:${String(latestSeq)}:${String(docs.length)}`, docs)
+    // 当前请求可能是草稿或截断的续写，按实际送入的楼层核对，非正文事件无需使索引失效。
+    const slot = `auto:${opts.session.id}`
+    const bm25 = getOrBuildBm25Index(slot, docs, slot)
     const hits = bm25.search({
       query: querySeed,
       limit: sessionConfig.autoRecallTopK ?? 3,

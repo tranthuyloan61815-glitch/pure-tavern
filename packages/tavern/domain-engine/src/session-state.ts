@@ -664,29 +664,37 @@ export interface CachedSessionSurface {
   readonly events: readonly SessionEvent[]
   readonly eventBySeq: ReadonlyMap<SessionSeq, SessionEvent>
   readonly folded: SurfaceFoldResult
+  /** 只在组装提示词时计算；同一快照的预览和多步请求共用结果。 */
+  readonly assemblyState: ReturnType<typeof scanSessionAssemblyState>
 }
 
 const sessionFoldCache = new WeakMap<Pick<Session, 'snapshotEvents'>, CachedSessionSurface>()
 
 /**
- * Return a cached event snapshot, sequence index, and tavern surface fold for a session.
- * The cache is keyed weakly by the `Session` instance and invalidates whenever the
- * snapshot length or its last event identity changes.
- * @param session - Live session whose surface is folded.
- * @returns Cached surface data reused across prompt assembly and HUD refreshes.
+ * 复用同一会话的不可变快照。若读取器重新分配了数组，必须逐项核对事件引用，
+ * 避免等长重写保留尾事件时误用旧的候选正文或设置。
+ * @param session - 当前会话。
+ * @returns 提示词组装和状态面板共享的事件、序号索引及折叠结果。
  */
 export function getCachedSessionFold(session: Pick<Session, 'snapshotEvents'>): CachedSessionSurface {
   // oxlint-disable-next-line typescript/no-deprecated
-  const events = session.snapshotEvents()
+  const snapshot = session.snapshotEvents()
+  const events = Object.isFrozen(snapshot) ? snapshot : Object.freeze([...snapshot])
   const lastEvent = events.at(-1)
   const hit = sessionFoldCache.get(session)
-  if (hit !== undefined && hit.length === events.length && hit.lastEvent === lastEvent) return hit
+  if (hit !== undefined && hit.length === events.length && hit.lastEvent === lastEvent) {
+    if (hit.events === events || events.every((event, i) => event === hit.events[i])) return hit
+  }
+  let assemblyState: ReturnType<typeof scanSessionAssemblyState> | undefined
   const entry: CachedSessionSurface = {
     length: events.length,
     lastEvent,
     events,
     eventBySeq: indexEventsBySeq(events),
     folded: foldSurface(events, [...tavernMessageProjections]),
+    get assemblyState() {
+      return assemblyState ??= scanSessionAssemblyState(events)
+    },
   }
   sessionFoldCache.set(session, entry)
   return entry

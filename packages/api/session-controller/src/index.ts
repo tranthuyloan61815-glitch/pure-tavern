@@ -8,7 +8,9 @@ import { Context, Service } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { errorChain, ReasoningEffortId, type MessageSource } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-client-file-upload'
-import { canOpenNativePath, nativeFileManager, nativeFileApplications, openNativeFileApplication, openNativeAssociatedPath, revealNativePath } from '@deepseek-ai/dsh-native-command'
+import {
+  canOpenNativePath, nativeFileManager, nativeFileApplications, openNativeFileApplication, openNativeAssociatedPath, revealNativePath,
+} from '@deepseek-ai/dsh-native-command'
 import type { Session, SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-projection-cache'
 import type { SessionObservation } from '@deepseek-ai/dsh-session-query'
@@ -235,7 +237,7 @@ export class SessionController extends TypertRemoteService {
     // opening frame arriving during that await would otherwise have no listener.
     this.historyController = new HistoryController(ctx)
     this.stateController = new StateController(ctx, this.historyController)
-    this.webController = new WebController(ctx, this.historyController, (observation) => { this.promote(observation) })
+    this.webController = new WebController(ctx, this.historyController, observation => this.promote(observation))
     this.listState = new ApiSessionList(ctx, this.listWorkSliceMs)
     await this.commands.initialize()
     ctx.fiber.assertActive()
@@ -275,10 +277,11 @@ export class SessionController extends TypertRemoteService {
   }
 
   /**
-   * Request background activation through the existing Session Agent controller.
-   * @param observation - owned lease disposed by the background task; callers retain their own lease separately.
+   * 激活历史会话；即使订阅已取消，主机仍持有观察租约并等待已接收的工作结束。
+   * @param observation - 激活任务独占的观察租约。
+   * @returns 激活完成或已报告失败的屏障。
    */
-  private promote(observation: SessionObservation): void {
+  private promote(observation: SessionObservation): Promise<void> {
     const sessionId = observation.header.id
     const task = (async () => {
       using ownedObservation = observation
@@ -289,6 +292,7 @@ export class SessionController extends TypertRemoteService {
     })
     this.promotions.add(task)
     void task.finally(() => { this.promotions.delete(task) })
+    return task
   }
 
   /**

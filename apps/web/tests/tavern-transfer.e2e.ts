@@ -307,5 +307,5 @@ it('C-30、C-32 超过 15 MiB 的剧本包拒绝时无残留，正常导入后�
   expect((await imported.request().sizes()).requestBodySize).toBeGreaterThan(15 * mib)
   await transferBackup(source, target)
   expectConsole(source.console)
-  expectConsole(target.console, 1)
+  expectConsole(target.console, [{ pathname: '/api/tavern/scenarios/import', status: 400 }])
 })

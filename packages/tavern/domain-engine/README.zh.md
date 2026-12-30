@@ -66,6 +66,7 @@ kind: "package-reference"
 | [`src/preset-engine.ts`](src/preset-engine.ts) | 预设 slot 编译、采样覆盖、世界书合并、叙事阻尼 |
 | [`src/regex-engine.ts`](src/regex-engine.ts) | 按 placement 执行 SillyTavern 正则脚本与 ReDoS 灾难回溯防护 |
 | [`src/macro-slash.ts`](src/macro-slash.ts) | 模板扫描、作用域 `{{if}}` 解析、展开顺序与 STscript 命令（含 `/an`、群聊指令） |
+| [`src/macro-templates.ts`](src/macro-templates.ts) | 仅解析受支持的作用域 `{{if}}` 条件块与 Mini-EJS 表达式，不执行模板代码（自 `macro-slash.ts` 拆出） |
 | [`src/macro-registry.ts`](src/macro-registry.ts) | 每个宏一个 handler、变量简写表达式、骰子与比较 |
 | [`src/st-template.ts`](src/st-template.ts) | 展示层只读 ST 模板沙盒引擎（`{{#when}}`、`{{#each}}`、确定性骰子与防污染边界） |
 | [`src/sandbox-eval.ts`](src/sandbox-eval.ts) | 宏 / ST 模板 / 正则 / HTML 净化只读调试沙盒求值器 |
@@ -83,8 +84,11 @@ kind: "package-reference"
 | [`src/background-runner.ts`](src/background-runner.ts) | 单次合并后台结算（MVU/姿势/NPC/候选项）、演员表自动建档、首章提前摘要与可配世界书预筛 |
 | [`src/background-helpers.ts`](src/background-helpers.ts) | 后台模型最低推理挡位解析、人物自动建档与缓存化摘要提取辅助（自 `background-runner.ts` 拆出） |
 | [`src/http-routes.ts`](src/http-routes.ts) | 验证所有者权限，将 `/api/tavern/*` 请求分派给[路由处理器](src/routes/) |
+| [`src/routes/asset-cards.ts`](src/routes/asset-cards.ts) | 角色卡创建、导入、编辑与导出路由处理器 |
+| [`src/routes/session-story.ts`](src/routes/session-story.ts) | 会话剧情导出、历史检索、后台任务与诊断路由处理器 |
 | [`src/routes/preset-input.ts`](src/routes/preset-input.ts) | 读取预设提示词、采样参数和世界书设置 |
 | [`src/creator-tools.ts`](src/creator-tools.ts) | 剧本与角色卡创作工具集（辅以 `src/creator-tools-helpers.ts`） |
+| [`src/creator-tools-authoring.ts`](src/creator-tools-authoring.ts) | 角色卡、世界书、正则、剧本正文、写作技巧与原文恢复六个写入工具（自 `creator-tools.ts` 拆出） |
 | [`src/history-recall-tools.ts`](src/history-recall-tools.ts) | 历史楼层与变量状态只读回忆工具集 |
 | [`src/preset-ids.ts`](src/preset-ids.ts) | 共享的 `scenario-creator` Agent Preset id |
 

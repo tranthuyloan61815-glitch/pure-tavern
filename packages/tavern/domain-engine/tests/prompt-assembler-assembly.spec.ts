@@ -16,8 +16,9 @@ import {
 } from '@deepseek-ai/dsh-llm'
 import SessionStore, { SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
 import { TavernAssetStore } from '@deepseek-ai/dsh-tavern-asset-library/src/library-store.ts'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_TAVERN_CONFIG } from '../src/config.ts'
+import { clearBm25IndexCache, TavernHistoryBm25Index } from '../src/history-bm25.ts'
 import {
   assembleTavernMessages,
   inspectTavernPromptAssembly,
@@ -162,6 +163,63 @@ describe('assembleTavernMessages: settlement slices', () => {
     }, { surfaceOp: 'append' })
     return { ...booted, floorSeq: floor.seq }
   }
+
+  it('未激活候选复用自动召回索引，切换候选后只召回当前正文，草稿按请求独立匹配', async () => {
+    const { session, store, floorSeq } = await boundSession('s-recall-swipes')
+    await store.updateSessionConfig(session.id, { autoRecallRelevantFloors: true })
+    for (const text of ['春雨', '夏风', '秋叶', '冬雪', '远山', '江水']) {
+      session.append('user/message', createUserMessage({
+        content: [{ type: 'text', text }], source: { kind: 'user' },
+      }), { surfaceOp: 'append' })
+    }
+    const preview = (draftUserMessage: string) => inspectTavernPromptAssembly({
+      session, assetStore: store, config: DEFAULT_TAVERN_CONFIG, draftUserMessage,
+    })
+    const alternate = createAssistantMessage({
+      content: [{ type: 'text', text: '钟楼暗门<mvu>回复正文</mvu>' }], source: { provider: 'm', model: 'm' },
+    })
+    const search = vi.spyOn(TavernHistoryBm25Index.prototype, 'search')
+    try {
+      expect((await preview('回复正文')).recalledFloorNumbers).toEqual([2])
+      session.append('tavern/swipe-added', {
+        targetSeq: floorSeq, swipeIndex: 1, message: alternate, activate: false, turn: 1, step: 1,
+      })
+      expect((await preview('回复正文')).recalledFloorNumbers).toEqual([2])
+      expect(search).toHaveBeenCalledTimes(2)
+      expect(search.mock.contexts[1]).toBe(search.mock.contexts[0])
+      session.append('tavern/swipe-selected', { targetSeq: floorSeq, swipeIndex: 1, message: alternate })
+      expect((await preview('回复正文')).recalledFloorNumbers).toBeUndefined()
+      const selected = await preview('钟楼暗门')
+      expect(selected.recalledFloorNumbers).toEqual([2])
+      expect(selected.messages.some(msg => msg.preview?.includes('[Floor #2 (assistant)]: 钟楼暗门'))).toBe(true)
+      expect((await preview('回复正文')).recalledFloorNumbers).toBeUndefined()
+    } finally {
+      search.mockRestore()
+      clearBm25IndexCache()
+    }
+  })
+
+  it('相同会话和事件快照下，等长改写请求中的旧楼层不会召回回滚前的正文', async () => {
+    const { session, store } = await boundSession('s-recall-rewrite')
+    await store.updateSessionConfig(session.id, { autoRecallRelevantFloors: true })
+    const user = (text: string) => createUserMessage({
+      content: [{ type: 'text', text }], source: { kind: 'user' },
+    })
+    const tail = ['春雨', '夏风', '秋叶', '冬雪', '远山', '白塔 黑桥'].map(user)
+    const recall = async (text: string) => {
+      const floor = createAssistantMessage({ content: [{ type: 'text', text }], source: { provider: 'm', model: 'm' } })
+      const assembled = await assembleTavernMessages({
+        session, assetStore: store, config: DEFAULT_TAVERN_CONFIG, baseMessages: [user('序幕'), floor, ...tail],
+      })
+      return textOf(assembled).split('\n').filter(line => line.startsWith('- [Floor #'))
+    }
+    try {
+      expect(await recall('白塔')).toEqual(['- [Floor #2 (assistant)]: 白塔'])
+      expect(await recall('黑桥')).toEqual(['- [Floor #2 (assistant)]: 黑桥'])
+    } finally {
+      clearBm25IndexCache()
+    }
+  })
 
   it('slices the history before a swipe target and asks for a fresh alternative', async () => {
     const { ctx, session, store, floorSeq } = await boundSession('s-swipe')
@@ -944,7 +1002,10 @@ describe('assembleTavernMessages: tail blocks', () => {
     }), { surfaceOp: 'append' })
     const runtimeContext = session.append('user/message', createUserMessage({
       content: [{ type: 'text', text: 'Current working directory: "C:\\stories".' }],
-      source: { kind: 'runtime-context', form: 'snapshot', sections: [{ name: 'working-directory:current', text: 'Current working directory: "C:\\stories".' }] },
+      source: {
+        kind: 'runtime-context', form: 'snapshot',
+        sections: [{ name: 'working-directory:current', text: 'Current working directory: "C:\\stories".' }],
+      },
     }), { surfaceOp: 'append' })
     const timeContext = session.append('user/message', createUserMessage({
       content: [{ type: 'text', text: 'Time sampled while preparing turn 1, step 1: 2026-12-19T07:54:41+08:00.' }],
@@ -1171,7 +1232,8 @@ describe('assembleTavernMessages: tail blocks', () => {
     await ctx.fiber.dispose()
   })
 
-  it('simulates a short draft user message in inspectTavernPromptAssembly and reports damperTriggered with zero trailing systems', async () => {
+  it('simulates a short draft user message in inspectTavernPromptAssembly'
+    + ' and reports damperTriggered with zero trailing systems', async () => {
     const { ctx, session, store } = await boot('s-preview-draft')
     const card = await store.importCardBuffer(Buffer.from(JSON.stringify({
       name: 'Lin',

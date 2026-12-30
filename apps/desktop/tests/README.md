@@ -100,6 +100,8 @@ The [signed-download runner](../scripts/test-signed-updates.mjs) connects real E
 
 With an old installer and both original blockmaps, the same runner additionally verifies single-range and multipart-range reconstruction, missing-old-blockmap fallback, and rejected-range fallback. Reconstructed executables pass SHA-512 and Authenticode checks. Request records distinguish differential payload bytes from full downloads; a full fallback cannot satisfy a differential-success assertion. These loopback results do not certify CDN Range support or an installed application's cache.
 
+The [Pure Tavern runtime payload check](fixtures/tavern-runtime-payload.mjs) and its [unit test](tavern-runtime-payload.spec.ts) verify in an isolated temporary package tree that the packaged desktop runtime ships the tavern host and tool modules, all eight locale bundles, required CSS modules/tokens, and browser entry markers without depending on workspace build outputs.
+
 <a id="verification-open"></a>
 
 ## Open verification

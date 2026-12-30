@@ -8,18 +8,24 @@ import type {
 } from '@deepseek-ai/dsh-tavern-domain-engine/types'
 import { tavernApi } from './api.ts'
 import type { TAVERN_UI_NS, TavernUiKey } from './locales.ts'
-import { useSettlementPolling } from './mvu-polling.ts'
+import { useSettlementPolling, useSessionActivating, type SessionOpenStateSource } from './mvu-polling.ts'
 import { MvuVariableTree } from './MvuVariableTree.tsx'
 import {
   TavernBookmarksSection,
-  TavernBudgetRecallSection,
   TavernMvuTimelineSection,
 } from './TavernMvuExtras.tsx'
 import { TavernGroupChatSection } from './TavernGroupChatSection.tsx'
 import { TavernMvuDevTools } from './TavernMvuDevTools.tsx'
+import {
+  TavernMvuHistoryDebugSection,
+  TavernMvuSettingsFold,
+  type TavernBackgroundModelOption,
+} from './TavernMvuSettingsSection.tsx'
 import { TavernScriptProgressCard } from './TavernScriptProgressCard.tsx'
-import { TavernAuthorsNoteCard, TavernSceneRadar } from './TavernSceneRadar.tsx'
+import { TavernSceneRadar } from './TavernSceneRadar.tsx'
 import css from './tavern-ui.module.css'
+
+export type { TavernBackgroundModelOption }
 
 /** Background settlement status values mapped to their localized labels. */
 const SETTLEMENT_STATUS_KEYS = {
@@ -27,13 +33,6 @@ const SETTLEMENT_STATUS_KEYS = {
   done: 'status.settlementDone',
   failed: 'status.settlementFailed',
 } as const satisfies Record<'running' | 'done' | 'failed', TavernUiKey>
-
-/** One selectable background-settlement model route. */
-export interface TavernBackgroundModelOption {
-  readonly provider: string
-  readonly model: string
-  readonly label: string
-}
 
 /** 右栏「酒馆状态 / MVU」面板宿主注入属性。 */
 export interface TavernMvuInjected {
@@ -47,37 +46,12 @@ export interface TavernMvuInjected {
    */
   readonly listBackgroundModels?: (() => Promise<readonly TavernBackgroundModelOption[]>) | undefined
   readonly onForkAtSeq?: ((sessionId: SessionId, atSeq: number) => Promise<void>) | undefined
+  readonly getSessionOpenSource?: ((sessionId: SessionId) => SessionOpenStateSource | undefined) | undefined
 }
 
 type TavernMvuProps = PropsRuntime<'sidebar.right.pane.tab'>
   & InjectFace<TavernMvuInjected>
   & PropsLocale<typeof TAVERN_UI_NS>
-
-/** One transcript line returned by the session history search route. */
-interface TavernHistoryMatch {
-  readonly floor: number
-  readonly seq: number
-  readonly role: string
-  readonly snippet: string
-}
-
-/** Execute a history search and adopt its matches only if the session is still active. */
-async function runHistorySearch(
-  sessionId: SessionId,
-  query: string,
-  activeSessionRef: { readonly current: SessionId },
-  onMatches: (matches: readonly TavernHistoryMatch[]) => void,
-  onError: (message: string) => void,
-): Promise<void> {
-  try {
-    const res = await tavernApi.searchSessionHistory(sessionId, query)
-    if (activeSessionRef.current !== sessionId) return
-    onMatches(res.matches)
-  } catch (err: unknown) {
-    if (activeSessionRef.current !== sessionId) return
-    onError(err instanceof Error ? err.message : String(err))
-  }
-}
 
 function readSessionNavParam(params: unknown): SessionId | undefined {
   if (params === null || typeof params !== 'object' || !('sessionId' in params)) return undefined
@@ -94,11 +68,13 @@ export function TavernMvuPanel({
   onOpenStudio,
   listBackgroundModels,
   onForkAtSeq,
+  getSessionOpenSource,
   t,
 }: TavernMvuProps): ReactNode {
   const { tab } = useTabInfo()
   const activeSessionId = readSessionNavParam(tab.navigation.params) ?? sessionId
   const sessionRunning = useSessions(state => state.byId[activeSessionId]?.running ?? false)
+  const sessionActivating = useSessionActivating(getSessionOpenSource?.(activeSessionId))
 
   const [snapshot, setSnapshot] = useState<{ sessionId: SessionId; mvu: Awaited<ReturnType<typeof tavernApi.getMvu>> } | null>(null)
   const projection = snapshot?.sessionId === activeSessionId ? snapshot.mvu : null
@@ -111,10 +87,6 @@ export function TavernMvuPanel({
   const [guideInput, setGuideInput] = useState('')
   const [playerName, setPlayerName] = useState(t('status.defaultPlayerName'))
   const [backgroundModels, setBackgroundModels] = useState<readonly TavernBackgroundModelOption[]>([])
-  const [historyQuery, setHistoryQuery] = useState('')
-  const [historySearched, setHistorySearched] = useState(false)
-  const [historyMatches, setHistoryMatches] = useState<readonly TavernHistoryMatch[]>([])
-  const [selectedDebugFloor, setSelectedDebugFloor] = useState('')
   const [loading, setLoading] = useState(false)
   const [errorText, setErrorText] = useState<string | null>(null)
   const [anOpen, setAnOpen] = useState(false)
@@ -196,14 +168,12 @@ export function TavernMvuPanel({
     setAnEnabled(false)
     setAnDepth(4)
     setAnInterval(1)
-    setHistoryMatches([])
-    setHistorySearched(false)
-    setHistoryQuery('')
-    setSelectedDebugFloor('')
     prevRunningRef.current = sessionRunning
+    // 冷会话尚在宿主激活阶段时延后首轮读取，避免抢跑 /mvu、/background 等路由产生 404。
+    if (sessionActivating) return () => { reloadSeq.current += 1 }
     void reload()
     return () => { reloadSeq.current += 1 }
-  }, [reload])
+  }, [reload, sessionActivating])
 
   // Auto-refresh live HUD whenever an active turn finishes so MVU/posture/radar update without manual clicks.
   useEffect(() => {
@@ -348,12 +318,6 @@ export function TavernMvuPanel({
   }
 
   const settings = background?.settings
-  const selectedBackgroundModel = settings?.backgroundModel ?? null
-  const backgroundModelValue = selectedBackgroundModel === null
-    ? ''
-    : `${selectedBackgroundModel.provider}::${selectedBackgroundModel.model}`
-  const selectedModelListed = selectedBackgroundModel === null
-    || backgroundModels.some(o => o.provider === selectedBackgroundModel.provider && o.model === selectedBackgroundModel.model)
   const settlementStatus = background?.statuses.settlement
   const activeScript = projection?.activeScript
   const recentFloors = projection?.recentFloors
@@ -495,141 +459,29 @@ export function TavernMvuPanel({
         )}
 
         {/* 6. 本局称呼与行为开关（默认折叠，保持 HUD 首屏聚焦状态栏） */}
-        <details className={css.detailsDisclosure} data-testid="mvu-session-settings-fold">
-          <summary className={css.detailsSummary}>{t('status.playerTitle')}</summary>
-          <div className={css.subSection}>
-            <div className={css.row}>
-              <input
-                type="text"
-                className={`${css.input} ${css.inputGrow}`}
-                value={playerName}
-                aria-label={t('status.playerTitle')}
-                onChange={(e) => { setPlayerName(e.target.value) }}
-              />
-              <button type="button" className={css.btn} disabled={loading} onClick={() => { void saveName() }}>
-                {t('status.playerSave')}
-              </button>
-            </div>
-            {settings !== undefined && (
-              <>
-                <label className={css.toggleRow}>
-                  <input
-                    type="checkbox"
-                    checked={settings.autoCandidates}
-                    onChange={(e) => {
-                      void applySettings({ autoCandidates: e.target.checked })
-                    }}
-                  />
-                  <span>{t('status.autoCandidates')}</span>
-                </label>
-                <label className={css.toggleRow}>
-                  <input
-                    type="checkbox"
-                    checked={settings.mvuInjectMode === 'display-only'}
-                    onChange={(e) => {
-                      void applySettings({
-                        mvuInjectMode: e.target.checked ? 'display-only' : 'summary',
-                      })
-                    }}
-                  />
-                  <span>{t('status.mvuDisplayOnly')}</span>
-                </label>
-                <label className={css.controlRow}>
-                  <span className={css.controlLabel}>{t('status.promptModeLabel')}</span>
-                  <select
-                    className={`${css.select} ${css.controlSelect}`}
-                    value={settings.promptMode}
-                    onChange={(e) => {
-                      const mode = e.target.value as 'full' | 'high-freedom' | 'minimal'
-                      void applySettings({ promptMode: mode })
-                    }}
-                  >
-                    <option value="full">{t('status.promptModeFull')}</option>
-                    <option value="high-freedom">{t('status.promptModeHighFreedom')}</option>
-                    <option value="minimal">{t('status.promptModeMinimal')}</option>
-                  </select>
-                </label>
-                <label className={css.controlRow}>
-                  <span className={css.controlLabel}>{t('status.backgroundModel')}</span>
-                  <select
-                    className={`${css.select} ${css.controlSelect}`}
-                    aria-label={t('status.backgroundModel')}
-                    value={backgroundModelValue}
-                    onChange={(e) => {
-                      const value = e.target.value
-                      if (value === '') {
-                        void applySettings({ backgroundModel: null })
-                        return
-                      }
-                      const separator = value.indexOf('::')
-                      void applySettings({
-                        backgroundModel: { provider: value.slice(0, separator), model: value.slice(separator + 2) },
-                      })
-                    }}
-                  >
-                    <option value="">{t('status.backgroundModelDefault')}</option>
-                    {selectedBackgroundModel !== null && !selectedModelListed && (
-                      <option value={backgroundModelValue}>
-                        {selectedBackgroundModel.provider} / {selectedBackgroundModel.model}
-                      </option>
-                    )}
-                    {backgroundModels.map(option => (
-                      <option key={`${option.provider}::${option.model}`} value={`${option.provider}::${option.model}`}>
-                        {option.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                {settings.promptMode !== 'minimal' && (
-                  <TavernAuthorsNoteCard
-                    open={anOpen}
-                    disabled={loading}
-                    content={anContent}
-                    enabled={anEnabled}
-                    depth={anDepth}
-                    interval={anInterval}
-                    status={anStatus}
-                    onOpen={() => { setAnOpen(true); void loadAuthorsNote() }}
-                    onContentChange={setAnContent}
-                    onEnabledChange={setAnEnabled}
-                    onDepthChange={setAnDepth}
-                    onIntervalChange={setAnInterval}
-                    onSave={() => { void saveAuthorsNote() }}
-                    t={t}
-                  />
-                )}
-                {settings.promptMode !== 'minimal' && (
-                  <details className={css.detailsDisclosure}>
-                    <summary className={css.detailsSummary}>{t('status.fineInjectTitle')}</summary>
-                    <div className={css.cardGrid}>
-                      {(
-                        [
-                          ['injectWorldInfo', 'status.injectWorldInfo'],
-                          ['injectPreset', 'status.injectPreset'],
-                          ['injectPosture', 'status.injectPosture'],
-                          ['injectGuides', 'status.injectGuides'],
-                          ['injectWritingSkills', 'status.injectWritingSkills'],
-                        ] as const
-                      ).map(([key, labelKey]) => (
-                        <label key={key} className={css.toggleRow}>
-                          <input
-                            type="checkbox"
-                            checked={settings[key] !== false}
-                            onChange={(e) => {
-                              void applySettings({ [key]: e.target.checked })
-                            }}
-                          />
-                          <span>{t(labelKey)}</span>
-                        </label>
-                      ))}
-                    </div>
-                  </details>
-                )}
-                <TavernBudgetRecallSection sessionId={activeSessionId} disabled={loading} t={t} />
-              </>
-            )}
-          </div>
-        </details>
+        <TavernMvuSettingsFold
+          sessionId={activeSessionId}
+          loading={loading}
+          playerName={playerName}
+          onPlayerNameChange={setPlayerName}
+          onSaveName={saveName}
+          settings={settings}
+          backgroundModels={backgroundModels}
+          onApplySettings={applySettings}
+          anOpen={anOpen}
+          anContent={anContent}
+          anEnabled={anEnabled}
+          anDepth={anDepth}
+          anInterval={anInterval}
+          anStatus={anStatus}
+          onOpenAuthorsNote={() => { setAnOpen(true); void loadAuthorsNote() }}
+          onAnContentChange={setAnContent}
+          onAnEnabledChange={setAnEnabled}
+          onAnDepthChange={setAnDepth}
+          onAnIntervalChange={setAnInterval}
+          onSaveAuthorsNote={saveAuthorsNote}
+          t={t}
+        />
 
         {/* 7. 持续 Guide（默认折叠，展示当前条数） */}
         <details className={css.detailsDisclosure} data-testid="mvu-guides-fold">
@@ -696,126 +548,15 @@ export function TavernMvuPanel({
           t={t}
         />
 
-        {/* 8.5 剧情楼层全文检索（默认折叠） */}
-        <details className={css.detailsDisclosure} data-testid="mvu-history-search-fold">
-          <summary className={css.detailsSummary}>{t('status.historySearchFold')}</summary>
-          <div className={css.subSection}>
-            <div className={css.row}>
-              <input
-                type="text"
-                className={`${css.input} ${css.inputGrow}`}
-                value={historyQuery}
-                onChange={(e) => { setHistoryQuery(e.target.value) }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && historyQuery.trim() !== '') {
-                    void runHistorySearch(
-                      activeSessionId,
-                      historyQuery.trim(),
-                      activeSessionRef,
-                      (matches) => { setHistoryMatches(matches); setHistorySearched(true) },
-                      setErrorText,
-                    )
-                  }
-                }}
-                aria-label={t('status.historySearchPlaceholder')}
-                placeholder={t('status.historySearchPlaceholder')}
-              />
-              <button
-                type="button"
-                className={css.btn}
-                disabled={loading || historyQuery.trim() === ''}
-                onClick={() => {
-                  void runHistorySearch(
-                    activeSessionId,
-                    historyQuery.trim(),
-                    activeSessionRef,
-                    (matches) => { setHistoryMatches(matches); setHistorySearched(true) },
-                    setErrorText,
-                  )
-                }}
-              >
-                {t('status.historySearchBtn')}
-              </button>
-            </div>
-            {historySearched && historyMatches.length === 0 && (
-              <div className={css.statusLine}>{t('status.historySearchEmpty')}</div>
-            )}
-            {historyMatches.map(m => (
-              <div key={`${m.seq}-${m.floor}`} className={css.historyMatchCard}>
-                <div className={css.historyMatchMeta}>
-                  <span>{t('status.historyFloorLabel', { floor: String(m.floor) })}</span>
-                  <span>{m.role === 'assistant' ? t('world.roleAssistant') : t('world.roleUser')}</span>
-                </div>
-                <div className={css.historyMatchSnippet}>{m.snippet}</div>
-              </div>
-            ))}
-          </div>
-        </details>
-
-        {/* 9. 故事导出与问题排查 */}
-        <div className={css.section}>
-          <div className={css.row}>
-            <button
-              type="button"
-              className={css.btn}
-              disabled={loading}
-              onClick={() => {
-                void tavernApi.exportStory(activeSessionId)
-                  .then(({ filename, markdown }) => {
-                    const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' })
-                    const url = URL.createObjectURL(blob)
-                    const a = document.createElement('a')
-                    a.href = url
-                    a.download = filename
-                    a.click()
-                    URL.revokeObjectURL(url)
-                  })
-                  .catch((e: unknown) => { setErrorText(e instanceof Error ? e.message : String(e)) })
-              }}
-            >
-              {t('status.exportStory')}
-            </button>
-          </div>
-          {onDebugSession !== undefined && (
-            <details className={css.detailsDisclosure} data-testid="mvu-debug-section">
-              <summary className={css.detailsSummary}>{t('status.debugSectionTitle')}</summary>
-              <div className={css.subSection}>
-                {recentFloors !== undefined && recentFloors.length > 0 && (
-                  <label className={css.controlRow}>
-                    <span className={css.controlLabel}>{t('status.debugFloorLabel')}</span>
-                    <select
-                      className={`${css.select} ${css.controlSelect}`}
-                      aria-label={t('status.debugFloorLabel')}
-                      value={selectedDebugFloor}
-                      onChange={(e) => { setSelectedDebugFloor(e.target.value) }}
-                    >
-                      <option value="">{t('status.debugLatestFloor')}</option>
-                      {recentFloors.map(f => (
-                        <option key={f.floor} value={String(f.floor)}>
-                          {t('status.debugFloorOption', { floor: String(f.floor), preview: f.preview })}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                )}
-                <button
-                  type="button"
-                  className={css.btn}
-                  disabled={loading}
-                  onClick={() => {
-                    if (selectedDebugFloor === '') {
-                      onDebugSession(activeSessionId)
-                      return
-                    }
-                    onDebugSession(activeSessionId, Number(selectedDebugFloor))
-                  }}
-                >
-                  {t('status.debugWithAgent')}
-                </button>
-              </div>
-            </details>
-          )}
-        </div>
+        {/* 8.5 & 9. 剧情楼层全文检索、故事导出与问题排查 */}
+        <TavernMvuHistoryDebugSection
+          sessionId={activeSessionId}
+          loading={loading}
+          recentFloors={recentFloors}
+          onDebugSession={onDebugSession}
+          onError={setErrorText}
+          t={t}
+        />
 
         {/* 8. 开发者手动脚本与 STscript 调试区 */}
         <TavernMvuDevTools

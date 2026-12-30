@@ -1,5 +1,6 @@
 import { mkdtemp, rm } from 'node:fs/promises'
-import { ServerResponse } from 'node:http'
+import { IncomingMessage, ServerResponse } from 'node:http'
+import { Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
@@ -116,5 +117,107 @@ describe('酒馆会话配置路由', () => {
     await call('POST', 'group/next-speaker', { cardId: 'speaker' })
     expect((await call('POST', 'group/next-speaker', { cardId: 42 })).status).toBe(400)
     expect((await store.getSessionConfig(sessionId))?.groupConfig?.nextSpeakerCardId).toBe('speaker')
+  })
+
+  async function makeCard(name: string) {
+    const raw = Buffer.from(JSON.stringify({
+      spec: 'chara_card_v2',
+      spec_version: '2.0',
+      data: { name, description: '', personality: '', scenario: '', first_mes: 'Hi', mes_example: '' },
+    }))
+    return store.importCardBuffer(raw, `${name}.json`)
+  }
+
+  it.each([
+    { method: 'PATCH', resource: 'auto-recall', body: { autoRecallTopK: 9 } },
+    { method: 'PATCH', resource: 'authors-note', body: { content: '竞态写入' } },
+    { method: 'PATCH', resource: 'context-budget', body: { maxContextTokens: 4096 } },
+    { method: 'PUT', resource: 'group', body: { enabled: true } },
+    { method: 'POST', resource: 'group/next-speaker', body: { cardId: 'speaker' } },
+    { method: 'PATCH', resource: 'settings', body: { autoCandidates: true } },
+  ])('$method $resource 读取请求体期间卸载会话后返回 404 且不写入配置', async ({ method, resource, body }) => {
+    const url = new URL(`http://localhost/api/tavern/sessions/${sessionId}/${resource}`)
+    const data = Buffer.from(JSON.stringify(body))
+    const req = new IncomingMessage(new Socket())
+    req.method = method
+    req.url = url.pathname
+    req.headers = { 'content-type': 'application/json', 'content-length': String(data.length) }
+    const res = new ServerResponse(req)
+    const end = vi.spyOn(res, 'end').mockReturnValue(res)
+    const session = ctx.sessions.get(sessionId)!
+    const appendSpy = vi.spyOn(session, 'append')
+    let mounted = true
+    vi.spyOn(ctx.sessions, 'get').mockImplementation(id => (mounted && id === sessionId ? session : undefined))
+    const pending = handleSessionRoutes({
+      ctx, assetStore: store, config: ConfigSchema({}), req, res, method, url, segs: pathSegments(url.pathname),
+    })
+    await Promise.resolve()
+    mounted = false
+    req.push(data)
+    req.push(null)
+    const handled = await pending
+    const raw: unknown = end.mock.calls[0]?.[0]
+    expect(handled).toBe(true)
+    expect(res.statusCode).toBe(404)
+    expect(typeof raw === 'string' ? JSON.parse(raw) : undefined).toEqual({ error: 'SESSION_NOT_FOUND' })
+    expect(await store.getSessionConfig(sessionId)).toBeNull()
+    expect(appendSpy).not.toHaveBeenCalled()
+  })
+
+  it('POST scripts/:id/cursor 读取请求体期间卸载会话后返回 404 且不更新游标', async () => {
+    const script = await store.importScript({ title: '剧本', rawText: '第一幕\n\n第二幕' })
+    const url = new URL(`http://localhost/api/tavern/sessions/${sessionId}/scripts/${script.id}/cursor`)
+    const data = Buffer.from(JSON.stringify({ cursorIndex: 0 }))
+    const req = new IncomingMessage(new Socket())
+    req.method = 'POST'
+    req.url = url.pathname
+    req.headers = { 'content-type': 'application/json', 'content-length': String(data.length) }
+    const res = new ServerResponse(req)
+    const end = vi.spyOn(res, 'end').mockReturnValue(res)
+    const setCursor = vi.spyOn(store, 'setSessionScriptCursor')
+    const session = ctx.sessions.get(sessionId)!
+    let mounted = true
+    vi.spyOn(ctx.sessions, 'get').mockImplementation(id => (mounted && id === sessionId ? session : undefined))
+    const pending = handleSessionRoutes({
+      ctx, assetStore: store, config: ConfigSchema({}), req, res, method: 'POST', url, segs: pathSegments(url.pathname),
+    })
+    await Promise.resolve()
+    mounted = false
+    req.push(data)
+    req.push(null)
+    const handled = await pending
+    const raw: unknown = end.mock.calls[0]?.[0]
+    expect(handled).toBe(true)
+    expect(res.statusCode).toBe(404)
+    expect(typeof raw === 'string' ? JSON.parse(raw) : undefined).toEqual({ error: 'SESSION_NOT_FOUND' })
+    expect(setCursor).not.toHaveBeenCalled()
+  })
+
+  it('更新群聊配置时若角色卡读取失败则不落盘半成品配置', async () => {
+    const okCard = await makeCard('iris')
+    const getCardSpy = vi.spyOn(store, 'getCard').mockImplementation(async (id) => {
+      if (id === 'card-eio') throw Object.assign(new Error('EIO: i/o error'), { code: 'EIO' })
+      return okCard
+    })
+    await expect(
+      call('PUT', 'group', { enabled: true, memberCardIds: [okCard.cardId, 'card-eio'] }),
+    ).rejects.toThrow('EIO')
+    expect(getCardSpy).toHaveBeenCalledWith(okCard.cardId)
+    expect(getCardSpy).toHaveBeenCalledWith('card-eio')
+    expect(await store.getSessionConfig(sessionId)).toBeNull()
+  })
+
+  it('更新群聊配置时若角色卡读取期间卸载会话则返回 404 且不写入配置', async () => {
+    const okCard = await makeCard('lin')
+    const session = ctx.sessions.get(sessionId)!
+    let mounted = true
+    vi.spyOn(ctx.sessions, 'get').mockImplementation(id => (mounted && id === sessionId ? session : undefined))
+    vi.spyOn(store, 'getCard').mockImplementation(async () => {
+      mounted = false
+      return okCard
+    })
+    const response = await call('PUT', 'group', { enabled: true, memberCardIds: [okCard.cardId] })
+    expect(response).toEqual({ handled: true, status: 404, json: { error: 'SESSION_NOT_FOUND' } })
+    expect(await store.getSessionConfig(sessionId)).toBeNull()
   })
 })

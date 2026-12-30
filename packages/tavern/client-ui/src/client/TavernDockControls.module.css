@@ -4,6 +4,8 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .dockPillAccent {
@@ -25,7 +27,10 @@
 .dockPublishGroup {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .creatorHeroBox {
@@ -53,6 +58,8 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .heroActionBtn {
@@ -74,7 +81,11 @@
   font-weight: 500;
   cursor: pointer;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
-  transition: background-color 150ms ease, border-color 150ms ease, transform 140ms ease, box-shadow 150ms ease;
+  transition:
+    background-color var(--dsh-ui-motion-base, 140ms) ease,
+    border-color var(--dsh-ui-motion-base, 140ms) ease,
+    transform var(--dsh-ui-motion-base, 140ms) ease,
+    box-shadow var(--dsh-ui-motion-base, 140ms) ease;
 }
 
 .heroActionBtn:active:not(:disabled) {
@@ -149,7 +160,9 @@
   line-height: 20px;
   white-space: nowrap;
   cursor: pointer;
-  transition: background-color 140ms ease, border-color 140ms ease;
+  transition:
+    background-color var(--dsh-ui-motion-base, 140ms) ease,
+    border-color var(--dsh-ui-motion-base, 140ms) ease;
 }
 
 .suggestionChip:hover:not(:disabled) {
@@ -204,7 +217,7 @@
 
 .candidatesList {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
   gap: 8px;
 }
 
@@ -221,7 +234,11 @@
   line-height: 1.55;
   text-align: left;
   cursor: pointer;
-  transition: border-color 150ms ease, background-color 150ms ease, transform 140ms ease, box-shadow 150ms ease;
+  transition:
+    border-color var(--dsh-ui-motion-base, 140ms) ease,
+    background-color var(--dsh-ui-motion-base, 140ms) ease,
+    transform var(--dsh-ui-motion-base, 140ms) ease,
+    box-shadow var(--dsh-ui-motion-base, 140ms) ease;
 }
 
 .candidateCard:active {
@@ -270,14 +287,15 @@
   flex-wrap: wrap;
   justify-content: center;
   gap: 8px;
-  max-width: 680px;
+  width: 100%;
+  max-width: min(680px, 100%);
 }
 
 .heroScenarioTile {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  max-width: 220px;
+  max-width: min(220px, 100%);
   padding: 5px 12px;
   border: 0.5px solid var(--dsw-alias-border-l2);
   border-radius: var(--dsw-radius-sm);
@@ -287,7 +305,10 @@
   line-height: 17px;
   font-weight: 500;
   cursor: pointer;
-  transition: border-color 140ms ease, background-color 140ms ease, transform 120ms ease;
+  transition:
+    border-color var(--dsh-ui-motion-base, 140ms) ease,
+    background-color var(--dsh-ui-motion-base, 140ms) ease,
+    transform var(--dsh-ui-motion-fast, 110ms) ease;
 }
 
 .heroScenarioTile:active {
@@ -306,4 +327,30 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+@media (max-width: 480px) {
+  .heroActionBtn {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .heroActionBtn,
+  .suggestionChip,
+  .candidateCard,
+  .heroScenarioTile {
+    transition: none;
+  }
+  .heroActionBtn:hover:not(:disabled),
+  .heroActionBtn:active:not(:disabled),
+  .heroActionPrimary:hover:not(:disabled),
+  .candidateCard:hover,
+  .candidateCard:active,
+  .heroScenarioTile:hover,
+  .heroScenarioTile:active {
+    transform: none;
+  }
 }

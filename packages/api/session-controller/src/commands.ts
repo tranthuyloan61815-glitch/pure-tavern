@@ -286,7 +286,8 @@ export class SessionCommandController {
         'session/fork-unavailable',
         request.atSeq === undefined
           ? `session "${request.sessionId}" has no completed turn to fork from`
-          : `event ${String(request.atSeq)} does not exist in session "${request.sessionId}" (last seq: ${String(source.events.at(-1)?.seq ?? 'none')})`,
+          : `event ${String(request.atSeq)} does not exist in session "${request.sessionId}"`
+            + ` (last seq: ${String(source.events.at(-1)?.seq ?? 'none')})`,
         { sessionId: request.sessionId },
       )
     }
@@ -357,7 +358,9 @@ export class SessionCommandController {
           const inbox = agent.inbox
           if (request.mode !== 'queue' || this.continuation.stateOf(agent.session).ending === null
             || inbox.nextTurn.length > 0 || inbox.nextStep.some(message => message.source.kind === 'user')) {
-            throw new RemoteError('session/agent-busy', 'generation continuation is unavailable', { reason: 'NO_CONTINUABLE_FAILURE_OR_PENDING_INPUT' })
+            throw new RemoteError('session/agent-busy', 'generation continuation is unavailable', {
+              reason: 'NO_CONTINUABLE_FAILURE_OR_PENDING_INPUT',
+            })
           }
           agent.followup(createUserMessage({ content: [], source }))
           return Promise.resolve({ accepted: true as const })
@@ -607,6 +610,7 @@ export class SessionCommandController {
   /** 导入 SillyTavern 经典 JSON/JSONL 记录为原生酒馆事件流。 */
   importClassicChat(request: SessionImportClassicChatRequest): Promise<SessionImportClassicChatValue> {
     return executeImportClassicChat(this.ctx, this.agents, this.defaultCwd, request)
+      .catch((error: unknown) => this.rejectCreation(error))
   }
 
   private async resolveAgent(sessionId: SessionId): Promise<Agent> {

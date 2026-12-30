@@ -10,6 +10,7 @@ import {
   applyTavernThemeToDocument,
   clearTavernThemeFromDocument,
   parseClassicChatClientText,
+  TavernApiError,
   tavernApi,
   tavernCardAvatarUrl,
 } from '../src/client/api.ts'
@@ -96,22 +97,34 @@ describe('response handling', () => {
     await expect(tavernApi.getMvu('s1')).resolves.toEqual({ variables: { hp: 1 }, summary: 's' })
   })
 
-  it('throws the raw text of an error response that is not JSON', async () => {
+  it('throws typed TavernApiError for non-OK responses', async () => {
     respondWith(500, '内部错误文本')
-    await expect(tavernApi.listCards()).rejects.toThrow('内部错误文本')
+    await expect(tavernApi.listCards()).rejects.toMatchObject({
+      name: 'TavernApiError', status: 500, code: 'HTTP_500', message: '内部错误文本',
+    })
 
     // An empty error body falls back to the status line.
     respondWith(502, '')
-    await expect(tavernApi.listCards()).rejects.toThrow('HTTP 502')
+    await expect(tavernApi.listCards()).rejects.toMatchObject({
+      name: 'TavernApiError', status: 502, code: 'HTTP_502', message: 'HTTP 502',
+    })
+
+    // A non-object JSON error body still yields TavernApiError instead of TypeError.
+    respondWith(500, 'null')
+    await expect(tavernApi.listCards()).rejects.toBeInstanceOf(TavernApiError)
   })
 
-  it('throws the error field of a JSON error response', async () => {
-    respondWith(400, '{"error":"字段无效"}')
-    await expect(tavernApi.listCards()).rejects.toThrow('字段无效')
+  it('throws typed TavernApiError with code and error field from JSON error bodies', async () => {
+    respondWith(400, '{"code":"BAD_REQUEST","error":"字段无效"}')
+    await expect(tavernApi.listCards()).rejects.toMatchObject({
+      name: 'TavernApiError', status: 400, code: 'BAD_REQUEST', message: '字段无效',
+    })
 
     // A JSON error body without an `error` string falls back to the status.
     respondWith(404, '{"code":"NOT_FOUND"}')
-    await expect(tavernApi.listCards()).rejects.toThrow('HTTP 404')
+    await expect(tavernApi.listCards()).rejects.toMatchObject({
+      name: 'TavernApiError', status: 404, code: 'NOT_FOUND', message: 'HTTP 404',
+    })
   })
 
   it('keeps a JSON body whose text is blank apart from whitespace', async () => {
@@ -119,11 +132,48 @@ describe('response handling', () => {
     await expect(tavernApi.getMvu('s1')).resolves.toEqual({})
   })
 
-  it('answers an empty object for a successful response that is not JSON', async () => {
-    // A 200 whose body is not JSON leaves the parsed object empty rather than
-    // throwing; only an error response surfaces its raw text.
-    respondWith(200, 'not json at all')
-    await expect(tavernApi.getMvu('s1')).resolves.toEqual({})
+  it.each([
+    'not json at all',
+    '<html><body>502 Proxy Error</body></html>',
+    '{"cards":[{"cardId":"c1"',
+  ])('throws TavernApiError(INVALID_JSON) for non-empty 2xx body: %s', async (badBody) => {
+    respondWith(200, badBody)
+    await expect(tavernApi.getMvu('s1')).rejects.toMatchObject({
+      name: 'TavernApiError',
+      status: 200,
+      code: 'INVALID_JSON',
+    })
+  })
+
+  it('forwards AbortSignal through optional trailing options on read, PATCH, preview, and AI methods', async () => {
+    const controller = new AbortController()
+    const calls: Array<() => Promise<unknown>> = [
+      () => tavernApi.listCards({ signal: controller.signal }),
+      () => tavernApi.getCard('c1', { signal: controller.signal }),
+      () => tavernApi.getPromptPreview('s1', 'draft', 2, { signal: controller.signal }),
+      () => tavernApi.updateCard('c1', { name: 'n' }, { signal: controller.signal }),
+      () => tavernApi.updateSettings('s1', { promptMode: 'minimal' }, { signal: controller.signal }),
+      () => tavernApi.updateAuthorsNote('s1', { content: 'x' }, { signal: controller.signal }),
+      () => tavernApi.updateContextBudget('s1', { maxContextTokens: 1024 }, { signal: controller.signal }),
+      () => tavernApi.updateAutoRecall('s1', { autoRecallTopK: 4 }, { signal: controller.signal }),
+      () => tavernApi.patchCast('s1', 'm1', { presentInScene: true }, { signal: controller.signal }),
+      () => tavernApi.setPlayerName('s1', 'Hero', { signal: controller.signal }),
+      () => tavernApi.renameScript('sc1', 'Title', { signal: controller.signal }),
+      () => tavernApi.updateScriptChunks('sc1', [], undefined, { signal: controller.signal }),
+      () => tavernApi.generateCandidates('s1', 'hint', { signal: controller.signal }),
+      () => tavernApi.summarizeChapter('s1', true, { signal: controller.signal }),
+      () => tavernApi.runAiAssist('summarize', 'text', { signal: controller.signal }),
+      () => tavernApi.evaluateSandbox({ template: 'hi' }, { signal: controller.signal }),
+    ]
+    for (const invoke of calls) {
+      const fetchMock = respondWith(
+        200,
+        '{"cards":[],"card":{},"preview":{},"settings":{},"authorsNote":{},"contextBudget":{},'
+        + '"member":{},"userName":"Hero","script":{},"candidates":[],"text":"ok","result":{}}',
+      )
+      await invoke()
+      expect((fetchMock.mock.calls[0]![1] as RequestInit).signal).toBe(controller.signal)
+    }
   })
 
   it('rewrites a leading slash into the same relative path', async () => {

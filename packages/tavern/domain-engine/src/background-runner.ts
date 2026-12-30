@@ -11,6 +11,7 @@ import { SessionSeq, type Session } from '@deepseek-ai/dsh-session'
 import type { TavernAssetStore, TavernCastMember, TavernWorldInfoEntry } from '@deepseek-ai/dsh-tavern-asset-library'
 import {
   applyBackgroundCastUpdates,
+  type BackgroundEffortCache,
   buildCastUpdateGuidance,
   buildRecentTranscriptSnippet,
   chapterSource,
@@ -50,6 +51,7 @@ export class TavernBackgroundRunner {
   private readonly settlementPromises = new Map<string, Promise<void>>()
   private readonly chapterSummaries = new Map<Session, { task: Promise<TavernChapterSummaryResult>; request: { force: boolean } }>()
   private readonly controllers = new Set<AbortController>()
+  private readonly minEffortCache: BackgroundEffortCache = new Map()
   private stopped = false
 
   constructor(
@@ -70,6 +72,7 @@ export class TavernBackgroundRunner {
       controller.abort()
     }
     this.controllers.clear()
+    this.minEffortCache.clear()
     this.chains.clear()
     this.settlementPromises.clear()
     this.chapterSummaries.clear()
@@ -87,7 +90,7 @@ export class TavernBackgroundRunner {
     const onOuterAbort = (): void => { controller.abort() }
     signal?.addEventListener('abort', onOuterAbort, { once: true })
     try {
-      return await runBackgroundLlm(this.ctx, session, this.config, systemPrompt, userPrompt, controller.signal)
+      return await runBackgroundLlm(this.ctx, session, this.config, systemPrompt, userPrompt, controller.signal, this.minEffortCache)
     } finally {
       signal?.removeEventListener('abort', onOuterAbort)
       this.controllers.delete(controller)

@@ -99,6 +99,60 @@ describe('desktop package-set selection', () => {
   })
 })
 
+describe('桌面酒馆生产依赖', () => {
+  const cli = '@deepseek-ai/dsh'
+  const host = '@deepseek-ai/dsh-desktop-host'
+  const base = '@deepseek-ai/dsh-base'
+  const web = '@deepseek-ai/dsh-web-app'
+  const assets = '@deepseek-ai/dsh-tavern-asset-library'
+  const domain = '@deepseek-ai/dsh-tavern-domain-engine'
+  const client = '@deepseek-ai/dsh-tavern-client-ui'
+  const target = { platform: 'win32', arch: 'x64' } as const
+
+  // 从发布入口裁出真实的酒馆依赖关系，避免用手写清单掩盖生产依赖缺失。
+  function production(path: string, included: string[]): PackedDesktopPackage {
+    const file = join(import.meta.dirname, '../../..', path, 'package.json')
+    const manifest = JSON.parse(readFileSync(file, 'utf8')) as { name: string; dependencies: Record<string, string> }
+    const dependencies = Object.fromEntries(Object.entries(manifest.dependencies).filter(([id]) => included.includes(id)))
+    return packed(manifest.name, { dependencies })
+  }
+
+  function available(bundles = [base, web]) {
+    return new Map<string, PackedDesktopPackage>([
+      [host, packed(host, { dependencies: { [cli]: '1.0.0' } })],
+      [cli, production('apps/cli', bundles)],
+      [base, production('packages/bundle/base', [assets, domain, client])],
+      [web, production('packages/bundle/web-app', [assets, domain, client])],
+      [domain, production('packages/tavern/domain-engine', [assets])],
+      [assets, packed(assets)],
+      [client, packed(client)],
+    ])
+  }
+
+  it.each([
+    { bundles: [base], expected: [assets, domain] },
+    { bundles: [web], expected: [assets, client, domain] },
+    { bundles: [base, web], expected: [assets, client, domain] },
+  ])('从 $bundles 收集酒馆包，多个入口共享的依赖只保留一次', ({ bundles, expected }) => {
+    const selected = selectDesktopPackageClosure(available(bundles), target).map(entry => entry.manifest.name)
+    expect(selected.filter(name => typeof name === 'string' && name.startsWith('@deepseek-ai/dsh-tavern-'))).toEqual(expected)
+  })
+
+  it.each([assets, domain, client])('缺少必要酒馆包 %s 时停止打包', (name) => {
+    const packages = available()
+    packages.delete(name)
+    expect(() => selectDesktopPackageClosure(packages, target)).toThrow('requires unpacked package ' + name)
+  })
+
+  it('仅在开发依赖中引用客户端时不将其带入基础包', () => {
+    const packages = available([base])
+    packages.set(base, packed(base, { ...packages.get(base)!.manifest, devDependencies: { [client]: '1.0.0' } }))
+    const selected = selectDesktopPackageClosure(packages, target).map(entry => entry.manifest.name)
+    expect(selected).toContain(domain)
+    expect(selected).not.toContain(client)
+  })
+})
+
 const macProvider = '@deepseek-ai/dsh-experimental-cua-macos'
 const cuaBundle = '@deepseek-ai/dsh-cua-bundle'
 const targetManifests = () => new Map<string, PackedDesktopPackage>([

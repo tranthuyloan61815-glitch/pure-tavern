@@ -2,11 +2,11 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, sep } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
-import { SessionId } from '@deepseek-ai/dsh-session'
+import { Session, SessionId } from '@deepseek-ai/dsh-session'
 import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import SessionProjectionCache from '@deepseek-ai/dsh-session-projection-cache'
 import Storage from '@deepseek-ai/dsh-storage'
@@ -14,6 +14,7 @@ import * as StorageDomain from '@deepseek-ai/dsh-storage-domain'
 import * as StorageJson from '@deepseek-ai/dsh-storage-json'
 import WorkspaceRegistry from '@deepseek-ai/dsh-workspace'
 import { MockAdapter } from '../../../core/agent-loop/tests/mock-adapter.ts'
+import { ApiSessionAgentController, ApiSessionCwdConflict, ApiSessionSubagentOwnership } from '../src/agent.ts'
 import type { SessionController } from '../src/index.ts'
 import { createSessionTestController } from './test-remote.ts'
 
@@ -52,6 +53,7 @@ describe('经典聊天导入的会话目录与复用', () => {
   })
 
   afterEach(async () => {
+    vi.restoreAllMocks()
     try {
       await ctx.fiber.dispose()
     } finally {
@@ -162,5 +164,125 @@ describe('经典聊天导入的会话目录与复用', () => {
     const imported = await controller.importClassicChat({ sessionId, ...chat })
     expect(imported.sessionId).toBe(sessionId)
     expect(live(sessionId).header.cwd).toBe(join(root, 'default'))
+  })
+
+  it('旧会话头没有目录且导入未指定目录时保留原日志，在默认目录新建', async () => {
+    const sessionId = SessionId('legacy-without-cwd')
+    {
+      await using writer = await ctx.sessionPersistence.create(Session.create(sessionId).header)
+      await writer.flush()
+    }
+    const imported = await controller.importClassicChat({ sessionId, ...chat })
+    expect(imported.sessionId).not.toBe(sessionId)
+    expect(live(imported.sessionId).header.cwd).toBe(join(root, 'default'))
+    await using original = await ctx.sessionPersistence.open(sessionId, 'read')
+    expect(original.header.cwd).toBeUndefined()
+    expect((await original.read()).events).toEqual([])
+  })
+
+  it('重启后激活首帧和并发读取等待同一次恢复，普通历史读取独立完成', async () => {
+    const { sessionId } = await controller.importClassicChat({ ...chat })
+    await ctx.sessions.flush(live(sessionId))
+    await ctx.fiber.dispose()
+    await start()
+    const started = Promise.withResolvers<undefined>()
+    const release = Promise.withResolvers<undefined>()
+    const resume = ctx.agents.resume.bind(ctx.agents)
+    const activation = vi.spyOn(ctx.agents, 'resume').mockImplementation(async (request) => {
+      started.resolve(undefined)
+      await release.promise
+      return resume(request)
+    })
+    const address = { kind: 'session', sessionId } as const
+    const abort = new AbortController()
+    const active = controller.follow({ address, activate: true }, abort.signal)[Symbol.asyncIterator]()
+    const passive = controller.follow({ address }, abort.signal)[Symbol.asyncIterator]()
+    const opening = active.next().then(frame => ({ frame, session: ctx.sessions.get(sessionId) }))
+    try {
+      await started.promise
+      const concurrent = controller.resolveAgent(sessionId)
+      const first = await Promise.race([
+        opening.then(() => '激活首帧'),
+        concurrent.then(() => '并发读取'),
+        passive.next().then(frame => frame.done ? '结束' : frame.value.type),
+      ])
+      expect(first).toBe('snapshot')
+      expect(ctx.sessions.get(sessionId)).toBeUndefined()
+      release.resolve(undefined)
+      const [{ frame, session }, result] = await Promise.all([opening, concurrent])
+      expect(frame).toMatchObject({ done: false, value: { type: 'snapshot' } })
+      expect(session).toBe(live(sessionId))
+      if ('error' in result) throw result.error
+      expect(result.agent.session).toBe(session)
+      expect(activation).toHaveBeenCalledOnce()
+    } finally {
+      release.resolve(undefined)
+      abort.abort()
+      await Promise.all([active.return?.(), passive.return?.()])
+    }
+  })
+
+  it('真实不存在的会话仍返回未找到，不创建替代会话', async () => {
+    const sessionId = SessionId('missing-history')
+    const address = { kind: 'session', sessionId } as const
+    const iterator = controller.follow({ address, activate: true }, new AbortController().signal)[Symbol.asyncIterator]()
+    await expect(iterator.next()).rejects.toMatchObject({ code: 'session/not-found' })
+    await expect(controller.resolveAgent(sessionId)).resolves.toMatchObject({ error: { code: 'session/not-found' } })
+    expect(ctx.sessions.get(sessionId)).toBeUndefined()
+    expect(await ctx.sessionPersistence.stat(sessionId)).toBeUndefined()
+  })
+
+  it.each(['', sep])('显式目录与原工作区匹配时另建的会话仍挂接（路径后缀：%s）', async (suffix) => {
+    const workspace = await ctx.workspaceRegistry.create(root)
+    const { sessionId } = await controller.create({ workspaceId: workspace.id })
+    await controller.importClassicChat({ sessionId, ...chat })
+    const imported = await controller.importClassicChat({ sessionId, cwd: workspace.path + suffix, ...chat })
+    expect(imported.sessionId).not.toBe(sessionId)
+    expect(new Set(workspace.sessionIds)).toEqual(new Set([sessionId, imported.sessionId]))
+  })
+
+  it('挂接失败时释放新会话及写锁，不影响原会话', async () => {
+    const workspace = await ctx.workspaceRegistry.create(root)
+    const { sessionId } = await controller.create({ workspaceId: workspace.id })
+    await controller.importClassicChat({ sessionId, ...chat })
+    const source = live(sessionId)
+    const attach = vi.spyOn(workspace, 'attachSession').mockRejectedValueOnce(new Error('工作区写入失败'))
+    await expect(controller.importClassicChat({ sessionId, ...chat })).rejects.toMatchObject({
+      code: 'session/workspace-attach-failed', details: { workspaceId: workspace.id },
+    })
+    const orphan = attach.mock.calls[0]?.[0]
+    if (!orphan) throw new Error('未尝试挂接新会话')
+    expect(orphan).not.toBe(sessionId)
+    expect(ctx.agents.get(orphan)).toBeUndefined()
+    expect(ctx.sessions.get(orphan)).toBeUndefined()
+    expect(live(sessionId)).toBe(source)
+    expect(workspace.sessionIds).toEqual([sessionId])
+    expect(ctx.workspaceRegistry.archivedSessionIds).toContain(orphan)
+    await using writer = await ctx.sessionPersistence.open(orphan, 'write')
+    expect((await writer.read()).events.some(event => event.type === 'turn/start')).toBe(false)
+  })
+
+  it('继承目录时遇到真正的目录冲突不改用新标识，创建拒绝统一映射', async () => {
+    const sessionId = SessionId('conflict')
+    const conflict = new ApiSessionCwdConflict(sessionId, root, join(root, 'other'))
+    const create = vi.spyOn(ApiSessionAgentController.prototype, 'createSession')
+      .mockRejectedValueOnce(conflict)
+      .mockRejectedValueOnce(new ApiSessionSubagentOwnership(sessionId))
+    await expect(controller.importClassicChat({ sessionId, ...chat })).rejects.toMatchObject({
+      code: 'session/conflict', details: { sessionId, requestedCwd: root, existingCwd: conflict.existingCwd },
+    })
+    await expect(controller.importClassicChat({ sessionId, ...chat })).rejects.toMatchObject({ code: 'session/agent-busy' })
+    expect(create).toHaveBeenCalledTimes(2)
+  })
+
+  it('工作区挂接与归档均失败时保留原错误码并报告清理失败', async () => {
+    const workspace = await ctx.workspaceRegistry.create(root)
+    const { sessionId } = await controller.create({ workspaceId: workspace.id })
+    await controller.importClassicChat({ sessionId, ...chat })
+    vi.spyOn(workspace, 'attachSession').mockRejectedValueOnce(new Error('挂接失败'))
+    vi.spyOn(ctx.workspaceRegistry, 'archiveSession').mockRejectedValueOnce(new Error('归档失败'))
+    const imported = controller.importClassicChat({ sessionId, ...chat })
+    await expect(imported).rejects.toMatchObject({ code: 'session/workspace-attach-failed', details: { workspaceId: workspace.id } })
+    await expect(imported).rejects.toThrow(/挂接和清理均失败/)
   })
 })

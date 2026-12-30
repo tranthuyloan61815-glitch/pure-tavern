@@ -15,12 +15,12 @@ export class WebController {
   /**
    * @param ctx - Host context carrying Session queries and identity projections.
    * @param historyController - passive reading and listener construction.
-   * @param promote - background activation requested before an opening snapshot is delivered.
+   * @param promote - 接管观察租约并在激活结束后放行首帧。
    */
   constructor(
     private readonly ctx: Context,
     private readonly historyController: HistoryController,
-    private readonly promote: (observation: SessionObservation) => void,
+    private readonly promote: (observation: SessionObservation) => void | Promise<void>,
   ) {}
 
   /**
@@ -56,18 +56,22 @@ export class WebController {
       opening = { ...opening, assistantStream }
       assistantListener.setOrdinalCut(ordinal)
     }
-    // Increments come from the queue, so the opening ends this lease in every branch;
-    // activation continues on its own retained lease. Promotion starts before the opening is
-    // delivered, so a consumer that stops after the snapshot still gets the activation it asked for.
+    // 首帧会触发依赖活跃会话的并发读取。激活期间的增量留在队列中，取消订阅不撤销主机持有的激活任务。
     if (request.activate === true && !signal.aborted
       && observation.header.origin !== 'subagent' && observation.source === 'prepared') {
       const promotion = observation.retain()
       observation[Symbol.dispose]()
+      let activation: void | Promise<void>
       try {
-        this.promote(promotion)
+        activation = this.promote(promotion)
       } catch (error: unknown) {
         promotion[Symbol.dispose]()
         throw error
+      }
+      if (activation !== undefined) {
+        const closed = Promise.withResolvers<false>()
+        queue.own(() => { closed.resolve(false) })
+        if (!await Promise.race([activation.then(() => true), closed.promise])) return
       }
     } else {
       observation[Symbol.dispose]()

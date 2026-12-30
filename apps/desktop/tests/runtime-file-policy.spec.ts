@@ -85,9 +85,55 @@ it('applies package-specific rules inside scoped and nested dependency container
   expect(desktopRuntimeFileExclusion('outer/node_modules/@mixmark-io/domino/test/data.html', windows, 'win32-x64')).toBeDefined()
   expect(desktopRuntimeFileExclusion('outer/node_modules/@mixmark-io/domino/.yarn/plugin.cjs', windows, 'win32-x64')).toBeDefined()
   expect(desktopRuntimeFileExclusion('@mixmark-io/domino/.yarn', windows, 'win32-x64')).toBeDefined()
-  expect(desktopRuntimeFileExclusion('outer\\node_modules\\node-pty\\prebuilds\\win32-arm64\\conpty.node', windows, 'win32-x64')).toBeDefined()
+  const conpty = 'outer\\node_modules\\node-pty\\prebuilds\\win32-arm64\\conpty.node'
+  expect(desktopRuntimeFileExclusion(conpty, windows, 'win32-x64')).toBeDefined()
   expect(desktopRuntimeFileExclusion('outer/node_modules/unrelated/test/data.html', windows, 'win32-x64')).toBeUndefined()
   expect(desktopRuntimeFileExclusion('outer/fs-ext/build/Release/fs_ext.lib', windows, 'win32-x64')).toBeUndefined()
+})
+
+const tavernPackages = [
+  '@deepseek-ai/dsh-tavern-asset-library',
+  '@deepseek-ai/dsh-tavern-domain-engine',
+  '@deepseek-ai/dsh-tavern-client-ui',
+]
+
+it.each(tavernPackages)('保留酒馆运行资源并移除开发文件：%s', (name) => {
+  const retained = [
+    'package.json',
+    'lib/index.js',
+    'lib/client.js',
+    'lib/types/types.js',
+    'lib/types/card-parser.js',
+    'lib/types/history-recall-tools.js',
+    'lib/types/creator-tools.js',
+    'lib/types/background-runner.js',
+    'src/client/tavern-tokens.css',
+    'src/client/tavern-ui.module.css',
+    'src/client/TavernMvuExtras.module.css',
+    ...['en', 'zh', 'ja', 'de', 'es', 'fr', 'pt', 'ru'].map(locale => 'locale/' + locale + '.json'),
+  ]
+  const removed = [
+    ['lib/index.js.map', 'source map'],
+    ['lib/client.js.map', 'source map'],
+    ['lib/types/types.d.ts.map', 'source map'],
+    ['src/client/tavern-ui.module.css.map', 'source map'],
+    ['lib/types/index.d.ts', 'TypeScript declaration'],
+    ['lib/types/client/index.d.ts', 'TypeScript declaration'],
+    ['lib/tsconfig.tsbuildinfo', 'TypeScript build cache'],
+    ['lib/tsconfig.host.tsbuildinfo', 'TypeScript build cache'],
+    ['lib/tsconfig.client.tsbuildinfo', 'TypeScript build cache'],
+  ] as const
+  for (const prefix of ['', '@deepseek-ai/dsh-web-app/node_modules/', 'bundle/node_modules/parent/node_modules/']) {
+    for (const separator of ['/', '\\']) {
+      const path = (file: string) => (prefix + name + '/' + file).replaceAll('/', separator)
+      for (const file of retained) {
+        expect(desktopRuntimeFileExclusion(path(file), windows, 'win32-x64'), path(file)).toBeUndefined()
+      }
+      for (const [file, reason] of removed) {
+        expect(desktopRuntimeFileExclusion(path(file), windows, 'win32-x64'), path(file)).toBe(reason)
+      }
+    }
+  }
 })
 
 it('retains native prebuilds for the selected macOS architecture', () => {
