@@ -13,6 +13,7 @@ import SessionStore, {
   SessionId,
   SessionLogOffset,
   SessionSeq,
+  buildSwipeForkSeed,
   foldSurface,
   tavernMessageEditedProjection,
   tavernMessageProjections,
@@ -66,6 +67,56 @@ describe('Pure Tavern core session events and projections', () => {
       cardName: 'Alice',
     })
     expect(session.snapshotEvents().at(-1)).toEqual(floorSpeaker)
+  })
+
+  it('preserves post-boundary floor-speaker and MVU commit for targetSeq <= boundary in buildSwipeForkSeed', () => {
+    const session = Session.create(SessionId('tavern-fork-carry'))
+    session.append('turn/start', { turn: 1 })
+    const floor1 = session.append('assistant/message', {
+      turn: 1,
+      step: 1,
+      message: createAssistantMessage({
+        content: [{ type: 'text', text: 'Bob speaks.' }],
+        source: { provider: 'mock', model: 'mock-rp' },
+      }),
+      stream: [],
+    }, { surfaceOp: 'append' })
+    session.append('tavern/floor-speaker', {
+      targetSeq: floor1.seq,
+      swipeIndex: 0,
+      cardId: 'card-bob',
+      cardName: 'Bob',
+    })
+    session.append('tavern/state-committed', {
+      targetSeq: floor1.seq,
+      swipeIndex: 0,
+      variables: { trust: 42 },
+      summary: 'trust=42',
+    })
+    session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    const floor2 = session.append('assistant/message', {
+      turn: 2,
+      step: 1,
+      message: createAssistantMessage({
+        content: [{ type: 'text', text: 'Later floor.' }],
+        source: { provider: 'mock', model: 'mock-rp' },
+      }),
+      stream: [],
+    }, { surfaceOp: 'append' })
+    session.append('tavern/floor-speaker', {
+      targetSeq: floor2.seq,
+      swipeIndex: 0,
+      cardId: 'card-alice',
+      cardName: 'Alice',
+    })
+
+    const seed = buildSwipeForkSeed(session.snapshotEvents(), floor1.seq)
+    const speakers = seed.filter(ev => ev.type === 'tavern/floor-speaker')
+    const commits = seed.filter(ev => ev.type === 'tavern/state-committed')
+    expect(speakers).toHaveLength(1)
+    expect(speakers[0]?.data).toMatchObject({ targetSeq: floor1.seq, cardId: 'card-bob', cardName: 'Bob' })
+    expect(commits).toHaveLength(1)
+    expect(commits[0]?.data).toMatchObject({ targetSeq: floor1.seq, variables: { trust: 42 } })
   })
 
   it('supports greeting surface nodes, swipe additions/switching, and in-place edits without external projection registration', () => {
