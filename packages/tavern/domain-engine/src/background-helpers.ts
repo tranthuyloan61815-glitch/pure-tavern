@@ -9,17 +9,18 @@ import { createHash } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import { createSystemMessage, createUserMessage, type ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import { SessionSeq, type Session } from '@deepseek-ai/dsh-session'
-import type { TavernAssetStore, TavernCastMember, TavernCastState } from '@deepseek-ai/dsh-tavern-asset-library'
+import type { TavernAssetStore, TavernCastMember, TavernCastState, TavernMemoryEntry } from '@deepseek-ai/dsh-tavern-asset-library'
 import { applyCastIncrementalPatch, type TavernCastIncrementalPatch } from './cast-profile.ts'
 import type { ResolvedConfig } from './config.ts'
 import { stripMvuProtocolBlocks } from './mvu-engine.ts'
 import {
+  findLatestAssistantRevision,
   getCachedSessionFold,
   isVisibleUserFloorSource,
   resolveFoldedFloorMessage,
   resolveSessionSettings,
-} from './prompt-assembler.ts'
-import { findLatestAssistantRevision } from './session-state.ts'
+  type CachedSessionSurface,
+} from './session-state.ts'
 
 /** Concatenate all text blocks of a message. */
 export function extractMessageText(blocks: readonly { readonly type: string; readonly text?: string }[]): string {
@@ -64,12 +65,18 @@ export function buildRecentTranscriptSnippet(session: Session, config: ResolvedC
   return lines.join('\n\n')
 }
 
-/** Visible user/assistant story floors, with MVU protocol blocks stripped from assistant text. */
-export function collectVisibleStoryFloors(
-  session: Session,
-): readonly { readonly seq: number; readonly text: string }[] {
-  const { events, eventBySeq, folded } = getCachedSessionFold(session)
-  const floors: { seq: number; text: string }[] = []
+interface StoryFloor {
+  readonly seq: number
+  readonly text: string
+}
+
+/** 提取玩家与助手的可见正文，剔除协议块与空楼层。 */
+export function collectVisibleStoryFloors(session: Session): readonly StoryFloor[] {
+  return storyFloorsFromSurface(getCachedSessionFold(session))
+}
+
+function storyFloorsFromSurface({ events, eventBySeq, folded }: CachedSessionSurface): readonly StoryFloor[] {
+  const floors: StoryFloor[] = []
   for (const seq of folded.nodes) {
     const msg = resolveFoldedFloorMessage(events, folded, seq, eventBySeq)
     if (msg === undefined) continue
@@ -80,6 +87,62 @@ export function collectVisibleStoryFloors(
     floors.push({ seq: Number(seq), text })
   }
   return floors
+}
+
+interface ChapterSource {
+  readonly sourceLastSeq: number
+  readonly sourceFingerprint: string
+}
+
+/**
+ * 标记本章实际覆盖的正文，区分回滚后复用相同序号的另一段剧情。
+ * @param floors - 已投影的可见楼层。
+ * @param floorStart - 章节首楼，从 1 开始。
+ * @param floorEnd - 章节末楼，含该楼。
+ * @returns 末楼事件序号和本章正文指纹。
+ */
+export function chapterSource(floors: readonly StoryFloor[], floorStart: number, floorEnd: number): ChapterSource {
+  const chapter = floors.slice(floorStart - 1, floorEnd)
+  return {
+    sourceLastSeq: chapter.at(-1)?.seq ?? -1,
+    sourceFingerprint: createHash('sha256').update(JSON.stringify(chapter)).digest('hex'),
+  }
+}
+
+/**
+ * 旧摘要按楼层范围校验，新摘要同时核对来源。笔记与置顶记忆不受回滚影响。
+ * @param memory - 资产库中的记忆条目。
+ * @param floors - 当前可见楼层。
+ * @param maxSeq - 当前日志的最大事件序号，空日志为 -1。
+ * @returns 该记忆是否仍属于当前剧情。
+ */
+export function isChapterMemoryValidForFloors(
+  memory: TavernMemoryEntry & Partial<ChapterSource>,
+  floors: readonly StoryFloor[],
+  maxSeq: number,
+): boolean {
+  if (memory.kind !== 'summary') return true
+  const { floorStart, floorEnd, sourceLastSeq, sourceFingerprint } = memory
+  if ((floorStart ?? 0) > floors.length || (floorEnd ?? 0) > floors.length) return false
+  if (sourceLastSeq !== undefined && sourceLastSeq > maxSeq) return false
+  if (sourceFingerprint === undefined) return true
+  return floorStart !== undefined && floorEnd !== undefined
+    && chapterSource(floors, floorStart, floorEnd).sourceFingerprint === sourceFingerprint
+}
+
+/**
+ * 使用组装请求时的会话快照校验摘要，草稿和提示词裁剪都不改变楼层计数。
+ * @param memories - 未分配预算的原始记忆。
+ * @param surface - 本次请求使用的会话投影。
+ * @returns 可用于提示词的记忆，不修改存储。
+ */
+export function filterValidMemoriesForSession(
+  memories: readonly TavernMemoryEntry[],
+  surface: CachedSessionSurface,
+): readonly TavernMemoryEntry[] {
+  if (!memories.some(memory => memory.kind === 'summary')) return memories
+  const floors = storyFloorsFromSurface(surface)
+  return memories.filter(memory => isChapterMemoryValidForFloors(memory, floors, surface.lastEvent?.seq ?? -1))
 }
 
 /** 仅当目标楼层、激活候选和正文修订仍与请求发起时一致时才允许落盘。 */

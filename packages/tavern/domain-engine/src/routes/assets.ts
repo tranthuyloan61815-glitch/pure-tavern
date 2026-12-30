@@ -12,7 +12,7 @@ import {
   exportCardToPng,
   sanitizeCardFilename,
 } from '@deepseek-ai/dsh-tavern-asset-library/card-exporter'
-import { normalizeWorldInfoEntry } from '@deepseek-ai/dsh-tavern-asset-library/card-parser'
+import { isPngBuffer, normalizeWorldInfoEntry } from '@deepseek-ai/dsh-tavern-asset-library/card-parser'
 import type {
   TavernProfileAnswer,
   TavernQuickReply,
@@ -40,6 +40,11 @@ import {
   asOptionalStringRecord,
   asString,
   BodyTooLargeError,
+  MAX_TAVERN_BACKUP_BODY_BYTES,
+  MAX_TAVERN_BODY_BYTES,
+  MAX_TAVERN_CARD_ENVELOPE_BYTES,
+  MAX_TAVERN_CARD_FILE_BYTES,
+  parseJsonObject,
   readBoundedBody,
   readBoundedJson,
   rejectedFields,
@@ -47,9 +52,64 @@ import {
   type TavernRouteContext,
 } from './shared.ts'
 
-/** Validate the PNG signature (`avatars/<id>.png` and `GET .../avatar` serve `image/png`). */
-function isSupportedAvatarImage(raw: Buffer): boolean {
-  return raw.length >= 8 && raw.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]))
+/** 大请求若已收到完整的普通 JSON 对象，无需再等待声明的剩余字节。 */
+async function cardImportLimit(req: TavernRouteContext['req'], binary: boolean): Promise<number> {
+  const limit = binary ? MAX_TAVERN_CARD_FILE_BYTES : MAX_TAVERN_CARD_ENVELOPE_BYTES
+  const declared = Number(req.headers['content-length'])
+  if (!(declared > MAX_TAVERN_BODY_BYTES && declared <= limit)) return limit
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+    req.unshift(chunk)
+    const prefix = Buffer.isBuffer(chunk) ? chunk.toString('utf8').trim() : String(chunk).trim()
+    if (!prefix.startsWith('{')) break
+    if (binary) return MAX_TAVERN_BODY_BYTES
+    if (!prefix.endsWith('}')) break
+    let value: Record<string, unknown>
+    try {
+      value = JSON.parse(prefix) as Record<string, unknown>
+    } catch {
+      // 首块可能只到某个嵌套对象的末尾，完整请求仍由下游校验。
+      break
+    }
+    if (typeof value['base64'] !== 'string') return MAX_TAVERN_BODY_BYTES
+    break
+  }
+  return limit
+}
+
+/** 解开文件、Base64 文件或 JSON 角色卡，并按原始请求和解码文件分别检查大小。 */
+async function importCard(route: TavernRouteContext): Promise<void> {
+  const { assetStore, req, res, url } = route
+  const ct = (req.headers['content-type'] ?? '').toLowerCase()
+  const binary = ct.includes('application/octet-stream') || ct.includes('image/png')
+  let raw: Buffer
+  try {
+    raw = await readBoundedBody(req, await cardImportLimit(req, binary))
+  } catch (error: unknown) {
+    if (error instanceof BodyTooLargeError) sendJson(res, 413, { code: 'PAYLOAD_TOO_LARGE', error: error.message })
+    else sendJson(res, 400, { error: 'INVALID_BODY' })
+    return
+  }
+  const body = binary ? undefined : parseJsonObject(raw, res)
+  if (body === null) return
+  const encoded = body?.['base64']
+  let buf = raw
+  if (typeof encoded === 'string' && encoded.trim() !== '') {
+    buf = Buffer.from(encoded.replace(/^data:[^;]+;base64,/iu, ''), 'base64')
+  } else if (body !== undefined) {
+    const card = body['card']
+    buf = Buffer.from(JSON.stringify(typeof card === 'object' ? card : body))
+  }
+  if (raw.length > MAX_TAVERN_BODY_BYTES || buf.length > MAX_TAVERN_BODY_BYTES) {
+    const file = isPngBuffer(buf) || buf.includes('PK\x03\x04')
+    if (!file || buf.length > MAX_TAVERN_CARD_FILE_BYTES) {
+      const error = new BodyTooLargeError(file ? MAX_TAVERN_CARD_FILE_BYTES : MAX_TAVERN_BODY_BYTES)
+      sendJson(res, 413, { code: 'PAYLOAD_TOO_LARGE', error: error.message })
+      return
+    }
+  }
+  const filename = binary ? url.searchParams.get('filename') ?? 'character.png' : asString(body?.['filename'], 'character.json')
+  const card = await assetStore.importCardBuffer(buf, filename, asOptionalString(body?.['cardId']))
+  sendJson(res, 200, { card })
 }
 
 /** Read an optional array of profile answers, rejecting anything else. */
@@ -239,7 +299,7 @@ export async function handleAssetRoutes(route: TavernRouteContext): Promise<bool
         sendJson(res, 400, { code: 'BAD_REQUEST', error: 'Empty avatar image' })
         return true
       }
-      if (!isSupportedAvatarImage(raw)) {
+      if (!isPngBuffer(raw)) {
         sendJson(res, 400, { code: 'BAD_REQUEST', error: 'Avatar must be a PNG image (JPEG/WebP are converted in the browser)' })
         return true
       }
@@ -299,37 +359,7 @@ export async function handleAssetRoutes(route: TavernRouteContext): Promise<bool
       return true
     }
     if (method === 'POST' && segs.length === 2 && seg1 === 'import') {
-      const ct = (req.headers['content-type'] ?? '').toLowerCase()
-      if (ct.includes('application/octet-stream') || ct.includes('image/png')) {
-        let raw: Buffer
-        try { raw = await readBoundedBody(req) }
-        catch (err: unknown) {
-          // The body reader raises only its own cap error; a stream fault
-          // would surface as a socket error before this handler.
-          /* v8 ignore start -- the bounded reader raises only its cap error */
-          if (err instanceof BodyTooLargeError) { sendJson(res, 413, { code: 'PAYLOAD_TOO_LARGE', error: err.message }); return true }
-          sendJson(res, 400, { error: 'INVALID_BODY' }); return true
-          /* v8 ignore stop */
-        }
-        const filename = url.searchParams.get('filename') ?? 'character.png'
-        const card = await assetStore.importCardBuffer(raw, filename)
-        sendJson(res, 200, { card })
-        return true
-      }
-      const body = await readBoundedJson(req, res)
-      if (body === null) return true
-      let buf: Uint8Array
-      const filename = asString(body['filename'], 'character.json')
-      if (typeof body['base64'] === 'string' && body['base64'].trim() !== '') {
-        const stripped = body['base64'].replace(/^data:[^;]+;base64,/iu, '')
-        buf = Buffer.from(stripped, 'base64')
-      } else if (body['card'] !== undefined && typeof body['card'] === 'object') {
-        buf = Buffer.from(JSON.stringify(body['card']), 'utf8')
-      } else {
-        buf = Buffer.from(JSON.stringify(body), 'utf8')
-      }
-      const card = await assetStore.importCardBuffer(buf, filename, typeof body['cardId'] === 'string' ? body['cardId'] : undefined)
-      sendJson(res, 200, { card })
+      await importCard(route)
       return true
     }
     if (method === 'DELETE' && segs.length === 2) {
@@ -775,7 +805,7 @@ export async function handleAssetRoutes(route: TavernRouteContext): Promise<bool
       return true
     }
     if (method === 'POST' && segs[1] === 'import' && segs.length === 2) {
-      const body = await readBoundedJson(req, res)
+      const body = await readBoundedJson(req, res, MAX_TAVERN_BACKUP_BODY_BYTES)
       if (body === null) return true
       try {
         const result = await importLibraryBackup(assetStore, body)

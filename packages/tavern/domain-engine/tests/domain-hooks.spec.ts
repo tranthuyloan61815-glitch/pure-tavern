@@ -382,8 +382,9 @@ describe('agent/turn-stopping', () => {
     rig.adapter.outputs = ['一段正文']
     await rig.runTurn('继续。')
 
-    const moved = await rig.ctx.tavernAssets.store.getScript(script.id)
-    expect(moved?.cursorIndex).toBe(1)
+    const { store } = rig.ctx.tavernAssets
+    expect(await store.getSessionScriptCursor(session.id, script.id)).toBe(1)
+    expect(await store.getScript(script.id)).toEqual(script)
     await rig.ctx.tavern.backgroundRunner.waitForSettlement(session.id)
     const floor = session.snapshotEvents().findLast(e => e.type === 'assistant/message')
     const agent = rig.ctx.agents.get(session.id)
@@ -394,7 +395,8 @@ describe('agent/turn-stopping', () => {
     }))
     await agent.whenIdle()
     expect(session.snapshotEvents().some(e => e.type === 'tavern/message-edited' && e.data.targetSeq === floor.seq)).toBe(true)
-    expect((await rig.ctx.tavernAssets.store.getScript(script.id))?.cursorIndex).toBe(1)
+    expect(await store.getSessionScriptCursor(session.id, script.id)).toBe(1)
+    expect(await store.getScript(script.id)).toEqual(script)
   })
 
   it('triggers the background settlement and candidates', async () => {
@@ -647,13 +649,14 @@ describe('hook edge branches', () => {
     // re-rolled version rather than the forward one.
     rig.adapter.outputs = ['第一段正文', '重掷的正文']
     await rig.runTurn('继续。')
+    const { store } = rig.ctx.tavernAssets
+    expect(await store.getSessionScriptCursor(session.id, script.id)).toBe(1)
     // Regenerating that floor makes the latest one a re-rolled version.
     const floor = session.snapshotEvents().findLast(e => e.type === 'assistant/message')!
     await rig.regenerate(floor.seq, 1)
 
-    const after = await rig.ctx.tavernAssets.store.getScript(script.id)
-    // The forward floor advanced it once; the swiped one did not advance again.
-    expect(after?.cursorIndex).toBe(1)
+    expect(await store.getSessionScriptCursor(session.id, script.id)).toBe(1)
+    expect(await store.getScript(script.id)).toEqual(script)
   })
 
   it('leaves the request untouched when the preset declares no override', async () => {

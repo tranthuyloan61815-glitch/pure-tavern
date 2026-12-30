@@ -17,6 +17,7 @@ kind: "package-reference"
 - [理解实现](#understand-the-implementation)
 - [模型体验](#model-experience)
 - [已知限制与延期工作](#known-limitations-and-deferred-work)
+- [开发备注](#dev-note)
 
 -----
 
@@ -51,6 +52,8 @@ kind: "package-reference"
 `TavernQuickStartModal` 列出已导入角色卡，在角色卡的多条开场白之间切换，接收玩家称呼，并带着所选开场白下标调用 `sessions.tavern.bindCard`。`TavernComposerDock` 显示行动候选项胶囊与快捷回复；候选项会填入草稿或直接提交，以 `/` 开头的快捷回复则作为 STscript 命令运行。
 
 ### 编辑资产与会话状态
+
+打开会话后，在状态面板或工作室切换剧本分幕只会改变本局进度。未打开会话时，工作室修改的是剧本的默认进度。
 
 从开局栏或工作室导入经典聊天记录后，浏览器会打开服务端返回的会话。
 
@@ -128,3 +131,15 @@ MVU 时间轴与回滚、命名存档点、上下文预算与自动回忆只在�
 - **输入栏轮询参数固定**：每次间隔 1.5 秒，首次读取后最多再查 20 次，其中包括轮次结束后即使没有任务运行也会执行的最多 3 次轮询。
 - **自定义主题 CSS 未沙箱注入**——`applyTavernThemeToDocument` 把主题的 `customCss` 写入页面中的一个 `<style>` 元素。它应用的变量名记录在文档根元素上，因此切换主题会移除上一个主题的自定义属性，但 CSS 本身仍在页面自身的源中运行。
 - **`--tavern-surface` 在样式表中没有消费方**——酒馆样式表读取 `--tavern-accent` 与 `--tavern-card-border`，而主题的 `--tavern-surface` 只被写到文档根元素。主题记录没有配套的前景色，把种子里的深色表面色铺在外壳浅色模式的文字后面会让文字不可读；该令牌继续存储，但当前未使用。
+
+-----
+
+<a id="dev-note"></a>
+### 开发备注
+
+<details>
+<summary>维护者工作上下文——点击展开</summary>
+
+无。
+
+</details>

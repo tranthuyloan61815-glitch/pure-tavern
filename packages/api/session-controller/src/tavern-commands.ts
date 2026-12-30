@@ -30,7 +30,12 @@ import {
   type SessionId,
   type SessionSeq as SessionSeqType,
 } from '@deepseek-ai/dsh-session'
-import { buildSwipeForkSeed, type TavernSwipeForkSelection } from '@deepseek-ai/dsh-session/fork'
+import {
+  buildSwipeForkSeed,
+  buildTavernRollbackTail,
+  isTavernGreetingRebind,
+  type TavernSwipeForkSelection,
+} from '@deepseek-ai/dsh-session/fork'
 import {
   SessionPersistenceNotFoundError,
   SessionTruncationConflictError,
@@ -96,13 +101,8 @@ function latestGreetingRebind(events: readonly SessionEvent[], targetSeq: Sessio
     const selection = events[i]
     const binding = events[i - 1]
     if (binding === undefined || binding.seq <= targetSeq) break
-    if (binding.type !== 'tavern/card-bound' || binding.data.greetings.length === 0) continue
     if (selection?.type !== 'tavern/swipe-selected' || selection.data.targetSeq !== targetSeq) continue
-    const source = selection.data.message.source
-    if (source.kind === 'tavern-greeting' && source.cardId === binding.data.cardId
-      && selection.data.swipeIndex === binding.data.initialGreetingIndex) {
-      return { binding, selection }
-    }
+    if (isTavernGreetingRebind(binding, selection)) return { binding, selection }
   }
   return undefined
 }
@@ -426,7 +426,7 @@ export async function executeEditMessage(
   })
 }
 
-/** 执行 Epoch 保护的无墓碑物理截断，自动卸载并重开活跃会话以同步所有投影与客户端。 */
+/** 在同一写锁内按楼层回溯，返回前缀与保留楼层追加记录的总长度，随后重开原活跃会话。 */
 export async function executeTruncateToFloor(
   ctx: Context,
   agents: ApiSessionAgentController,
@@ -458,9 +458,21 @@ export async function executeTruncateToFloor(
       if (writer.truncateTo === undefined) {
         throw new RemoteError('gateway/internal', 'active persistence backend does not support atomic truncateTo', {})
       }
-      result = await writer.truncateTo(request.retainedCount, {
+      const overlays = request.retainedCount === 0 ? []
+        : buildTavernRollbackTail((await writer.read(request.retainedCount)).events, request.retainedCount)
+      const prefix = await writer.truncateTo(request.retainedCount, {
         ...(request.expectedGeneration === undefined ? {} : { expectedGeneration: request.expectedGeneration }),
       })
+      try {
+        if (overlays.length > 0) {
+          await writer.append(overlays)
+          await writer.flush()
+        }
+        result = { generation: prefix.generation, retainedCount: prefix.retainedCount + overlays.length }
+      } finally {
+        // 截断已提交，即使追加失败也不能再使用旧代次的投影。
+        await ctx.get('sessionProjectionCache')?.invalidate(request.sessionId)
+      }
     } finally {
       await writer.close()
     }
@@ -482,7 +494,6 @@ export async function executeTruncateToFloor(
     throw new RemoteError('gateway/internal', `failed to truncate session "${request.sessionId}": ${String(error)}`, {})
   }
 
-  await ctx.get('sessionProjectionCache')?.invalidate(request.sessionId)
   if (liveAgent !== undefined || request.reactivate === true) {
     const restored = await agents.resolveAgent(request.sessionId)
     if ('error' in restored) throw restored.error

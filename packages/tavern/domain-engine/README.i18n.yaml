@@ -12,8 +12,8 @@
   en: e2b9d5b76208bcab
   zh: e6121e6eaf7bd0c0
 /deepseek-ai-dsh-tavern-domain-engine/table-of-contents:
-  en: 3460b3e585e0c020
-  zh: bb83d3d282b286d8
+  en: 76368b6b1da79c80
+  zh: 52384aee991ac542
 /deepseek-ai-dsh-tavern-domain-engine/use-this-package:
   en: cbcbb8d4f7a18f67
   zh: a42020f9d224fbb4
@@ -24,8 +24,8 @@
   en: 6cb260aeec6e0c46
   zh: 734f80edc73d344e
 /deepseek-ai-dsh-tavern-domain-engine/use-this-package/read-and-write-session-state:
-  en: 4a560c3899297085
-  zh: f0a169164ea61836
+  en: b27b662025f2efbd
+  zh: d1498e48f171d945
 /deepseek-ai-dsh-tavern-domain-engine/use-this-package/use-the-tool-sets:
   en: 0eade174348f422c
   zh: 010044b9033b7f19
@@ -39,8 +39,8 @@
   en: 51c42c96e861514e
   zh: 6ac801ec56624317
 /deepseek-ai-dsh-tavern-domain-engine/understand-the-implementation/background-settlement:
-  en: 346e66eb83aed842
-  zh: f87e3e521bb412c0
+  en: 15a29fdfa38e97e1
+  zh: 79bb6bfcec065a3e
 /deepseek-ai-dsh-tavern-domain-engine/model-experience:
   en: 215e7ba838619b7b
   zh: a311da3843709f90
@@ -72,5 +72,8 @@
   en: d28a13a9b2c9f173
   zh: de864370a5ba6163
 /deepseek-ai-dsh-tavern-domain-engine/known-limitations-and-deferred-work:
-  en: 26f32239693026e5
-  zh: 99ef48f2ce2b1fb5
+  en: fc4791af72046f37
+  zh: e425635d2bb1a75f
+/deepseek-ai-dsh-tavern-domain-engine/known-limitations-and-deferred-work/dev-note:
+  en: e67f633dc6fe7773
+  zh: e88aeb617ffb74ea

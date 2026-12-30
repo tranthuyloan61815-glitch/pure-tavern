@@ -17,6 +17,7 @@ kind: "package-reference"
 - [理解实现](#understand-the-implementation)
 - [模型体验](#model-experience)
 - [已知限制与延期工作](#known-limitations-and-deferred-work)
+- [开发备注](#dev-note)
 
 -----
 
@@ -65,6 +66,8 @@ const merged = mergeWorldInfoEntries(globalEntries, cardEntries)
 ```
 
 会话范围的资产以 `sessionId` 为键：`listMemories`、`listCast` 与 `getSessionUserProfile`。`freezeUserProfileForSession(sessionId)` 为一个会话快照已确认的全局档案。
+
+`resolveScriptForSession(scriptId, sessionId)` 默认读取全局进度，直到 `setSessionScriptCursor` 为该会话和剧本保存独立进度。显式设置为 0 表示从头开始。剧本缩短后，读取进度时最多定位到最后一幕。
 
 ### 恢复原版角色卡
 
@@ -121,3 +124,15 @@ const merged = mergeWorldInfoEntries(globalEntries, cardEntries)
 - **损坏的 JSON 文件在列举中读作不存在**——目录列举与启动基线扫描会跳过无法解析的文件，使单个截断资产不会阻止整个库加载。按 id 读取仍会报告它。
 - **`cards-original` 为存量角色卡补 `backfilled` 基线**——在备份存在之前导入的角色卡会记录其当前工作副本，使 `restoreCardOriginal` 有可恢复的内容，而 `backfilled` 标记说明该种子不是导入时的字节。
 - **CHARX 解析不读 ZIP64 记录**——条目超过 65535 个或中央目录超过 4 GB 的归档会失败，使用 store 或 deflate 以外压缩方法的条目会被跳过。SillyTavern 自身的 `charx.js` 也不处理 ZIP64，它通过完整的 ZIP 库读取。
+
+-----
+
+<a id="dev-note"></a>
+### 开发备注
+
+<details>
+<summary>维护者工作上下文——点击展开</summary>
+
+无。
+
+</details>

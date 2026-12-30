@@ -6,6 +6,7 @@ import type { TAVERN_UI_NS } from '../locales.ts'
 import css from '../tavern-ui.module.css'
 
 interface StoryScriptsSectionProps {
+  readonly sessionId?: string | undefined
   readonly scripts: readonly TavernScriptRecord[]
   readonly focusScriptId?: string | undefined
   readonly t: TranslateNS<typeof TAVERN_UI_NS>
@@ -24,7 +25,7 @@ interface StoryScriptsSectionProps {
  * @returns 剧本区域及当前打开的分幕编辑器。
  */
 export function StoryScriptsSection({
-  scripts, focusScriptId, t, busy, onBusyChange, onSettle, onReload, onStatus, onError, onQuoteResource,
+  sessionId, scripts, focusScriptId, t, busy, onBusyChange, onSettle, onReload, onStatus, onError, onQuoteResource,
 }: StoryScriptsSectionProps): ReactNode {
   const [scriptTitle, setScriptTitle] = useState('')
   const [scriptText, setScriptText] = useState('')
@@ -53,6 +54,12 @@ export function StoryScriptsSection({
   const openScriptChunks = (sc: TavernScriptRecord) => {
     setInspectScript(sc)
     setChunkDrafts(sc.chunks.map(c => ({ index: c.index, title: c.title, text: c.text })))
+  }
+
+  const setCursor = (scriptId: string, cursorIndex: number) => {
+    onSettle(sessionId
+      ? tavernApi.setSessionScriptCursor(sessionId, scriptId, cursorIndex)
+      : tavernApi.updateScriptCursor(scriptId, cursorIndex))
   }
 
   const saveScriptChunks = async () => {
@@ -136,7 +143,7 @@ export function StoryScriptsSection({
                         type="button"
                         className={css.btn}
                         disabled={busy}
-                        onClick={() => { onSettle(tavernApi.updateScriptCursor(inspectScript.id, idx)) }}
+                        onClick={() => { setCursor(inspectScript.id, idx) }}
                       >
                         {t('story.jumpToChunk')}
                       </button>
@@ -195,7 +202,7 @@ export function StoryScriptsSection({
                   type="button"
                   className={css.btn}
                   disabled={busy || sc.cursorIndex <= 0}
-                  onClick={() => { onSettle(tavernApi.updateScriptCursor(sc.id, sc.cursorIndex - 1)) }}
+                  onClick={() => { setCursor(sc.id, sc.cursorIndex - 1) }}
                 >
                   {t('story.prevChunk')}
                 </button>
@@ -203,7 +210,7 @@ export function StoryScriptsSection({
                   type="button"
                   className={css.btn}
                   disabled={busy || sc.cursorIndex + 1 >= sc.chunkCount}
-                  onClick={() => { onSettle(tavernApi.updateScriptCursor(sc.id, sc.cursorIndex + 1)) }}
+                  onClick={() => { setCursor(sc.id, sc.cursorIndex + 1) }}
                 >
                   {t('story.nextChunk')}
                 </button>

@@ -393,6 +393,10 @@ type PreStepDecision =
     messages: UserMessage[]
     /** Start a distinct model-message series before this step's admitted messages. */
     startsRequestSeries?: true
+    /** 允许无新增用户文本直接进入请求与模型生成（开场白触发、重生成、续写）。 */
+    allowEmptyPrompt?: true
+    /** 完成后落盘结算目标；缺省按普通 `assistant/message` 追加。 */
+    settlement?: TavernStepSettlementTarget
   }
 ```
 

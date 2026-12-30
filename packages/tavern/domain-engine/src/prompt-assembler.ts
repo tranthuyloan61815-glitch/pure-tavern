@@ -31,6 +31,7 @@ import {
   type TavernScenarioProfile,
   type TavernWorldInfoEntry,
 } from '@deepseek-ai/dsh-tavern-asset-library/types'
+import { filterValidMemoriesForSession } from './background-helpers.ts'
 import { formatIncrementalCastPrompt } from './cast-profile.ts'
 import { buildGroupCastPromptBlock, selectNextGroupSpeaker } from './group-chat.ts'
 import { getOrBuildBm25Index, type Bm25FloorDocument } from './history-bm25.ts'
@@ -186,7 +187,8 @@ export async function assembleTavernMessages(opts: {
     recentTexts: readonly string[],
   ) => Promise<readonly string[] | null>
 }): Promise<readonly Message[]> {
-  const { events, eventBySeq, folded } = getCachedSessionFold(opts.session)
+  const surface = getCachedSessionFold(opts.session)
+  const { events, eventBySeq, folded } = surface
   const assets = await resolveSessionTavernAssets(events, opts.assetStore, opts.scenario ?? null)
   const { boundEvent, card, preset, scenario, mergedWorldEntries, rules, userName } = assets
 
@@ -247,9 +249,9 @@ export async function assembleTavernMessages(opts: {
   const [scriptBlock, frozenProfile, rawMemories, cast, storedWritingSkills, sessionConfig] = await Promise.all([
     !isMinimal
       ? (scenario?.scriptId
-        ? opts.assetStore.buildScriptPromptBlockById(scenario.scriptId)
+        ? opts.assetStore.buildScriptPromptBlockById(scenario.scriptId, opts.session.id)
         : boundEvent !== undefined
-          ? opts.assetStore.buildScriptPromptBlock(boundEvent.data.cardId)
+          ? opts.assetStore.buildScriptPromptBlock(boundEvent.data.cardId, opts.session.id)
           : Promise.resolve(''))
       : Promise.resolve(''),
     !isMinimal ? opts.assetStore.getSessionUserProfile(opts.session.id) : Promise.resolve(null),
@@ -315,7 +317,7 @@ export async function assembleTavernMessages(opts: {
     mvuContextLines.push(`[Variable Update Protocol (<UpdateVariable>)]\n${mvuRules}`)
   }
 
-  let memories: readonly (typeof rawMemories)[number][] = rawMemories
+  let memories = filterValidMemoriesForSession(rawMemories, surface)
   let droppedMemoryIds: readonly string[] = []
   if (availableInputTokens > 0 && contextBudget !== undefined && memories.length > 0) {
     const memBudgetTokens = Math.max(64, Math.floor(availableInputTokens * contextBudget.memoryBudgetRatio))

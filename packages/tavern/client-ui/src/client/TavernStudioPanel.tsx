@@ -83,7 +83,8 @@ export function TavernStudioPanel({
   const [presets, setPresets] = useState<TavernPreset[]>([])
   const [worldBooks, setWorldBooks] = useState<TavernWorldInfoBook[]>([])
   const [regexRules, setRegexRules] = useState<TavernRegexRule[]>([])
-  const [scripts, setScripts] = useState<TavernScriptRecord[]>([])
+  const [scriptList, setScriptList] = useState<{ sessionId: SessionId; scripts: TavernScriptRecord[] } | null>(null)
+  const scripts = scriptList?.sessionId === activeSessionId ? scriptList.scripts : []
   const [memories, setMemories] = useState<TavernMemoryEntry[]>([])
   const [cast, setCast] = useState<TavernCastMember[]>([])
   const [profile, setProfile] = useState<TavernUserProfile | null>(null)
@@ -105,6 +106,8 @@ export function TavernStudioPanel({
   }, [navParams.tab, tab.navigation.revision])
 
   const reloadScope = useCallback(async (scope: TavernStudioSubTab | 'all') => {
+    // 切换会话后，旧局保存完成的回调不能抢占新局的加载请求。
+    if (lastSessionRef.current !== activeSessionId) return
     setErrorMsg(null)
     // A response for a previously active session, an unmounted panel, or a
     // superseded reload must not commit state or fire host callbacks.
@@ -141,13 +144,13 @@ export function TavernStudioPanel({
           })
         case 'story':
           return Promise.all([
-            tavernApi.listScripts(),
+            tavernApi.listScripts(activeSessionId),
             tavernApi.listMemories(activeSessionId),
             tavernApi.listCast(activeSessionId),
             tavernApi.listWritingSkills().catch(() => []),
           ]).then(([nextScripts, nextMemories, nextCast, nextSkills]) => {
             commit(() => {
-              setScripts(nextScripts)
+              setScriptList({ sessionId: activeSessionId, scripts: nextScripts })
               setMemories(nextMemories)
               setCast(nextCast)
               setWritingSkills(Array.isArray(nextSkills) ? nextSkills : [])

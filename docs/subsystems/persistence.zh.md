@@ -90,6 +90,17 @@ interface SessionHandle extends AsyncDisposable {
    */
   flush(options?: SessionHandleFlushOptions): Promise<void>
 
+  /** 当前会话物理日志的 Epoch/Generation 代次；每次成功 `truncateTo` 后单调递增。 */
+  readonly generation?: number
+
+  /**
+   * 在保持单写者与 Generation 一致性前提下，将持久化日志物理截断为前 `retainedCount` 条事件，
+   * 不产生墓碑事件并避免并发追加造成的序列号错位。
+   * @param retainedCount - 保留的事件条数（索引 `0` 至 `retainedCount - 1`）。
+   * @param options - 可选期望 Generation 与取消信号。
+   */
+  truncateTo?(retainedCount: number, options?: SessionHandleTruncateOptions): Promise<SessionHandleTruncateResult>
+
   /**
    * Release the handle: a read handle frees local resources; a write handle
    * completes pending durability and releases write ownership. Idempotent,

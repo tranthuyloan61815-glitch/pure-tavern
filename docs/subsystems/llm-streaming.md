@@ -87,6 +87,9 @@ interface MessageSourceMap {
   model: ModelMessageSource
   tool: ToolMessageSource
   'system-prompt': SystemPromptMessageSource
+  'tavern-greeting': TavernGreetingMessageSource
+  'tavern-edit': TavernEditMessageSource
+  'tavern-import': TavernImportMessageSource
 }
 ```
 

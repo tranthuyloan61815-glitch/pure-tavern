@@ -17,6 +17,7 @@ Use `dsh-tavern-domain-engine` to turn a bound character card into a model reque
 - [Understand the implementation](#understand-the-implementation)
 - [Model Experience](#model-experience)
 - [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Dev Note](#dev-note)
 
 -----
 
@@ -37,7 +38,9 @@ After an assistant floor lands, `agent/turn-stopping` parses `<UpdateVariable>` 
 
 ### Read and write session state
 
-The `/api/tavern/*` routes require an owner principal, cap request bodies at 15 MiB, and refuse any `/ai/assist` body carrying `llmConfig`, `baseUrl`, `apiKey`, or `endpoint`, so a browser caller can never redirect a model request. `GET /api/tavern/sessions/:id/export-story` writes Markdown and drops `<system-reminder>` blocks and turn-timing lines.
+The `/api/tavern/*` routes require an owner principal. `/ai/assist` refuses bodies carrying `llmConfig`, `baseUrl`, `apiKey`, or `endpoint` so browser callers cannot redirect model requests. `GET /api/tavern/sessions/:id/export-story` writes Markdown and drops `<system-reminder>` blocks and turn-timing lines.
+
+Requests over 15 MiB return HTTP 413 except for these imports: PNG and CHARX cards allow 30 MiB per file (41 MiB for the JSON body with Base64), scenario bundles allow 32 MiB, and library backups allow 64 MiB. The server checks both declared and received bytes. Plain JSON cards still use the 15 MiB limit.
 
 ### Use the tool sets
 
@@ -98,9 +101,9 @@ Story export, summaries, and history search retain edited player floors. Only ac
 
 ### Background settlement
 
-Settlement and candidates require the same active floor, swipe, and revision. A manual variable update skips only the duplicate MVU write.
+Settlement and candidates require the same active floor, swipe, and revision. A manual variable update skips only the duplicate MVU write. The latest assistant floor keeps posture and action suggestions separately for each swipe. Switching to an unsettled swipe clears both until results arrive. Records without a swipe index serve only as a fallback for swipe 0.
 
-Concurrent chapter summaries share a request per session. The next chapter starts after the last floor included in the prompt.
+Concurrent chapter summaries share a request within one live session. The next chapter starts after the last floor included in the prompt. After rollback the prompt excludes summaries that extend beyond visible floors or no longer match their recorded source. Notes and pinned memories remain available.
 
 `waitForSettlement(sessionId, 8000)` is awaited before every prompt assembly, so the next request sees the previous turn's variables. Every background write re-reads the log and compares the target floor and swipe index through `isFloorTargetStillCurrent`, so a floor that was rolled back or switched mid-flight is never overwritten. `prescreenWorldInfo` asks the background model to narrow a World Info set larger than twelve enabled non-constant entries and degrades to the full set on a four-second timeout.
 
@@ -158,3 +161,14 @@ These limits describe current engine behavior, not a task backlog.
 - **A global variable cannot be written through a macro** — Pure Tavern's MVU variables are one session-scoped tree, so there is no cross-session store to commit `{{$g = 7}}` into. Reads, comparisons, and the `getglobalvar` family work; a global assignment is refused rather than landing in the session tree, where it would change what the next read of `$g` returns.
 - **SillyTavern's macro language is covered except its extension points** — scoped `{{if}}` with `!` inversion, `.var`/`$var` shorthands, nested conditions, and ST's `''`/`false`/`0`/`off` falsy set; the fifteen variable operators including the assign variants; comparison macros; the `setvar`/`addvar`/`incvar`/`decvar`/`deletevar`/`hasvar`/`getvar`/`getvarkey`/`setvarkey` family with their global read counterparts; `\{{` escaping; `{{//}}` comments; and the `space`/`newline`/`noop` utility macros. Not covered: pre/post processors, runtime dynamic macros, macro aliases, and argument type validation, which SillyTavern's engine provides as extension points. `{{each}}` is not among them — SillyTavern 1.19.1 does not register it either.
 - **Card-provided HTML is sanitized, not sandboxed** — `sanitizeTavernRichContent` scopes CSS and strips active content, but the rendered panel still shares the page's DOM.
+
+-----
+
+### Dev Note
+
+<details>
+<summary>Working context for maintainers — click to expand</summary>
+
+None.
+
+</details>

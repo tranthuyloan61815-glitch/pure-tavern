@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { Session, SessionId, SessionSeq, type SessionEvent } from '@deepseek-ai/dsh-session'
-import { SessionPersistenceNotFoundError } from '@deepseek-ai/dsh-session-persistence'
+import { SessionPersistenceNotFoundError, type SessionHandle } from '@deepseek-ai/dsh-session-persistence'
 import { SessionQueryError } from '@deepseek-ai/dsh-session-query'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import {
@@ -89,10 +89,15 @@ describe('truncateToFloor failure mapping', () => {
     } as never
   }
 
-  /** A persistence whose writer answers `truncateTo` as the case needs. */
-  function persistenceWith(truncateTo: unknown): unknown {
+  /** 模拟只含一条用户消息的日志，保留该消息时待读取的后缀为空。 */
+  function persistenceWith(truncateTo: SessionHandle['truncateTo']) {
+    const events = [userEvent(0)]
+    const read: SessionHandle['read'] = async (offset = 0, length = events.length, options) => {
+      options?.signal?.throwIfAborted()
+      return { eventState: 'detached', events: structuredClone(events.slice(offset, offset + length)) }
+    }
     return {
-      open: () => Promise.resolve({ truncateTo, close: () => Promise.resolve() }),
+      open: () => Promise.resolve({ read, truncateTo, close: () => Promise.resolve() }),
     }
   }
 

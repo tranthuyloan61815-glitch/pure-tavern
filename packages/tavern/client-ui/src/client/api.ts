@@ -39,6 +39,9 @@ import type {
 } from '@deepseek-ai/dsh-tavern-domain-engine/types'
 import type { TavernImportMessageInput } from '@deepseek-ai/dsh-api-session-controller/client'
 
+/** HTTP 视图在事件投影之上附带本局正在读取的剧本快照。 */
+type SessionMvuResponse = TavernSessionMvuProjection & { readonly activeScript?: TavernScriptRecord | undefined }
+
 /** STscript 执行响应结构。 */
 export interface TavernSlashResult {
   readonly handled: boolean
@@ -320,8 +323,10 @@ export const tavernApi = {
   deleteQuickReply: async (id: string): Promise<boolean> =>
     (await apiRequest<{ deleted: boolean }>(`api/tavern/quick-replies/${encodeURIComponent(id)}`, { method: 'DELETE' })).deleted,
 
-  listScripts: async (): Promise<TavernScriptRecord[]> =>
-    (await apiRequest<{ scripts: TavernScriptRecord[] }>('api/tavern/scripts')).scripts,
+  listScripts: async (sessionId?: string): Promise<TavernScriptRecord[]> =>
+    (await apiRequest<{ scripts: TavernScriptRecord[] }>(
+      sessionId ? `api/tavern/sessions/${encodeURIComponent(sessionId)}/scripts` : 'api/tavern/scripts',
+    )).scripts,
   importScript: async (input: { title: string; rawText: string; boundCardId?: string }): Promise<TavernScriptRecord> =>
     (await apiRequest<{ script: TavernScriptRecord }>('api/tavern/scripts', { method: 'POST', body: JSON.stringify(input) })).script,
   updateScriptCursor: async (scriptId: string, cursorIndex: number): Promise<TavernScriptRecord> =>
@@ -329,6 +334,11 @@ export const tavernApi = {
       method: 'POST',
       body: JSON.stringify({ cursorIndex }),
     })).script,
+  setSessionScriptCursor: async (sessionId: string, scriptId: string, cursorIndex: number): Promise<TavernScriptRecord> =>
+    (await apiRequest<{ script: TavernScriptRecord }>(
+      `api/tavern/sessions/${encodeURIComponent(sessionId)}/scripts/${encodeURIComponent(scriptId)}/cursor`,
+      { method: 'POST', body: JSON.stringify({ cursorIndex }) },
+    )).script,
   renameScript: async (scriptId: string, title: string): Promise<TavernScriptRecord> =>
     (await apiRequest<{ script: TavernScriptRecord }>(`api/tavern/scripts/${encodeURIComponent(scriptId)}`, {
       method: 'PATCH',
@@ -356,8 +366,8 @@ export const tavernApi = {
       body: JSON.stringify(enabled === undefined ? {} : { enabled }),
     })).snapshot,
 
-  getMvu: async (sessionId: string): Promise<TavernSessionMvuProjection> =>
-    apiRequest<TavernSessionMvuProjection>(`api/tavern/sessions/${encodeURIComponent(sessionId)}/mvu`),
+  getMvu: async (sessionId: string): Promise<SessionMvuResponse> =>
+    apiRequest<SessionMvuResponse>(`api/tavern/sessions/${encodeURIComponent(sessionId)}/mvu`),
   getMvuTimeline: async (sessionId: string): Promise<TavernMvuTimelineEntry[]> =>
     (await apiRequest<{ timeline: TavernMvuTimelineEntry[] }>(
       `api/tavern/sessions/${encodeURIComponent(sessionId)}/mvu/timeline`,

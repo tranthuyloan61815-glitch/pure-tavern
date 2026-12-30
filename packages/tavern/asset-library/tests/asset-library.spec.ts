@@ -650,8 +650,7 @@ describe('@deepseek-ai/dsh-tavern-asset-library', () => {
 
       const restored = await store.restoreCardOriginal('a-b')
       expect(restored?.cardId).toBe('a-b')
-      // The old code wrote it under the baseline's own cardId, which created a
-      // second card and left the requested one untouched with no provenance.
+      // 恢复只更新指定的角色卡，并保留其导入标记。
       expect((await readdir(join(dir, 'cards'))).sort()).toEqual(['a-b.json'])
       const listed = await store.listCards()
       expect(listed.map(c => [c.cardId, c.baselineKind])).toEqual([['a-b', 'imported']])

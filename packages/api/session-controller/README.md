@@ -78,6 +78,8 @@ Queue edits replace pending content with non-empty text only.
 
 `forkAtSwipe` requires a floor at or before the cut. It reads the full parent log to find later regenerated replies and edits.
 
+For `truncateToFloor`, the request’s `retainedCount` specifies the original prefix length. The controller appends later records for retained floors under the same write lock. The returned `retainedCount` includes those records and can exceed the requested count.
+
 Rebinding the greeting resets its candidates. Regeneration starts after the new card's greetings.
 
 `session.attachment` receives `{ sessionId, attachment: ImageAttachmentRef }` and passes the complete reference to `AttachmentStore.readImage()`, without reading or traversing Session history. The Client supplies the message's reference through `session.readAttachment(ref)`. Connection authentication and Gateway permission checks still apply; `sessionId` selects the Session resource for the endpoint's permission check. After authorization, the handler does not check whether that Session exists and does not return `session/not-found` merely because it is absent. An authorized caller may read any image in the same store, including an image referenced only by another Session or by no Session. The response preserves the supplied reference after verifying its ID, media type, byte length, width, and height against the stored bytes. Optional `name` and `originalDimensions` pass through as caller-supplied display information and are not verified against the file. Missing or invalid objects return a terminal attachment failure. The Client's historical-image cache retains one result and browser URL per Session and attachment ID.

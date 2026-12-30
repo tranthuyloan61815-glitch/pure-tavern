@@ -12,8 +12,8 @@
   en: 2aa6fe49338fd698
   zh: db2c343532aa42be
 /deepseek-ai-dsh-tavern-asset-library/table-of-contents:
-  en: 3460b3e585e0c020
-  zh: bb83d3d282b286d8
+  en: 76368b6b1da79c80
+  zh: 52384aee991ac542
 /deepseek-ai-dsh-tavern-asset-library/use-this-package:
   en: 1342f5ef9eb6929f
   zh: d4ac954ae032fc75
@@ -24,8 +24,8 @@
   en: 1d5f05ac92648ac4
   zh: d63e8a06ab55f1ae
 /deepseek-ai-dsh-tavern-asset-library/use-this-package/read-and-write-assets:
-  en: ee8e2cc222b6880c
-  zh: 52ff5d7578fa7809
+  en: 34f7283e3426b44d
+  zh: 9ac8f5b6baef7f32
 /deepseek-ai-dsh-tavern-asset-library/use-this-package/restore-an-original-card:
   en: 43aa930190f54402
   zh: 4f67b867e4244594
@@ -48,5 +48,8 @@
   en: 953475b063b8c192
   zh: b985826428fe13c5
 /deepseek-ai-dsh-tavern-asset-library/known-limitations-and-deferred-work:
-  en: 299127075a816ea1
-  zh: 03ea99de77c59d19
+  en: 697548043ae2e84c
+  zh: 544562a480dc0a56
+/deepseek-ai-dsh-tavern-asset-library/known-limitations-and-deferred-work/dev-note:
+  en: e67f633dc6fe7773
+  zh: e88aeb617ffb74ea

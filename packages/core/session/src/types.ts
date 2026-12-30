@@ -556,6 +556,8 @@ export interface SessionEventMap {
   /** 后台生成的行动候选项与场景变化建议。 */
   'tavern/candidates-ready': {
     targetSeq: SessionSeq
+    /** 生成候选项时激活的分支；旧记录仅作为分支 0 的后备。 */
+    readonly swipeIndex?: number | undefined
     candidates: {
       id: string
       kind: 'action' | 'scene'
@@ -567,6 +569,8 @@ export interface SessionEventMap {
   /** 后台总结的在场人物姿势、动作与衣着状态。 */
   'tavern/posture-updated': {
     targetSeq: SessionSeq
+    /** 结算姿势时激活的分支；旧记录仅作为分支 0 的后备。 */
+    readonly swipeIndex?: number | undefined
     summary: string
     characters: {
       name: string

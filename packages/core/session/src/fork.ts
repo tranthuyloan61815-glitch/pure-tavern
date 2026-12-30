@@ -1,5 +1,5 @@
 /**
- * Fork seed construction over an exact source-event prefix.
+ * 基于会话原始事件前缀构造分支种子与酒馆楼层回溯记录。
  * @module @deepseek-ai/dsh-session/fork
  */
 
@@ -38,6 +38,57 @@ export function buildForkSeed(events: readonly SessionEvent[], boundary: Session
     data: { inherited: true },
   })
   return prefix.concat(openTurnClosers(prefix, { kind: 'forked' }))
+}
+
+/**
+ * 判断两条相邻事件是否共同替换了原开场白的候选集合。
+ * @param binding - 选择之前紧邻的事件。
+ * @param selection - 开场白选择事件。
+ * @returns 仅在重新绑卡并选中该卡指定开场白时返回真。
+ */
+export function isTavernGreetingRebind(
+  binding: SessionEvent | undefined,
+  selection: SessionEvent<'tavern/swipe-selected'>,
+): binding is SessionEvent<'tavern/card-bound'> {
+  const source = selection.data.message.source
+  return binding?.type === 'tavern/card-bound' && binding.data.greetings.length > 0
+    && binding.seq > selection.data.targetSeq && source.kind === 'tavern-greeting'
+    && source.cardId === binding.data.cardId && selection.data.swipeIndex === binding.data.initialGreetingIndex
+}
+
+/**
+ * 按原顺序保留属于前缀内楼层的追加记录。回溯仍可切换候选，不能像分支种子那样只补当前候选的最新状态。
+ * @param tail - 从截断点开始的原始有序日志后缀。
+ * @param retainedCount - 原样保留的前缀长度，也是重新编号的起点。
+ * @returns 可直接接在前缀后的连续事件，保留原时间、楼层引用和候选索引。
+ */
+export function buildTavernRollbackTail(tail: readonly SessionEvent[], retainedCount: number): SessionEvent[] {
+  const result: SessionEvent[] = []
+  for (const [index, event] of tail.entries()) {
+    switch (event.type) {
+      case 'tavern/message-edited':
+      case 'tavern/swipe-added':
+      case 'tavern/swipe-selected':
+      case 'tavern/floor-speaker':
+      case 'tavern/state-committed':
+      case 'tavern/posture-updated':
+      case 'tavern/candidates-ready':
+      case 'tavern/background-status':
+        if (event.data.targetSeq >= retainedCount) continue
+        if (event.type === 'tavern/swipe-selected') {
+          const binding = tail[index - 1]
+          if (isTavernGreetingRebind(binding, event)) {
+            result.push({ ...binding, seq: SessionSeq(retainedCount + result.length) })
+          }
+        }
+        result.push({ ...event, seq: SessionSeq(retainedCount + result.length) })
+        break
+      // 后续轮次、会话标记和不属于具体楼层的配置不随楼层回放。
+      default:
+        break
+    }
+  }
+  return result
 }
 
 /**

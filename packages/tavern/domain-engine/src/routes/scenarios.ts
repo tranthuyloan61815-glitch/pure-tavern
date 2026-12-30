@@ -12,7 +12,7 @@ import {
   importScenarioBundleAssets,
   validateScenarioBundle,
 } from '../scenario-bundle.ts'
-import { asString, readBoundedJson, sendJson, type TavernRouteContext } from './shared.ts'
+import { asString, MAX_TAVERN_BUNDLE_BODY_BYTES, readBoundedJson, sendJson, type TavernRouteContext } from './shared.ts'
 
 /**
  * Handle scenario CRUD requests under `/api/tavern/scenarios`.
@@ -197,8 +197,8 @@ export async function handleScenarioRoutes(route: TavernRouteContext): Promise<b
       return true
     }
 
-    if (method === 'POST' && segs.length === 2 && seg1 === 'import') {
-      const body = await readBoundedJson(req, res)
+    if (method === 'POST' && segs.length === 2 && (seg1 === 'import' || seg1 === 'import-bundle')) {
+      const body = await readBoundedJson(req, res, MAX_TAVERN_BUNDLE_BODY_BYTES)
       if (body === null) return true
       let bundle: ReturnType<typeof validateScenarioBundle>
       try {

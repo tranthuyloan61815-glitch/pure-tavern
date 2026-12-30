@@ -12,7 +12,7 @@
 import { randomUUID } from 'node:crypto'
 import { mkdir, rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import type { FileLocks } from './session-assets-store.ts'
+import { readSessionScriptCursors, sessionScriptCursor, type FileLocks } from './session-assets-store.ts'
 import { assertStemFree, atomicWriteFile, readJsonSafe, safeId, withFileLock } from './store-io.ts'
 import type {
   TavernScenarioProfile,
@@ -23,6 +23,7 @@ import type {
 /** Directories backing story scripts and scenario profiles. */
 export type ScriptsScenariosDirs = {
   readonly scripts: string
+  readonly scriptCursors: string
   readonly scenarios: string
 }
 
@@ -154,31 +155,46 @@ export async function importScriptInDir(
   })
 }
 
+// 剧本列表复用全局缓存，覆盖本局进度时必须创建新快照。
+function withSessionCursor(script: TavernScriptRecord, cursors: ReadonlyMap<string, number>): TavernScriptRecord {
+  const cursorIndex = sessionScriptCursor(script, cursors)
+  return cursorIndex === null ? script : { ...script, cursorIndex }
+}
+
 /**
  * List all saved story scripts, newest first.
  * @param dirs - Directories backing scripts and scenarios.
  * @param listJsonDir - Cached JSON directory listing provider.
+ * @param sessionId - 提供时叠加本局游标，否则使用全局进度。
  * @returns Stored script records sorted by `updatedAt` descending.
  */
 export async function listScriptsInDir(
   dirs: ScriptsScenariosDirs,
   listJsonDir: JsonDirLister,
+  sessionId?: string,
 ): Promise<TavernScriptRecord[]> {
   const items = await listJsonDir<TavernScriptRecord>(dirs.scripts)
-  return items.sort((a, b) => b.updatedAt - a.updatedAt)
+  items.sort((a, b) => b.updatedAt - a.updatedAt)
+  if (sessionId === undefined || items.length === 0) return items
+  const cursors = await readSessionScriptCursors(dirs.scriptCursors, sessionId)
+  return items.map(script => withSessionCursor(script, cursors))
 }
 
 /**
  * Read one story script by id.
  * @param dirs - Directories backing scripts and scenarios.
  * @param scriptId - Script identifier used to derive the file stem.
+ * @param sessionId - 提供时叠加本局游标，否则使用全局进度。
  * @returns The stored script, or `null` when absent.
  */
 export async function getScriptInDir(
   dirs: ScriptsScenariosDirs,
   scriptId: string,
+  sessionId?: string,
 ): Promise<TavernScriptRecord | null> {
-  return readJsonSafe<TavernScriptRecord>(join(dirs.scripts, `${safeId(scriptId)}.json`))
+  const script = await readJsonSafe<TavernScriptRecord>(join(dirs.scripts, `${safeId(scriptId)}.json`))
+  if (sessionId === undefined || script === null) return script
+  return withSessionCursor(script, await readSessionScriptCursors(dirs.scriptCursors, sessionId))
 }
 
 /**
@@ -186,15 +202,19 @@ export async function getScriptInDir(
  * @param dirs - Directories backing scripts and scenarios.
  * @param listJsonDir - Cached JSON directory listing provider.
  * @param cardId - Character card identifier to resolve.
+ * @param sessionId - 提供时仅对命中的剧本叠加本局游标。
  * @returns The bound script, or `null` when none matches.
  */
 export async function getScriptForCardInDir(
   dirs: ScriptsScenariosDirs,
   listJsonDir: JsonDirLister,
   cardId: string,
+  sessionId?: string,
 ): Promise<TavernScriptRecord | null> {
   const scripts = await listScriptsInDir(dirs, listJsonDir)
-  return scripts.find(s => s.boundCardId === cardId) ?? null
+  const script = scripts.find(s => s.boundCardId === cardId) ?? null
+  if (sessionId === undefined || script === null) return script
+  return withSessionCursor(script, await readSessionScriptCursors(dirs.scriptCursors, sessionId))
 }
 
 /**
@@ -269,34 +289,6 @@ export async function deleteScriptInDir(
     onMutate?.()
     return existed
   })
-}
-
-/**
- * Build the prompt snippet around the script bound to `cardId`.
- * @param dirs - Directories backing scripts and scenarios.
- * @param listJsonDir - Cached JSON directory listing provider.
- * @param cardId - Character card identifier to resolve.
- * @returns The formatted prompt block, or an empty string when unbound.
- */
-export async function buildScriptPromptBlockInDir(
-  dirs: ScriptsScenariosDirs,
-  listJsonDir: JsonDirLister,
-  cardId: string,
-): Promise<string> {
-  return formatScriptPromptBlock(await getScriptForCardInDir(dirs, listJsonDir, cardId))
-}
-
-/**
- * Build the prompt snippet around the current cursor of a script addressed by id.
- * @param dirs - Directories backing scripts and scenarios.
- * @param scriptId - Script identifier used to derive the file stem.
- * @returns The formatted prompt block, or an empty string when absent.
- */
-export async function buildScriptPromptBlockByIdInDir(
-  dirs: ScriptsScenariosDirs,
-  scriptId: string,
-): Promise<string> {
-  return formatScriptPromptBlock(await getScriptInDir(dirs, scriptId))
 }
 
 /**

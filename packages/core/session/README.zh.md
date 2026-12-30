@@ -81,6 +81,8 @@ session.deriveMessages()         // the derived model history
 
 酒馆的 `buildSwipeForkSeed` 按楼层保留截断时激活的候选，指定候选只改变目标楼层。截断后写入的编辑、发言人、变量与姿态只在对应候选匹配时补入子会话，不计入继承事件数。
 
+`buildTavernRollbackTail` 保留前缀内各楼层在截断点之后写入的编辑、候选历史和结算记录，按原顺序重新编号，使玩家回溯后仍能切换回复。
+
 `ctx.sessions.fork(source, boundary?, childSessionId?)` 从实时源会话复制包含切点的精确事件前缀（默认：最后一个事件）。`dsh-session/fork` 的 `buildForkSeed` 在复制事件之后放置继承标记，仅为开放步骤补缺失的错误工具结果，并以 `forked` 原因关闭步骤和轮次。已关闭的步骤与轮次保持原样，包括历史缺失结果。标记和结束事件属于子会话；`inheritedEventCount` 只统计复制的前缀。
 
 逻辑 `SessionHeader.isSeeded` 字段报告是否存在 fork 历史，而不公开位置整数。`Session.inheritedEventCount` 保留经过校验的精确 `SessionLogOffset`；`ownEvents()` 返回从该切点开始的事件，`isOwnSeq(seq)` 只接受已存在且由子会话拥有的位置。底层带 seed 构造必须显式提供 `seed` 与 `inheritedEventCount`，因为构造 seed 可以在继承前缀之后包含子会话自有的设置事件。

@@ -7,6 +7,7 @@ import { TavernAssetStore } from '@deepseek-ai/dsh-tavern-asset-library/src/libr
 import { ConfigSchema } from '../src/config.ts'
 import { handleActionRoutes } from '../src/routes/actions.ts'
 import type { TavernRouteContext } from '../src/routes/shared.ts'
+import { createRouteRequest } from './route-request.ts'
 
 async function callActionRoute(opts: {
   session?: Session
@@ -16,13 +17,7 @@ async function callActionRoute(opts: {
 }): Promise<{ status: number; json: Record<string, unknown> }> {
   const url = new URL(`http://localhost${opts.path}`)
   const segs = url.pathname.slice('/api/tavern'.length).replace(/^\/+|\/+$/gu, '').split('/')
-  const rawBody = Buffer.from(JSON.stringify(opts.body))
-  const req = {
-    method: 'POST',
-    url: opts.path,
-    headers: { 'content-type': 'application/json', 'content-length': String(rawBody.length) },
-    [Symbol.asyncIterator]: async function* () { yield rawBody },
-  } as never
+  const req = createRouteRequest('POST', opts.path, opts.body)
   let status = 200
   let out = ''
   const res = {

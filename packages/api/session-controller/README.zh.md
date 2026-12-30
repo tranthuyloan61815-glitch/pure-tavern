@@ -78,6 +78,8 @@ Client 的首次 `follow`、重连首屏与 `loadOlder()` 至少请求 50 条以
 
 酒馆的 `forkAtSwipe` 要求目标楼层不晚于分叉点。指定候选时，控制器从父会话完整日志读取该候选及其编辑，因而可以从原楼层分叉到后来重生成的回复。
 
+`truncateToFloor` 请求中的 `retainedCount` 指定原始日志前缀的长度。控制器在同一写锁内补回保留楼层的后续记录。响应中的 `retainedCount` 包含这些记录，因此可能大于请求值。
+
 重新绑定开场白会重置候选集合；新生成的候选从新卡开场白列表末尾开始编号。
 
 `session.attachment` 接收 `{ sessionId, attachment: ImageAttachmentRef }`，并把完整引用交给 `AttachmentStore.readImage()`，不读取或遍历 Session 历史。Client 通过 `session.readAttachment(ref)` 传入消息中的引用。连接身份认证和 Gateway 权限检查仍然适用；`sessionId` 为该接口的权限检查指定 Session 资源。授权通过后，处理函数不检查该 Session 是否存在，也不会仅因其不存在而返回 `session/not-found`。获准调用的身份可以读取同一存储中的任意图片，包括仅被其他 Session 引用或未被任何 Session 引用的图片。响应在把 ID、媒体类型、字节数、宽度和高度与存储字节校验后，保留传入的引用。可选的 `name` 和 `originalDimensions` 作为调用方提交的显示信息原样返回，不根据文件校验。对象缺失或无效时返回明确的附件失败。Client 的历史图片缓存按 Session 和附件 ID 保留一份结果与浏览器 URL。

@@ -130,10 +130,10 @@ export async function restoreCardOriginalInDir(
 }
 
 /**
- * Build summaries sorted by most recently updated, annotated with baseline provenance.
- * @param cards - Stored card records.
- * @param baselineKinds - Baseline provenance keyed by file stem.
- * @returns Card summaries sorted by `updatedAt` descending.
+ * 为角色卡摘要标注原版备份的来源。
+ * @param cards - 已存储的角色卡。
+ * @param baselineKinds - 按备份文件名（不含扩展名）索引的来源类型。
+ * @returns 按 `updatedAt` 降序排列的角色卡摘要。
  */
 export function summarizeCards(
   cards: TavernCardRecord[],

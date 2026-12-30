@@ -129,10 +129,10 @@ export async function handleSessionRoutes(route: TavernRouteContext): Promise<bo
         // The panel needs to know which script this session reads, so it can
         // show that one rather than whichever the library happens to list
         // first. The same resolution the turn-stopping hook advances.
-        const script = scenario?.scriptId !== undefined
-          ? await assetStore.getScript(scenario.scriptId)
+        const script = scenario?.scriptId
+          ? await assetStore.resolveScriptForSession(scenario.scriptId, sessionId)
           : assets.boundEvent?.data.cardId !== undefined
-            ? await assetStore.getScriptForCard(assets.boundEvent.data.cardId)
+            ? await assetStore.getScriptForCard(assets.boundEvent.data.cardId, sessionId)
             : null
         const recentFloors: TavernRecentFloorSummary[] = []
         let floorNo = 0
@@ -148,7 +148,7 @@ export async function handleSessionRoutes(route: TavernRouteContext): Promise<bo
         const worldBookIds = scenario?.worldInfoIds
         sendJson(res, 200, {
           ...deriveSessionMvuProjection(events, merged),
-          ...(script !== null ? { scriptId: script.id } : {}),
+          ...(script !== null ? { scriptId: script.id, activeScript: script } : {}),
           ...(cardId !== undefined ? { cardId } : {}),
           ...(cardName !== undefined ? { cardName } : {}),
           ...(cardTags !== undefined ? { cardTags } : {}),

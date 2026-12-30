@@ -9,7 +9,7 @@
  * @module @deepseek-ai/dsh-tavern-asset-library/session-assets-store
  */
 
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { atomicWriteFile, readJsonSafe, replaceOrAppend, safeId, withFileLock } from './store-io.ts'
 import type {
@@ -20,6 +20,7 @@ import type {
   TavernGroupConfig,
   TavernMemoryEntry,
   TavernProfileAnswer,
+  TavernScriptRecord,
   TavernSessionConfigRecord,
   TavernSessionProfileSnapshot,
   TavernUserProfile,
@@ -52,6 +53,67 @@ export interface SessionConfigPatch {
 
 /** Per-path read-modify-write queue owned by the store instance. */
 export type FileLocks = Map<string, Promise<unknown>>
+
+// safeId 会截断标识并合并特殊字符；散列完整标识，避免不同会话在大小写不敏感的磁盘上共用进度。
+function scriptCursorPath(dir: string, sessionId: string): string {
+  return join(dir, `${createHash('sha256').update(sessionId).digest('hex')}.json`)
+}
+
+/**
+ * 一次读取本局的全部剧本进度，供单个剧本与工作室列表共用。
+ * @param dir - 会话游标目录。
+ * @param sessionId - 会话标识。
+ * @returns 按剧本规范标识索引的进度；从未设置时为空。
+ */
+export async function readSessionScriptCursors(dir: string, sessionId: string): Promise<ReadonlyMap<string, number>> {
+  const saved = await readJsonSafe<Record<string, number>>(scriptCursorPath(dir, sessionId))
+  if (saved === null) return new Map()
+  if (typeof saved !== 'object' || Array.isArray(saved) || !Object.values(saved).every(Number.isSafeInteger)) {
+    throw new Error('会话剧本进度格式无效，请检查游标文件。')
+  }
+  return new Map(Object.entries(saved))
+}
+
+function clampScriptCursor(script: TavernScriptRecord, cursorIndex: number): number {
+  return Math.max(0, Math.min(Math.floor(cursorIndex), script.chunks.length - 1))
+}
+
+/**
+ * 剧本缩短后重新限制本局游标，避免读取不存在的分幕。
+ * @param script - 当前全局剧本。
+ * @param cursors - 当前会话的剧本进度。
+ * @returns 本局游标；未设置时返回 null，保留对全局默认值的继承。
+ */
+export function sessionScriptCursor(script: TavernScriptRecord, cursors: ReadonlyMap<string, number>): number | null {
+  const cursor = cursors.get(script.id)
+  return cursor === undefined ? null : clampScriptCursor(script, cursor)
+}
+
+/**
+ * 在同一把文件锁下合并本局各剧本的进度，防止并发覆盖。
+ * @param dir - 会话游标目录。
+ * @param fileLocks - 资产仓库的文件锁队列。
+ * @param sessionId - 会话标识。
+ * @param script - 目标剧本快照。
+ * @param cursorIndex - 从零开始的目标分幕索引。
+ * @returns 限制到剧本范围并持久化的游标；空剧本为零。
+ */
+export async function setSessionScriptCursorInDir(
+  dir: string,
+  fileLocks: FileLocks,
+  sessionId: string,
+  script: TavernScriptRecord,
+  cursorIndex: number,
+): Promise<number> {
+  if (!Number.isFinite(cursorIndex)) throw new RangeError('剧本游标必须是有限数值。')
+  const filePath = scriptCursorPath(dir, sessionId)
+  return withFileLock(fileLocks, filePath, async () => {
+    const cursors = await readSessionScriptCursors(dir, sessionId)
+    const next = clampScriptCursor(script, cursorIndex)
+    await atomicWriteFile(filePath, JSON.stringify({ ...Object.fromEntries(cursors), [script.id]: next }, null, 2))
+    return next
+  })
+}
 
 /** Editable fields for creating or updating a stored memory entry. */
 export type MemoryInput =

@@ -1,11 +1,9 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
-import type { TavernScriptRecord } from '@deepseek-ai/dsh-tavern-asset-library/types'
 import type {
   TavernBackgroundView,
   TavernSessionGuideItem,
-  TavernSessionMvuProjection,
   TavernSessionRadar,
 } from '@deepseek-ai/dsh-tavern-domain-engine/types'
 import { tavernApi } from './api.ts'
@@ -102,7 +100,8 @@ export function TavernMvuPanel({
   const activeSessionId = readSessionNavParam(tab.navigation.params) ?? sessionId
   const sessionRunning = useSessions(state => state.byId[activeSessionId]?.running ?? false)
 
-  const [projection, setProjection] = useState<TavernSessionMvuProjection | null>(null)
+  const [snapshot, setSnapshot] = useState<{ sessionId: SessionId; mvu: Awaited<ReturnType<typeof tavernApi.getMvu>> } | null>(null)
+  const projection = snapshot?.sessionId === activeSessionId ? snapshot.mvu : null
   const [background, setBackground] = useState<TavernBackgroundView | null>(null)
   const [radar, setRadar] = useState<TavernSessionRadar | null>(null)
   const [guideSnapshot, setGuideSnapshot] = useState<{ sessionId: SessionId; items: TavernSessionGuideItem[] } | null>(null)
@@ -111,7 +110,6 @@ export function TavernMvuPanel({
   const guidesLoadFailed = guideError !== null
   const [guideInput, setGuideInput] = useState('')
   const [playerName, setPlayerName] = useState(t('status.defaultPlayerName'))
-  const [scripts, setScripts] = useState<TavernScriptRecord[]>([])
   const [backgroundModels, setBackgroundModels] = useState<readonly TavernBackgroundModelOption[]>([])
   const [historyQuery, setHistoryQuery] = useState('')
   const [historySearched, setHistorySearched] = useState(false)
@@ -146,12 +144,14 @@ export function TavernMvuPanel({
         tavernApi.getSessionRadar(activeSessionId).catch(() => null),
       ])
       if (requestId !== reloadSeq.current) return
-      // Only fetch the full scripts library when this session actually references a script.
-      const nextScripts = typeof nextMvu.scriptId === 'string' && nextMvu.scriptId !== ''
-        ? await tavernApi.listScripts().catch(() => [])
-        : []
+      // 仅返回剧本标识的投影也必须按当前会话读取进度。
+      let script = nextMvu.activeScript
+      if (script === undefined && nextMvu.scriptId) {
+        const scripts = await tavernApi.listScripts(activeSessionId).catch(() => [])
+        script = scripts.find(s => s.id === nextMvu.scriptId)
+      }
       if (requestId !== reloadSeq.current) return
-      setProjection(nextMvu)
+      setSnapshot({ sessionId: activeSessionId, mvu: { ...nextMvu, activeScript: script } })
       const acceptedBg = nextBg !== null && typeof nextBg === 'object' && 'settings' in nextBg ? nextBg : null
       setBackground(acceptedBg)
       if (Array.isArray(nextGuides)) {
@@ -161,7 +161,6 @@ export function TavernMvuPanel({
         setGuideError(typeof nextGuides === 'string' && nextGuides ? nextGuides : t('status.guideTitle'))
       }
       setPlayerName(typeof nextName === 'string' && nextName ? nextName : t('status.defaultPlayerName'))
-      setScripts(Array.isArray(nextScripts) ? nextScripts : [])
       const validRadar = nextRadar !== null
         && typeof nextRadar === 'object'
         && typeof nextRadar.totalFloors === 'number'
@@ -299,15 +298,17 @@ export function TavernMvuPanel({
 
   /** Run a server action, then re-read and report a rejection. */
   const runAction = async (action: () => Promise<unknown>): Promise<void> => {
+    setLoading(true)
     let failure: string | null = null
     try {
       await action()
     } catch (error: unknown) {
       failure = error instanceof Error ? error.message : String(error)
     }
+    if (activeSessionRef.current !== activeSessionId) return
     await reload()
     // After the re-read, or reload clears it.
-    if (failure !== null) setErrorText(failure)
+    if (failure !== null && activeSessionRef.current === activeSessionId) setErrorText(failure)
   }
 
   // 写入会替换完整列表，只有本会话最近一次读取成功后才可提交。
@@ -354,10 +355,7 @@ export function TavernMvuPanel({
   const selectedModelListed = selectedBackgroundModel === null
     || backgroundModels.some(o => o.provider === selectedBackgroundModel.provider && o.model === selectedBackgroundModel.model)
   const settlementStatus = background?.statuses.settlement
-  // The script this session reads, not the first one the library lists: the
-  // cursor buttons below write to whichever is shown, so a mismatch moved an
-  // unrelated script's cursor.
-  const activeScript = scripts.find(s => s.id === projection?.scriptId)
+  const activeScript = projection?.activeScript
   const recentFloors = projection?.recentFloors
   const cardTags = projection?.cardTags?.slice(0, 5) ?? []
   const worldBookId = projection?.worldBookIds?.[0]
@@ -488,9 +486,10 @@ export function TavernMvuPanel({
         {/* 5. 剧本进度 */}
         {activeScript !== undefined && (
           <TavernScriptProgressCard
+            key={activeSessionId}
             script={activeScript}
             disabled={loading}
-            onSetCursor={(idx) => { void runAction(() => tavernApi.updateScriptCursor(activeScript.id, idx)) }}
+            onSetCursor={(idx) => { void runAction(() => tavernApi.setSessionScriptCursor(activeSessionId, activeScript.id, idx)) }}
             t={t}
           />
         )}

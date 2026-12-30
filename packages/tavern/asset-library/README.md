@@ -17,6 +17,7 @@ Use `dsh-tavern-asset-library` to parse SillyTavern character cards and persist 
 - [Understand the implementation](#understand-the-implementation)
 - [Model Experience](#model-experience)
 - [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Dev Note](#dev-note)
 
 -----
 
@@ -69,6 +70,8 @@ const merged = mergeWorldInfoEntries(globalEntries, cardEntries)
 ```
 
 Session-scoped assets key on `sessionId`: `listMemories`, `listCast`, and `getSessionUserProfile`. `freezeUserProfileForSession(sessionId)` snapshots the confirmed global profile for one session.
+
+`resolveScriptForSession(scriptId, sessionId)` uses the global cursor until `setSessionScriptCursor` saves a position for that session and script. Position 0 is an explicit override. If the script gets shorter, reads clamp the position to its last remaining chunk.
 
 ### Restore an original card
 
@@ -123,3 +126,14 @@ These limits describe current storage and parsing constraints, not a task backlo
 - **A corrupt JSON file reads as absent in a listing** — directory listings and the startup baseline scan skip an unparsable file so one truncated asset cannot stop the library from loading. An id lookup still reports it.
 - **`cards-original` seeds a `backfilled` baseline for pre-existing cards** — a card imported before the backup existed gets its current working copy recorded, so `restoreCardOriginal` has something to restore, and the `backfilled` kind says the seed is not the import-time bytes.
 - **CHARX parsing reads no ZIP64 record** — an archive with more than 65535 entries or a central directory past 4 GB fails, and entries using a compression method other than store or deflate are skipped. SillyTavern's own `charx.js` does not handle ZIP64 either; it reads through a full ZIP library.
+
+-----
+
+### Dev Note
+
+<details>
+<summary>Working context for maintainers — click to expand</summary>
+
+None.
+
+</details>

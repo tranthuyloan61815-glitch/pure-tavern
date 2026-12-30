@@ -17,6 +17,7 @@ kind: "package-reference"
 - [理解实现](#understand-the-implementation)
 - [模型体验](#model-experience)
 - [已知限制与延期工作](#known-limitations-and-deferred-work)
+- [开发备注](#dev-note)
 
 -----
 
@@ -37,7 +38,9 @@ kind: "package-reference"
 
 ### 读写会话状态
 
-`/api/tavern/*` 路由要求 owner 主体，把请求体限制在 15 MiB，并拒绝任何携带 `llmConfig`、`baseUrl`、`apiKey` 或 `endpoint` 的 `/ai/assist` 请求体，因此浏览器调用方永远无法重定向一次模型请求。`GET /api/tavern/sessions/:id/export-story` 写出 Markdown，并丢弃 `<system-reminder>` 块与轮次计时行。
+`/api/tavern/*` 路由要求 owner 主体。`/ai/assist` 拒绝携带 `llmConfig`、`baseUrl`、`apiKey` 或 `endpoint` 的请求体，防止浏览器调用方重定向模型请求。`GET /api/tavern/sessions/:id/export-story` 写出 Markdown，并丢弃 `<system-reminder>` 块与轮次计时行。
+
+普通请求体超过 15 MiB 时，服务端返回 HTTP 413。以下导入操作单独限额：PNG 和 CHARX 角色卡文件最多 30 MiB（使用 Base64 编码时，整个 JSON 请求体最多 41 MiB），剧本包最多 32 MiB，资产库备份最多 64 MiB。服务端同时检查声明的长度和实际收到的字节数。普通 JSON 角色卡仍受 15 MiB 限制。
 
 ### 使用工具集
 
@@ -97,9 +100,9 @@ kind: "package-reference"
 
 ### 后台结算
 
-结算与候选生成会复核楼层、激活候选和正文修订序号。前台手动更新变量后，后台仅跳过重复的 MVU 写入。
+结算与候选生成会复核楼层、激活候选和正文修订序号。前台手动更新变量后，后台仅跳过重复的 MVU 写入。最新助手楼层的每个候选分别保存人物姿势和行动建议。切换到尚未结算的候选后，两者暂时清空，直到结算结果返回。缺少候选索引的旧记录只作为候选 0 的后备。
 
-同一会话的并发章节摘要共享一次请求。下一章从提示词实际纳入的最后一楼之后开始。
+同一活跃会话的并发章节摘要共享一次请求。下一章从提示词实际纳入的最后一楼之后开始。回溯后，提示词会排除超出可见楼层或与已记录来源不符的章节摘要，手写笔记和置顶记忆仍可使用。
 
 每次提示词组装前都会 await `waitForSettlement(sessionId, 8000)`，因此下一次请求能看到上一轮的变量。每次后台写入都重新读取日志，并通过 `isFloorTargetStillCurrent` 比对目标楼层与 swipe 下标，因此中途被回滚或切换的楼层永远不会被覆盖。`prescreenWorldInfo` 让后台模型收窄超过十二条已启用非常驻条目的世界书集合，并在四秒超时后降级为全集。
 
@@ -158,3 +161,15 @@ Keep the scene in the candlelit cellar.
 - **宏无法写入全局变量**——Pure Tavern 的 MVU 变量是单棵会话级树，没有跨会话存储可提交 `{{$g = 7}}`。读取、比较与 `getglobalvar` 系列正常工作；全局赋值会被拒绝，而不是落进会话树后改变下一次读取 `$g` 的结果。
 - **SillyTavern 的宏语言除扩展点外均已覆盖**——作用域 `{{if}}`（含 `!` 取反、`.var`/`$var` 简写、嵌套条件与 ST 的 `''`/`false`/`0`/`off` 假值集合）、十五个变量操作符（含各自的赋值变体）、比较宏、`setvar`/`addvar`/`incvar`/`decvar`/`deletevar`/`hasvar`/`getvar`/`getvarkey`/`setvarkey` 系列及其全局读取版本、`\{{` 转义、`{{//}}` 注释，以及 `space`/`newline`/`noop` 工具宏。未覆盖的是 SillyTavern 引擎作为扩展点提供的部分：预/后处理器、运行时动态宏、宏别名与参数类型校验。`{{each}}` 不在其中——SillyTavern 1.19.1 自身也没有注册它。
 - **角色卡提供的 HTML 只做清理，不做沙箱隔离**——`sanitizeTavernRichContent` 限定 CSS 作用域并剥离活动内容，但渲染出的面板仍与页面共享 DOM。
+
+-----
+
+<a id="dev-note"></a>
+### 开发备注
+
+<details>
+<summary>维护者工作上下文——点击展开</summary>
+
+无。
+
+</details>

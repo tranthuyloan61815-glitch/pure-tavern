@@ -66,14 +66,14 @@ The [format references](persistence-changes/historical-formats/README.md) cover 
 | `event:subagent/model-selection-policy` | event | `a6567ccb2e530606b775371eb4fa31468d72084339968e8b0440a516a23b39dc` | [`{ type: "subagent/model-selection-policy" }`](#persistence-type-sha256-a6567ccb2e530606b775371eb4fa31468d72084339968e8b0440a516a23b39dc) |
 | `event:system/message` | event | `421533dd9f2e3e9d0847f5385ac2faa804383068669c3f1b4abfac66275396a4` | [`{ type: "system/message" }`](#persistence-type-sha256-421533dd9f2e3e9d0847f5385ac2faa804383068669c3f1b4abfac66275396a4) |
 | `event:tavern/background-status` | event | `c0c28f51e78816f2da691445c3cd140c318cc4d8dd32a9368e147222bc18cfad` | [`{ type: "tavern/background-status" }`](#persistence-type-sha256-c0c28f51e78816f2da691445c3cd140c318cc4d8dd32a9368e147222bc18cfad) |
-| `event:tavern/candidates-ready` | event | `849540cc2b19ba0892a9b5338fc0fb322acb9d0dccb046d629a30ea898e2038f` | [`{ type: "tavern/candidates-ready" }`](#persistence-type-sha256-849540cc2b19ba0892a9b5338fc0fb322acb9d0dccb046d629a30ea898e2038f) |
+| `event:tavern/candidates-ready` | event | `2a1950d3ff85b7718ee94ff8a03218f49ce007b6a1df1331c27fddaee48b965a` | [`{ type: "tavern/candidates-ready" }`](#persistence-type-sha256-2a1950d3ff85b7718ee94ff8a03218f49ce007b6a1df1331c27fddaee48b965a) |
 | `event:tavern/card-bound` | event | `2c728900c004cf4b1889b72c7968e45b71bd86739f664670dd394770f62b5a5c` | [`{ type: "tavern/card-bound" }`](#persistence-type-sha256-2c728900c004cf4b1889b72c7968e45b71bd86739f664670dd394770f62b5a5c) |
 | `event:tavern/floor-speaker` | event | `dc9840ed69c70420f726a26e2cdb15d5d7d52db567823c6e056fc15b4e859f81` | [`{ type: "tavern/floor-speaker" }`](#persistence-type-sha256-dc9840ed69c70420f726a26e2cdb15d5d7d52db567823c6e056fc15b4e859f81) |
 | `event:tavern/greeting` | event | `e9a34496cb297b868b46a7e95467afecbf517adc7ba6b2da2d8ae96e4fd55480` | [`{ type: "tavern/greeting" }`](#persistence-type-sha256-e9a34496cb297b868b46a7e95467afecbf517adc7ba6b2da2d8ae96e4fd55480) |
 | `event:tavern/guide-updated` | event | `5f46af8e5895cf8e6f7cb225adb0e5dd51ab7ebdedf61102ed8e036053f946fb` | [`{ type: "tavern/guide-updated" }`](#persistence-type-sha256-5f46af8e5895cf8e6f7cb225adb0e5dd51ab7ebdedf61102ed8e036053f946fb) |
 | `event:tavern/message-edited` | event | `ca0460d6f642411bed2fd8b9c3bdc35c38058a267e2f068bed4222560cf00db6` | [`{ type: "tavern/message-edited" }`](#persistence-type-sha256-ca0460d6f642411bed2fd8b9c3bdc35c38058a267e2f068bed4222560cf00db6) |
 | `event:tavern/player-updated` | event | `421f2caa9882ea7fdecce231b1b17943adbbc892c2ee2078b042a9ed2a5035e0` | [`{ type: "tavern/player-updated" }`](#persistence-type-sha256-421f2caa9882ea7fdecce231b1b17943adbbc892c2ee2078b042a9ed2a5035e0) |
-| `event:tavern/posture-updated` | event | `ecb379ec8c2f14460e151ff117049416b4cf0e81cf4a45861407ceb6a4093261` | [`{ type: "tavern/posture-updated" }`](#persistence-type-sha256-ecb379ec8c2f14460e151ff117049416b4cf0e81cf4a45861407ceb6a4093261) |
+| `event:tavern/posture-updated` | event | `1fa8f750956a7ae068deacb97103753208f418c163a849b529cefbfc2762ea56` | [`{ type: "tavern/posture-updated" }`](#persistence-type-sha256-1fa8f750956a7ae068deacb97103753208f418c163a849b529cefbfc2762ea56) |
 | `event:tavern/settings-updated` | event | `407d7846694fe7370b047ed83225a4460b21c03ee59d346051a9305abf5c0b46` | [`{ type: "tavern/settings-updated" }`](#persistence-type-sha256-407d7846694fe7370b047ed83225a4460b21c03ee59d346051a9305abf5c0b46) |
 | `event:tavern/state-committed` | event | `e143fa64e4d4b1cf135ad9f71a8af1865ca6eeb319a298c31ede47f00138dabd` | [`{ type: "tavern/state-committed" }`](#persistence-type-sha256-e143fa64e4d4b1cf135ad9f71a8af1865ca6eeb319a298c31ede47f00138dabd) |
 | `event:tavern/swipe-added` | event | `23420c7523e9dafc26fc11b402d1bfe8453d4623cc1e362a96e94dd8193f541e` | [`{ type: "tavern/swipe-added" }`](#persistence-type-sha256-23420c7523e9dafc26fc11b402d1bfe8453d4623cc1e362a96e94dd8193f541e) |
@@ -176,7 +176,7 @@ export type SessionEvent<T extends SessionEventType = SessionEventType> = {
 }[T]
 ```
 
-Sources: [`packages/core/session/src/types.ts:633`](../packages/core/session/src/types.ts) · [`packages/core/session/src/types.ts:641`](../packages/core/session/src/types.ts) · [`packages/core/session/src/types.ts:665`](../packages/core/session/src/types.ts) · [`packages/core/session/src/types.ts:701`](../packages/core/session/src/types.ts)
+Sources: [`packages/core/session/src/types.ts:637`](../packages/core/session/src/types.ts) · [`packages/core/session/src/types.ts:645`](../packages/core/session/src/types.ts) · [`packages/core/session/src/types.ts:669`](../packages/core/session/src/types.ts) · [`packages/core/session/src/types.ts:705`](../packages/core/session/src/types.ts)
 
 ## Events
 
@@ -1034,7 +1034,7 @@ Source: [`packages/core/session/src/types.ts:339`](../packages/core/session/src/
 }
 ```
 
-Source: [`packages/core/session/src/types.ts:580`](../packages/core/session/src/types.ts)
+Source: [`packages/core/session/src/types.ts:584`](../packages/core/session/src/types.ts)
 
 <a id="taverncandidates-ready--log-only"></a>
 
@@ -1044,6 +1044,8 @@ Source: [`packages/core/session/src/types.ts:580`](../packages/core/session/src/
 /** 后台生成的行动候选项与场景变化建议。 */
 'tavern/candidates-ready': {
   targetSeq: SessionSeq
+  /** 生成候选项时激活的分支；旧记录仅作为分支 0 的后备。 */
+  readonly swipeIndex?: number | undefined
   candidates: {
     id: string
     kind: 'action' | 'scene'
@@ -1106,7 +1108,7 @@ Source: [`packages/core/session/src/types.ts:438`](../packages/core/session/src/
 }
 ```
 
-Source: [`packages/core/session/src/types.ts:620`](../packages/core/session/src/types.ts)
+Source: [`packages/core/session/src/types.ts:624`](../packages/core/session/src/types.ts)
 
 <a id="taverngreeting--surface"></a>
 
@@ -1194,6 +1196,8 @@ Source: [`packages/core/session/src/types.ts:552`](../packages/core/session/src/
 /** 后台总结的在场人物姿势、动作与衣着状态。 */
 'tavern/posture-updated': {
   targetSeq: SessionSeq
+  /** 结算姿势时激活的分支；旧记录仅作为分支 0 的后备。 */
+  readonly swipeIndex?: number | undefined
   summary: string
   characters: {
     name: string
@@ -1205,7 +1209,7 @@ Source: [`packages/core/session/src/types.ts:552`](../packages/core/session/src/
 }
 ```
 
-Source: [`packages/core/session/src/types.ts:568`](../packages/core/session/src/types.ts)
+Source: [`packages/core/session/src/types.ts:570`](../packages/core/session/src/types.ts)
 
 <a id="tavernsettings-updated--log-only"></a>
 
@@ -1230,7 +1234,7 @@ Source: [`packages/core/session/src/types.ts:568`](../packages/core/session/src/
 }
 ```
 
-Source: [`packages/core/session/src/types.ts:588`](../packages/core/session/src/types.ts)
+Source: [`packages/core/session/src/types.ts:592`](../packages/core/session/src/types.ts)
 
 <a id="tavernstate-committed--log-only"></a>
 
@@ -1338,7 +1342,7 @@ Source: [`packages/core/session/src/types.ts:499`](../packages/core/session/src/
 }
 ```
 
-Source: [`packages/core/session/src/types.ts:609`](../packages/core/session/src/types.ts)
+Source: [`packages/core/session/src/types.ts:613`](../packages/core/session/src/types.ts)
 
 ### `team/*`
 
@@ -5420,7 +5424,7 @@ Sources: [`packages/session/session-title-llm/src/index.ts:43`](../packages/sess
 
 SHA-256: `07e1a58c58b593f507b8e7f25723bb0aa42baae6e00f5ecfddf28cb1e64d3235`
 
-Sources: [`packages/core/session/src/types.ts:597`](../packages/core/session/src/types.ts) · [`packages/session/session-title/src/types.ts:20`](../packages/session/session-title/src/types.ts) · [`packages/subagent/tool-subagent/src/model-selection.ts:9`](../packages/subagent/tool-subagent/src/model-selection.ts)
+Sources: [`packages/core/session/src/types.ts:601`](../packages/core/session/src/types.ts) · [`packages/session/session-title/src/types.ts:20`](../packages/session/session-title/src/types.ts) · [`packages/subagent/tool-subagent/src/model-selection.ts:9`](../packages/subagent/tool-subagent/src/model-selection.ts)
 
 | Property | Presence | Type |
 |---|---|---|
@@ -5601,7 +5605,7 @@ Sources: [`packages/subagent/subagent/src/continuation-messages.ts:29`](../packa
 
 SHA-256: `335e242de1fcc17b6ca920fc420d71bec2d76e53e37955c00948b65ab77f05c5`
 
-Sources: [`packages/core/session/src/types.ts:665`](../packages/core/session/src/types.ts)
+Sources: [`packages/core/session/src/types.ts:669`](../packages/core/session/src/types.ts)
 
 One of:
 
@@ -6810,7 +6814,7 @@ Sources: [`packages/core/session/src/types.ts:370`](../packages/core/session/src
 
 SHA-256: `d5c008184650cd731136dc5c07ae80c12b8ae9202057387de71361c402cdd768`
 
-Sources: [`packages/core/session/src/types.ts:588`](../packages/core/session/src/types.ts)
+Sources: [`packages/core/session/src/types.ts:592`](../packages/core/session/src/types.ts)
 
 | Property | Presence | Type |
 |---|---|---|
@@ -6854,11 +6858,11 @@ Sources: [`packages/interaction/user-approval/src/types.ts:44`](../packages/inte
 | `reason` | optional | `string` |
 | `toolName` | required | `string` |
 
-<a id="persistence-type-sha256-6450f86564d331d4b2b295ffacf0697094550ed3213bda08031c69e9048db831"></a>
+<a id="persistence-type-sha256-c8a5669e12b5d954eb89ca7e3082f94dfa73bd4294efc5e0cc7f74f77b0e4416"></a>
 
-### `{ candidates, guidance?, targetSeq, updatedAt }`
+### `{ candidates, guidance?, swipeIndex?, targetSeq, … }`
 
-SHA-256: `6450f86564d331d4b2b295ffacf0697094550ed3213bda08031c69e9048db831`
+SHA-256: `c8a5669e12b5d954eb89ca7e3082f94dfa73bd4294efc5e0cc7f74f77b0e4416`
 
 Sources: [`packages/core/session/src/types.ts:557`](../packages/core/session/src/types.ts)
 
@@ -6866,6 +6870,7 @@ Sources: [`packages/core/session/src/types.ts:557`](../packages/core/session/src
 |---|---|---|
 | `candidates` | required | [`{ id, kind, text }[]`](#persistence-type-sha256-9bb3a8216d28c59b62c6d550bff8b7d83181df2f163d05f92b3d59a62581edbf) |
 | `guidance` | optional | `string` |
+| `swipeIndex` | optional | `number` |
 | `targetSeq` | required | `number` |
 | `updatedAt` | required | `number` |
 
@@ -6942,7 +6947,7 @@ Sources: [`packages/core/session/src/types.ts:461`](../packages/core/session/src
 
 SHA-256: `81866972698659bca047ea5f49b5eabdff34a17f85cda247de6851e7cceb4dc0`
 
-Sources: [`packages/core/session/src/types.ts:620`](../packages/core/session/src/types.ts)
+Sources: [`packages/core/session/src/types.ts:624`](../packages/core/session/src/types.ts)
 
 | Property | Presence | Type |
 |---|---|---|
@@ -6968,18 +6973,19 @@ Sources: [`packages/core/session/src/types.ts:522`](../packages/core/session/src
 | `turn` | optional | `number` |
 | `variables` | required | [`JsonValue`](#persistence-type-sha256-c592ce75aab73fcab19c1d7845684c72cf402b78d2e1f2833a58ecf9f3598ed6) |
 
-<a id="persistence-type-sha256-d7379bc1c96f6fcf0bd41d95735cdc147e0efcdc23c054cad63cc49862e5f2e7"></a>
+<a id="persistence-type-sha256-ee292c7880d728a36422cd30adc240905720504289f7d2d23fb581441b12e512"></a>
 
-### `{ characters, summary, targetSeq, updatedAt }`
+### `{ characters, summary, swipeIndex?, targetSeq, … }`
 
-SHA-256: `d7379bc1c96f6fcf0bd41d95735cdc147e0efcdc23c054cad63cc49862e5f2e7`
+SHA-256: `ee292c7880d728a36422cd30adc240905720504289f7d2d23fb581441b12e512`
 
-Sources: [`packages/core/session/src/types.ts:568`](../packages/core/session/src/types.ts)
+Sources: [`packages/core/session/src/types.ts:570`](../packages/core/session/src/types.ts)
 
 | Property | Presence | Type |
 |---|---|---|
 | `characters` | required | [`{ location?, name, outfit?, posture }[]`](#persistence-type-sha256-3eea3ba9a8d269ba457e784365e7e93e52d83e4d44fd4fa2e2a75b027a3904ca) |
 | `summary` | required | `string` |
+| `swipeIndex` | optional | `number` |
 | `targetSeq` | required | `number` |
 | `updatedAt` | required | `number` |
 
@@ -7202,7 +7208,7 @@ Sources: [`packages/compaction/compaction/src/types.ts:24`](../packages/compacti
 
 SHA-256: `2c884ffd853cc60c790779bc6409e02441d000152e6392e6b11e49cb36c97f03`
 
-Sources: [`packages/core/session/src/types.ts:613`](../packages/core/session/src/types.ts)
+Sources: [`packages/core/session/src/types.ts:617`](../packages/core/session/src/types.ts)
 
 | Property | Presence | Type |
 |---|---|---|
@@ -7401,7 +7407,7 @@ Sources: [`packages/compaction/compaction/src/types.ts:38`](../packages/compacti
 
 SHA-256: `bcf0caf62d964b2fcf5404bd5c909cfa9a21c3f3c96e6b7e36d9e33565223825`
 
-Sources: [`packages/core/session/src/types.ts:667`](../packages/core/session/src/types.ts)
+Sources: [`packages/core/session/src/types.ts:671`](../packages/core/session/src/types.ts)
 
 | Property | Presence | Type |
 |---|---|---|
@@ -7415,7 +7421,7 @@ Sources: [`packages/core/session/src/types.ts:667`](../packages/core/session/src
 
 SHA-256: `f24df746ead410506131233b1d344c7f03afa43243356417518ed3d34b5a2de2`
 
-Sources: [`packages/core/session/src/types.ts:609`](../packages/core/session/src/types.ts)
+Sources: [`packages/core/session/src/types.ts:613`](../packages/core/session/src/types.ts)
 
 | Property | Presence | Type |
 |---|---|---|
@@ -7458,7 +7464,7 @@ Sources: [`packages/core/session/src/types.ts:384`](../packages/core/session/src
 
 SHA-256: `13c8839dfa5862d6eb85a6c4c66878769c12eedcf84f1284b029af756b135285`
 
-Sources: [`packages/core/session/src/types.ts:580`](../packages/core/session/src/types.ts)
+Sources: [`packages/core/session/src/types.ts:584`](../packages/core/session/src/types.ts)
 
 | Property | Presence | Type |
 |---|---|---|
@@ -7555,7 +7561,7 @@ Sources: [`packages/attachment/attachment/src/types.ts:28`](../packages/attachme
 
 SHA-256: `07730544f0f1601d83f55b488ff5df74c232fc08e30d534aa893b7859624f0bb`
 
-Sources: [`packages/core/session/src/types.ts:559`](../packages/core/session/src/types.ts)
+Sources: [`packages/core/session/src/types.ts:561`](../packages/core/session/src/types.ts)
 
 | Property | Presence | Type |
 |---|---|---|
@@ -9087,7 +9093,7 @@ Sources: [`packages/session/working-directory/src/index.ts:48`](../packages/sess
 
 SHA-256: `041bc2e498f29d64ce08d52e8da1784d9de35f99a44c1c5bc84fe8b23df78d26`
 
-Sources: [`packages/core/session/src/types.ts:571`](../packages/core/session/src/types.ts)
+Sources: [`packages/core/session/src/types.ts:575`](../packages/core/session/src/types.ts)
 
 | Property | Presence | Type |
 |---|---|---|
@@ -10167,17 +10173,17 @@ SHA-256: `c0c28f51e78816f2da691445c3cd140c318cc4d8dd32a9368e147222bc18cfad`
 | `time` | required | `number` |
 | `type` | required | `"tavern/background-status"` |
 
-<a id="persistence-type-sha256-849540cc2b19ba0892a9b5338fc0fb322acb9d0dccb046d629a30ea898e2038f"></a>
+<a id="persistence-type-sha256-2a1950d3ff85b7718ee94ff8a03218f49ce007b6a1df1331c27fddaee48b965a"></a>
 
 <a id="persistence-type-eventtaverncandidates-ready"></a>
 
 ### `{ type: "tavern/candidates-ready" }`
 
-SHA-256: `849540cc2b19ba0892a9b5338fc0fb322acb9d0dccb046d629a30ea898e2038f`
+SHA-256: `2a1950d3ff85b7718ee94ff8a03218f49ce007b6a1df1331c27fddaee48b965a`
 
 | Property | Presence | Type |
 |---|---|---|
-| `data` | required | [`{ candidates, guidance?, targetSeq, updatedAt }`](#persistence-type-sha256-6450f86564d331d4b2b295ffacf0697094550ed3213bda08031c69e9048db831) |
+| `data` | required | [`{ candidates, guidance?, swipeIndex?, targetSeq, … }`](#persistence-type-sha256-c8a5669e12b5d954eb89ca7e3082f94dfa73bd4294efc5e0cc7f74f77b0e4416) |
 | `ignorable` | optional | `true` |
 | `seq` | required | `number` |
 | `time` | required | `number` |
@@ -10280,17 +10286,17 @@ SHA-256: `421f2caa9882ea7fdecce231b1b17943adbbc892c2ee2078b042a9ed2a5035e0`
 | `time` | required | `number` |
 | `type` | required | `"tavern/player-updated"` |
 
-<a id="persistence-type-sha256-ecb379ec8c2f14460e151ff117049416b4cf0e81cf4a45861407ceb6a4093261"></a>
+<a id="persistence-type-sha256-1fa8f750956a7ae068deacb97103753208f418c163a849b529cefbfc2762ea56"></a>
 
 <a id="persistence-type-eventtavernposture-updated"></a>
 
 ### `{ type: "tavern/posture-updated" }`
 
-SHA-256: `ecb379ec8c2f14460e151ff117049416b4cf0e81cf4a45861407ceb6a4093261`
+SHA-256: `1fa8f750956a7ae068deacb97103753208f418c163a849b529cefbfc2762ea56`
 
 | Property | Presence | Type |
 |---|---|---|
-| `data` | required | [`{ characters, summary, targetSeq, updatedAt }`](#persistence-type-sha256-d7379bc1c96f6fcf0bd41d95735cdc147e0efcdc23c054cad63cc49862e5f2e7) |
+| `data` | required | [`{ characters, summary, swipeIndex?, targetSeq, … }`](#persistence-type-sha256-ee292c7880d728a36422cd30adc240905720504289f7d2d23fb581441b12e512) |
 | `ignorable` | optional | `true` |
 | `seq` | required | `number` |
 | `time` | required | `number` |

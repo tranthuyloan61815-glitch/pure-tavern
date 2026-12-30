@@ -33,6 +33,36 @@ export async function handleSessionConfigRoutes(
 ): Promise<boolean> {
   const { ctx, assetStore, req, res, method, segs } = route
 
+  if (resource === 'scripts') {
+    const list = method === 'GET' && segs.length === 3
+    const setCursor = method === 'POST' && segs.length === 5 && segs[4] === 'cursor'
+    if (!list && !setCursor) return false
+    if (ctx.sessions.get(sessionId) === undefined) {
+      sendJson(res, 404, { error: 'SESSION_NOT_FOUND' })
+      return true
+    }
+    if (list) {
+      sendJson(res, 200, { scripts: await assetStore.listScripts(sessionId) })
+      return true
+    }
+    const body = await readBoundedJson(req, res)
+    if (body === null) return true
+    const cursorIndex = asOptionalNumber(body['cursorIndex'])
+    if (cursorIndex === undefined || !Number.isInteger(cursorIndex) || cursorIndex < 0) {
+      sendJson(res, 400, { code: 'BAD_REQUEST', error: 'cursorIndex 必须是从零开始的整数。' })
+      return true
+    }
+    const script = await assetStore.getScript(segs[3] ?? '')
+    if (script === null) { sendJson(res, 404, { error: 'SCRIPT_NOT_FOUND' }); return true }
+    if (cursorIndex >= script.chunks.length) {
+      sendJson(res, 400, { code: 'BAD_REQUEST', error: 'cursorIndex 超出剧本分幕范围。' })
+      return true
+    }
+    const saved = await assetStore.setSessionScriptCursor(sessionId, script.id, cursorIndex)
+    sendJson(res, 200, { script: { ...script, cursorIndex: saved } })
+    return true
+  }
+
   if (resource === 'settings' && (method === 'PATCH' || method === 'PUT' || method === 'POST')) {
     const session = ctx.sessions.get(sessionId)
     if (session === undefined) { sendJson(res, 404, { error: 'SESSION_NOT_FOUND' }); return true }

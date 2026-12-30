@@ -241,6 +241,7 @@ export function StoryCastTab({
   return (
     <>
       <StoryScriptsSection
+        sessionId={sessionId}
         scripts={scripts}
         focusScriptId={focusScriptId}
         t={t}

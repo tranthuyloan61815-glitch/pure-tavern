@@ -191,7 +191,7 @@ describe('script progress', () => {
     })
     const post = fetchMock.mock.calls.find(c => String(c[0]).includes('/scripts/script-1/cursor'))
     expect(post).toBeDefined()
-    expect(String(post![0])).toContain('/api/tavern/scripts/script-1/cursor')
+    expect(String(post![0])).toContain(`/api/tavern/sessions/${sessionId}/scripts/script-1/cursor`)
     expect(JSON.parse((post![1] as RequestInit).body as string)).toEqual({ cursorIndex: 0 })
   })
 
@@ -258,7 +258,7 @@ describe('script progress', () => {
     })
     const jump = fetchMock.mock.calls.find(c => String(c[0]).includes('/scripts/script-1/cursor'))
     expect(jump).toBeDefined()
-    expect(String(jump![0])).toContain('/api/tavern/scripts/script-1/cursor')
+    expect(String(jump![0])).toContain(`/api/tavern/sessions/${sessionId}/scripts/script-1/cursor`)
     expect(JSON.parse((jump![1] as RequestInit).body as string)).toEqual({ cursorIndex: 1 })
   })
 })

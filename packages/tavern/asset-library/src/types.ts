@@ -184,7 +184,7 @@ export interface TavernCardRecord {
   readonly hasAvatar: boolean
   readonly createdAt: number
   readonly updatedAt: number
-  /** Provenance of the `cards-original` baseline; absent when no baseline exists. */
+  /** `cards-original` 备份来自原始导入或后续补建；没有备份时省略。 */
   readonly baselineKind?: TavernCardBaselineKind | undefined
 }
 
@@ -217,7 +217,7 @@ export interface TavernCardSummary {
   readonly regexCount: number
   readonly createdAt: number
   readonly updatedAt: number
-  /** Provenance of this card's `cards-original` baseline; absent when none exists. */
+  /** 该卡的 `cards-original` 备份来自原始导入或后续补建；没有备份时省略。 */
   readonly baselineKind?: TavernCardBaselineKind | undefined
 }
 
@@ -316,6 +316,7 @@ export interface TavernScriptRecord extends TavernDerivedId {
   readonly title: string
   readonly chunks: readonly TavernScriptChunk[]
   readonly chunkCount: number
+  /** 从零开始的分幕索引；全局记录保存默认值，会话快照优先使用本局进度。 */
   readonly cursorIndex: number
   readonly boundCardId?: string | undefined
   readonly createdAt: number

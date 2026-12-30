@@ -7,6 +7,7 @@ import { TavernAssetStore } from '@deepseek-ai/dsh-tavern-asset-library/src/libr
 import { ConfigSchema } from '../src/config.ts'
 import { handleAssetRoutes } from '../src/routes/assets.ts'
 import type { TavernRouteContext } from '../src/routes/shared.ts'
+import { createRouteRequest } from './route-request.ts'
 
 async function callAssetRoute(opts: {
   store: TavernAssetStore
@@ -16,15 +17,7 @@ async function callAssetRoute(opts: {
 }): Promise<{ status: number; headers: Record<string, string>; body: Buffer }> {
   const url = new URL(`http://localhost${opts.path}`)
   const segs = url.pathname.slice('/api/tavern'.length).replace(/^\/+|\/+$/gu, '').split('/')
-  const rawBody = opts.body !== undefined ? Buffer.from(JSON.stringify(opts.body)) : Buffer.alloc(0)
-  const req = {
-    method: opts.method,
-    url: opts.path,
-    headers: { 'content-type': 'application/json', 'content-length': String(rawBody.length) },
-    [Symbol.asyncIterator]: async function* () {
-      if (rawBody.length > 0) yield rawBody
-    },
-  } as never
+  const req = createRouteRequest(opts.method, opts.path, opts.body)
   let status = 200
   const headers: Record<string, string> = {}
   let out: Buffer = Buffer.alloc(0)

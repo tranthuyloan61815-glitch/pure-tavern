@@ -17,6 +17,7 @@ Use `dsh-tavern-client-ui` to give the DSH web shell its roleplay surfaces. The 
 - [Understand the implementation](#understand-the-implementation)
 - [Model Experience](#model-experience)
 - [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Dev Note](#dev-note)
 
 -----
 
@@ -51,6 +52,8 @@ The two right-hand tabs register a keyed title slot alongside each tab, and the 
 `TavernQuickStartModal` lists imported cards, switches between a card's greetings, takes a player name, and calls `sessions.tavern.bindCard` with the chosen greeting index. `TavernComposerDock` shows the action-candidate pill and the quick replies; a candidate fills the draft or submits directly, and a `/`-prefixed quick reply runs as an STscript command.
 
 ### Edit assets and session state
+
+With a session open, changing the script position in the status panel or studio affects only that session. Without a session, the studio changes the script’s default position.
 
 When you import a classic chat from the start screen or Studio, the browser opens the session returned by the server.
 
@@ -128,3 +131,14 @@ These limits describe current browser behavior, not a task backlog.
 - **Dock polling is fixed** — 1.5 seconds between reads, up to 20 follow-ups, including up to three after a turn even if no task is running.
 - **Custom theme CSS is injected unsandboxed** — `applyTavernThemeToDocument` writes a theme's `customCss` into a `<style>` element in the page. The variable names it applied are recorded on the document root so switching themes removes the previous theme's custom properties, but the CSS itself runs in the page's own origin.
 - **`--tavern-surface` has no consumer in the stylesheet** — the tavern stylesheet reads `--tavern-accent` and `--tavern-card-border`, but a theme's `--tavern-surface` value is only applied to the document root. The theme record has no companion foreground colour, so painting the seeded dark surface behind the shell's light-mode labels would make them unreadable; the token stays stored but unused.
+
+-----
+
+### Dev Note
+
+<details>
+<summary>Working context for maintainers — click to expand</summary>
+
+None.
+
+</details>

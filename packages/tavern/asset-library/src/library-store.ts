@@ -49,10 +49,9 @@ import {
 } from './cards-store.ts'
 import {
   allocateScenarioDirectoryInDir,
-  buildScriptPromptBlockByIdInDir,
-  buildScriptPromptBlockInDir,
   deleteScenarioInDir,
   deleteScriptInDir,
+  formatScriptPromptBlock,
   getScenarioByDirectoryInDir,
   getScenarioInDir,
   getScriptForCardInDir,
@@ -79,6 +78,9 @@ import {
   listCastInDir,
   listMemoriesInDir,
   patchCastMemberInDir,
+  readSessionScriptCursors,
+  sessionScriptCursor,
+  setSessionScriptCursorInDir,
   updateSessionConfigInDir,
   updateUserProfileInDir,
   upsertBookmarkInDir,
@@ -153,6 +155,7 @@ export class TavernAssetStore {
     readonly quickReplies: string
     readonly writingSkills: string
     readonly scripts: string
+    readonly scriptCursors: string
     readonly scenarios: string
     readonly memories: string
     readonly cast: string
@@ -178,6 +181,7 @@ export class TavernAssetStore {
       quickReplies: join(rootDir, 'quick-replies'),
       writingSkills: join(rootDir, 'writing-skills'),
       scripts: join(rootDir, 'scripts'),
+      scriptCursors: join(rootDir, 'script-cursors'),
       scenarios: join(rootDir, 'scenarios'),
       memories: join(rootDir, 'memories'),
       cast: join(rootDir, 'cast'),
@@ -289,9 +293,7 @@ export class TavernAssetStore {
       return this.baselineKindsCache.kinds
     }
     const baselines = await this.listJsonDirWithStems(origDir)
-    // Keyed by file stem, not by the cardId inside the baseline: a hand-edited or
-    // legacy baseline can carry a different id than the file it occupies, and
-    // keying by content hid that card's provenance.
+    // 手工修改或旧版备份中的 cardId 可能与文件名不一致，按文件名匹配角色卡及其备份来源。
     const kinds = new Map<string, TavernCardBaselineKind | undefined>(
       baselines.map(b => [b.stem, (b.value as TavernCardRecord).baselineKind]),
     )
@@ -571,9 +573,9 @@ export class TavernAssetStore {
     return importScriptInDir(this.dirs, this.fileLocks, input, () => { this.invalidateCache(this.dirs.scripts) })
   }
 
-  /** List all saved story scripts. */
-  async listScripts(): Promise<TavernScriptRecord[]> {
-    return listScriptsInDir(this.dirs, this.globalListJsonDir)
+  /** 列出所有剧本；传入会话标识时应用对应的游标，否则使用全局默认值。 */
+  async listScripts(sessionId?: string): Promise<TavernScriptRecord[]> {
+    return listScriptsInDir(this.dirs, this.globalListJsonDir, sessionId)
   }
 
   // ---- Per-Scene Writing Skills ----
@@ -604,15 +606,47 @@ export class TavernAssetStore {
     })
   }
 
-  /** Get one story script by id or by bound cardId. */
+  /** 读取包含默认游标的全局剧本。 */
   async getScript(scriptId: string): Promise<TavernScriptRecord | null> {
-    await this.ensureReady()
-    return getScriptInDir(this.dirs, scriptId)
+    return this.resolveScriptForSession(scriptId)
   }
 
-  /** Resolve the active script bound to `cardId`, if any. */
-  async getScriptForCard(cardId: string): Promise<TavernScriptRecord | null> {
-    return getScriptForCardInDir(this.dirs, this.globalListJsonDir, cardId)
+  /**
+   * @param sessionId - 会话标识。
+   * @param scriptId - 剧本标识。
+   * @returns 本局单独设置的游标，剧本不存在或本局尚未设置时返回 null。
+   */
+  async getSessionScriptCursor(sessionId: string, scriptId: string): Promise<number | null> {
+    const script = await this.getScript(scriptId)
+    if (script === null) return null
+    return sessionScriptCursor(script, await readSessionScriptCursors(this.dirs.scriptCursors, sessionId))
+  }
+
+  /**
+   * @param sessionId - 会话标识。
+   * @param scriptId - 剧本标识。
+   * @param cursorIndex - 从零开始的目标分幕索引。
+   * @returns 本局保存的有效游标；剧本不存在时抛错。
+   */
+  async setSessionScriptCursor(sessionId: string, scriptId: string, cursorIndex: number): Promise<number> {
+    const script = await this.getScript(scriptId)
+    if (script === null) throw new Error('目标剧本不存在，无法保存会话进度。')
+    return setSessionScriptCursorInDir(this.dirs.scriptCursors, this.fileLocks, sessionId, script, cursorIndex)
+  }
+
+  /**
+   * @param scriptId - 剧本标识。
+   * @param sessionId - 可选的会话标识。省略或本局尚未设置游标时使用全局默认值。
+   * @returns 包含有效游标的剧本快照，找不到剧本时返回 null。
+   */
+  async resolveScriptForSession(scriptId: string, sessionId?: string): Promise<TavernScriptRecord | null> {
+    await this.ensureReady()
+    return getScriptInDir(this.dirs, scriptId, sessionId)
+  }
+
+  /** 查找角色卡绑定的剧本；传入会话标识时叠加本局游标。 */
+  async getScriptForCard(cardId: string, sessionId?: string): Promise<TavernScriptRecord | null> {
+    return getScriptForCardInDir(this.dirs, this.globalListJsonDir, cardId, sessionId)
   }
 
   /** Update a script's title, reading cursor, chunks or boundCardId. */
@@ -627,14 +661,14 @@ export class TavernAssetStore {
     return deleteScriptInDir(this.dirs, this.fileLocks, scriptId, () => { this.invalidateCache(this.dirs.scripts) })
   }
 
-  /** Build the prompt snippet around the current script cursor. */
-  async buildScriptPromptBlock(cardId: string): Promise<string> {
-    return buildScriptPromptBlockInDir(this.dirs, this.globalListJsonDir, cardId)
+  /** 按角色卡生成剧本上下文，省略会话标识时使用全局默认游标。 */
+  async buildScriptPromptBlock(cardId: string, sessionId?: string): Promise<string> {
+    return formatScriptPromptBlock(await this.getScriptForCard(cardId, sessionId))
   }
 
-  /** 按剧本指定的正文 ID 生成当前游标上下文片段。 */
-  async buildScriptPromptBlockById(scriptId: string): Promise<string> {
-    return buildScriptPromptBlockByIdInDir(this.dirs, scriptId)
+  /** 按正文标识生成剧本上下文，省略会话标识时使用全局默认游标。 */
+  async buildScriptPromptBlockById(scriptId: string, sessionId?: string): Promise<string> {
+    return formatScriptPromptBlock(await this.resolveScriptForSession(scriptId, sessionId))
   }
 
   // ---- Per-Session Memories & Cast Profiles ----

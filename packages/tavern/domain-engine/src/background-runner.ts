@@ -13,7 +13,9 @@ import {
   applyBackgroundCastUpdates,
   buildCastUpdateGuidance,
   buildRecentTranscriptSnippet,
+  chapterSource,
   collectVisibleStoryFloors,
+  isChapterMemoryValidForFloors,
   isFloorTargetStillCurrent,
   parseCandidateList,
   parseJsonObjectLoose,
@@ -46,7 +48,7 @@ import type {
 export class TavernBackgroundRunner {
   private readonly chains = new Map<string, Promise<void>>()
   private readonly settlementPromises = new Map<string, Promise<void>>()
-  private readonly chapterSummaries = new Map<string, { task: Promise<TavernChapterSummaryResult>; request: { force: boolean } }>()
+  private readonly chapterSummaries = new Map<Session, { task: Promise<TavernChapterSummaryResult>; request: { force: boolean } }>()
   private readonly controllers = new Set<AbortController>()
   private stopped = false
 
@@ -252,6 +254,7 @@ export class TavernBackgroundRunner {
         result = candidates
         session.append('tavern/candidates-ready', {
           targetSeq,
+          swipeIndex: latestFloor?.swipeIndex ?? 0,
           candidates: [...candidates],
           ...(guidanceText ? { guidance: guidanceText } : {}),
           updatedAt: Date.now(),
@@ -415,6 +418,7 @@ export class TavernBackgroundRunner {
           if (summary || characters.length > 0) {
             session.append('tavern/posture-updated', {
               targetSeq,
+              swipeIndex,
               summary: summary || characters.map(c => `${c.name}: ${c.posture}`).join('；'),
               characters: characters.map(c => ({
                 name: c.name,
@@ -497,6 +501,7 @@ export class TavernBackgroundRunner {
           } else {
             session.append('tavern/candidates-ready', {
               targetSeq,
+              swipeIndex,
               candidates: [...candidates],
               updatedAt: Date.now(),
             })
@@ -538,7 +543,8 @@ export class TavernBackgroundRunner {
     session: Session,
     options: { readonly force?: boolean } = {},
   ): Promise<TavernChapterSummaryResult> {
-    const pending = this.chapterSummaries.get(session.id)
+    // 回滚重开会复用 ID，但新会话不能等待或接收上一份日志的摘要。
+    const pending = this.chapterSummaries.get(session)
     const force = options.force ?? true
     if (pending) {
       // 自动任务还在读取摘要进度时，手动请求可以让同一任务跳过楼层间隔检查。
@@ -547,21 +553,31 @@ export class TavernBackgroundRunner {
     }
     const request = { force }
     const task = this.writeChapterSummary(session, request).finally(() => {
-      if (this.chapterSummaries.get(session.id)?.task === task) this.chapterSummaries.delete(session.id)
+      if (this.chapterSummaries.get(session)?.task === task) this.chapterSummaries.delete(session)
     })
-    this.chapterSummaries.set(session.id, { task, request })
+    this.chapterSummaries.set(session, { task, request })
     return task
   }
 
   private async writeChapterSummary(session: Session, request: { force: boolean }): Promise<TavernChapterSummaryResult> {
+    const sessions = this.ctx.get('sessions')
+    const isCurrent = () => !this.stopped && (sessions === undefined || sessions.get(session.id) === session)
+    const existingMemories = await this.assetStore.listMemories(session.id)
     const floors = collectVisibleStoryFloors(session)
     const totalFloors = floors.length
-    const existingMemories = await this.assetStore.listMemories(session.id)
-    const lastSummarizedFloor = existingMemories
-      .filter(m => m.kind === 'summary')
-      .reduce((max, m) => Math.max(max, m.floorEnd ?? 0), 0)
+    const maxSeq = session.seq - 1
+    let lastSummarizedFloor = 0
     const idle = (): TavernChapterSummaryResult => ({ memory: null, totalFloors, lastSummarizedFloor })
-    if (totalFloors === 0 || totalFloors <= lastSummarizedFloor) return idle()
+    for (const memory of existingMemories) {
+      if (memory.kind !== 'summary') continue
+      if (!isChapterMemoryValidForFloors(memory, floors, maxSeq)) {
+        if (!isCurrent()) return idle()
+        await this.assetStore.deleteMemory(session.id, memory.id)
+        continue
+      }
+      lastSummarizedFloor = Math.max(lastSummarizedFloor, memory.floorEnd ?? 0)
+    }
+    if (!isCurrent() || totalFloors === 0 || totalFloors <= lastSummarizedFloor) return idle()
     if (!request.force) {
       const threshold = lastSummarizedFloor === 0 && this.config.firstChapterSummaryFloors > 0
         ? this.config.firstChapterSummaryFloors
@@ -591,7 +607,7 @@ export class TavernBackgroundRunner {
       sysPrompt,
       `第 ${String(floorStart)} 至第 ${String(floorEnd)} 楼剧情:\n${chapterText}`,
     )
-    if (classifyAssistantFloorResponse(raw).kind === 'upstream_blocked') return idle()
+    if (!isCurrent() || classifyAssistantFloorResponse(raw).kind === 'upstream_blocked') return idle()
     const parsed = parseJsonObjectLoose(raw)
     const title = typeof parsed?.['title'] === 'string' ? parsed['title'].trim() : ''
     const content = typeof parsed?.['content'] === 'string' ? parsed['content'].trim() : ''
@@ -609,6 +625,7 @@ export class TavernBackgroundRunner {
       content,
       floorStart,
       floorEnd,
+      ...chapterSource(floors, floorStart, floorEnd),
       pinned: false,
     })
     return { memory: saved, totalFloors, lastSummarizedFloor: floorEnd }

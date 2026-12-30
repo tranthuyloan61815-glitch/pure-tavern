@@ -296,13 +296,14 @@ export class TavernDomainService extends Service {
       const origin = events[floor.targetSeq]
       if (origin?.type === 'assistant/message' && origin.surfaceOp === 'append'
         && origin.data.turn === turn && floor.revisionSeq === origin.seq) {
+        const { store } = ctx.tavernAssets
         const activeScript = scenario?.scriptId
-          ? await ctx.tavernAssets.store.getScript(scenario.scriptId)
+          ? await store.resolveScriptForSession(scenario.scriptId, agent.session.id)
           : bound?.data.cardId
-            ? await ctx.tavernAssets.store.getScriptForCard(bound.data.cardId)
+            ? await store.getScriptForCard(bound.data.cardId, agent.session.id)
             : null
         if (activeScript !== null && activeScript.cursorIndex + 1 < activeScript.chunkCount) {
-          await ctx.tavernAssets.store.updateScript(activeScript.id, { cursorIndex: activeScript.cursorIndex + 1 })
+          await store.setSessionScriptCursor(agent.session.id, activeScript.id, activeScript.cursorIndex + 1)
         }
       }
 

@@ -14,8 +14,16 @@ import type { TavernAssetStore } from '@deepseek-ai/dsh-tavern-asset-library'
 import type { TavernBackgroundRunner } from '../background-runner.ts'
 import type { ResolvedConfig } from '../config.ts'
 
-/** Maximum request body accepted on `/api/tavern/*` endpoints (15 MiB). */
+/** 普通酒馆请求的字节上限。 */
 export const MAX_TAVERN_BODY_BYTES = 15 * 1024 * 1024
+/** 二进制角色卡最多容纳 16 MiB 的卡片信息、12 MiB 的头像和容器开销。 */
+export const MAX_TAVERN_CARD_FILE_BYTES = 30 * 1024 * 1024
+/** Base64 编码会将文件扩展为原来的 4/3，另留 1 MiB 给 JSON 包装。 */
+export const MAX_TAVERN_CARD_ENVELOPE_BYTES = Math.ceil(MAX_TAVERN_CARD_FILE_BYTES / 3) * 4 + 1024 * 1024
+/** 12 MiB 头像编码后占 16 MiB，余量用于角色卡、剧本正文和关联资产。 */
+export const MAX_TAVERN_BUNDLE_BODY_BYTES = 32 * 1024 * 1024
+/** 全局资产库备份可包含多组预设、世界书和写作技能。 */
+export const MAX_TAVERN_BACKUP_BODY_BYTES = 64 * 1024 * 1024
 
 /** Shared per-request context passed to every `/api/tavern/*` sub-router. */
 export interface TavernRouteContext {
@@ -33,10 +41,10 @@ export interface TavernRouteContext {
 /** Sub-router contract: returns `true` when the request was handled, `false` to fall through. */
 export type TavernSubRouteHandler = (route: TavernRouteContext) => Promise<boolean>
 
-/** Thrown when an inbound HTTP body exceeds `MAX_TAVERN_BODY_BYTES`. */
+/** 请求声明的长度或实际读取的字节数超过当前路由上限。 */
 export class BodyTooLargeError extends Error {
-  constructor() {
-    super(`Payload exceeds ${MAX_TAVERN_BODY_BYTES} bytes limit`)
+  constructor(maxBytes = MAX_TAVERN_BODY_BYTES) {
+    super(`请求体超过 ${maxBytes} 字节上限`)
     this.name = 'BodyTooLargeError'
   }
 }
@@ -56,35 +64,66 @@ export function sendJson(res: ServerResponse, status: number, body: unknown): vo
   res.end(JSON.stringify(body))
 }
 
-/** Read an inbound HTTP body while enforcing `MAX_TAVERN_BODY_BYTES`. */
-export async function readBoundedBody(req: IncomingMessage): Promise<Buffer> {
+/**
+ * 同时检查声明长度和流式读取的累计字节数。
+ * @param req - 当前 HTTP 请求。
+ * @param maxBytes - 路由允许的最大请求体字节数，默认 15 MiB。
+ * @returns 完整请求体；超限时抛出 BodyTooLargeError。
+ */
+export async function readBoundedBody(req: IncomingMessage, maxBytes = MAX_TAVERN_BODY_BYTES): Promise<Buffer> {
   const declaredLen = Number(req.headers['content-length'])
-  if (Number.isFinite(declaredLen) && declaredLen > MAX_TAVERN_BODY_BYTES) {
+  if (declaredLen > maxBytes) {
     req.resume()
-    throw new BodyTooLargeError()
+    throw new BodyTooLargeError(maxBytes)
   }
   const chunks: Buffer[] = []
   let total = 0
-  for await (const rawChunk of req) {
+  for await (const rawChunk of req.iterator({ destroyOnReturn: false })) {
     // A Node request stream yields Buffers unless it was set to string encoding.
     /* v8 ignore next -- an incoming request yields Buffer chunks */
     const chunk = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk as Uint8Array)
     total += chunk.length
-    if (total > MAX_TAVERN_BODY_BYTES) {
-      // Stop reading without destroying the socket: the caller still has to write
-      // the 413 response, and destroying first drops that write.
-      req.pause()
-      throw new BodyTooLargeError()
+    if (total > maxBytes) {
+      // 丢弃剩余数据，保留连接以发送 413。
+      req.resume()
+      throw new BodyTooLargeError(maxBytes)
     }
     chunks.push(chunk)
   }
   return Buffer.concat(chunks)
 }
 
-/** Read and parse a bounded JSON object body, sending 400/413 and returning `null` on failure. */
-export async function readBoundedJson(req: IncomingMessage, res: ServerResponse): Promise<Record<string, unknown> | null> {
+/**
+ * @param req - 当前 HTTP 请求。
+ * @param res - 解析失败时发送 400，超限时发送 413。
+ * @param maxBytes - 当前路由允许的 JSON 请求体字节数。
+ * @returns 解析后的 JSON 对象，失败时返回 null。
+ */
+export async function readBoundedJson(
+  req: IncomingMessage,
+  res: ServerResponse,
+  maxBytes = MAX_TAVERN_BODY_BYTES,
+): Promise<Record<string, unknown> | null> {
   try {
-    const raw = await readBoundedBody(req)
+    const raw = await readBoundedBody(req, maxBytes)
+    return parseJsonObject(raw, res)
+  } catch (error: unknown) {
+    if (error instanceof BodyTooLargeError) {
+      sendJson(res, 413, { code: 'PAYLOAD_TOO_LARGE', error: error.message })
+      return null
+    }
+    sendJson(res, 400, { code: 'BAD_REQUEST', error: 'Invalid JSON request body' })
+    return null
+  }
+}
+
+/**
+ * @param raw - 已检查字节上限的请求体。
+ * @param res - 请求体不是合法 JSON 对象时发送 400。
+ * @returns JSON 对象，解析失败时返回 null。
+ */
+export function parseJsonObject(raw: Buffer, res: ServerResponse): Record<string, unknown> | null {
+  try {
     const text = raw.toString('utf8').trim()
     if (!text) return {}
     const parsed: unknown = JSON.parse(text)
@@ -93,11 +132,8 @@ export async function readBoundedJson(req: IncomingMessage, res: ServerResponse)
       return null
     }
     return parsed as Record<string, unknown>
-  } catch (error: unknown) {
-    if (error instanceof BodyTooLargeError) {
-      sendJson(res, 413, { code: 'PAYLOAD_TOO_LARGE', error: error.message })
-      return null
-    }
+  } catch {
+    // JSON 语法错误由当前请求响应，调用方不再写入。
     sendJson(res, 400, { code: 'BAD_REQUEST', error: 'Invalid JSON request body' })
     return null
   }

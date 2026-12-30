@@ -170,15 +170,79 @@ export function resolveSessionSettings(events: readonly SessionEvent[]): TavernS
   }
 }
 
-/** 读取最新有效的人物姿势快照。 */
-export function resolveSessionPosture(events: readonly SessionEvent[]): TavernPostureSnapshot | null {
-  for (let i = events.length - 1; i >= 0; i--) {
-    const event = events[i]
-    if (event?.type === 'tavern/posture-updated') {
-      return event.data
+function isAssistantAppend(
+  event: SessionEvent | undefined,
+): event is SessionEvent<'assistant/message' | 'tavern/greeting'> & { surfaceOp: 'append' } {
+  return (event?.type === 'assistant/message' || event?.type === 'tavern/greeting') && event.surfaceOp === 'append'
+}
+
+/** 只保留最后一层的各分支结算；切回原分支时恢复其最近一次结果。 */
+class LatestAssistantState {
+  revision?: { targetSeq: SessionSeq; swipeIndex: number; revisionSeq: SessionSeq; message: Message }
+  private readonly postures = new Map<number | undefined, SessionEvent<'tavern/posture-updated'>['data']>()
+  private readonly choices = new Map<number | undefined, SessionEvent<'tavern/candidates-ready'>['data']>()
+
+  private matches(targetSeq?: SessionSeq): boolean {
+    return !this.revision || targetSeq === undefined || targetSeq === this.revision.targetSeq
+  }
+
+  apply(event: SessionEvent): void {
+    if (isAssistantAppend(event)) {
+      this.postures.clear()
+      this.choices.clear()
+      const swipeIndex = event.type === 'tavern/greeting' ? event.data.greetingIndex : 0
+      this.revision = { targetSeq: event.seq, swipeIndex, revisionSeq: event.seq, message: event.data.message }
+      return
+    }
+    switch (event.type) {
+      case 'tavern/posture-updated':
+        if (this.matches(event.data.targetSeq)) this.postures.set(event.data.swipeIndex, event.data)
+        break
+      case 'tavern/candidates-ready':
+        if (this.matches(event.data.targetSeq)) this.choices.set(event.data.swipeIndex, event.data)
+        break
+      case 'tavern/message-edited': {
+        const { targetSeq, swipeIndex, message } = event.data
+        const active = this.revision?.swipeIndex ?? 0
+        if (!this.matches(targetSeq) || message.role !== 'assistant' || (swipeIndex !== undefined && swipeIndex !== active)) return
+        this.revision = { targetSeq, swipeIndex: active, revisionSeq: event.seq, message }
+        break
+      }
+      case 'tavern/swipe-added':
+      case 'tavern/swipe-selected': {
+        const { targetSeq, swipeIndex, message } = event.data
+        if (!this.matches(targetSeq) || (event.type === 'tavern/swipe-added' && !event.data.activate)) return
+        this.revision = { targetSeq, swipeIndex, revisionSeq: event.seq, message }
+        break
+      }
+      default:
+        break
     }
   }
-  return null
+
+  private active<T>(results: ReadonlyMap<number | undefined, T>): T | undefined {
+    const swipe = this.revision?.swipeIndex ?? 0
+    // 无分支标识的旧事件只能补全分支 0，不能覆盖明确归属的结果。
+    return results.get(swipe) ?? (swipe === 0 ? results.get(undefined) : undefined)
+  }
+
+  get posture(): TavernPostureSnapshot | null { return this.active(this.postures) ?? null }
+  get candidates() { return this.active(this.choices) }
+}
+
+function latestAssistantState(events: readonly SessionEvent[]): LatestAssistantState {
+  const state = new LatestAssistantState()
+  const start = events.findLastIndex(isAssistantAppend)
+  for (let i = Math.max(0, start); i < events.length; i++) {
+    const event = events[i]
+    if (event) state.apply(event)
+  }
+  return state
+}
+
+/** 读取最新助手楼层当前分支的人物姿势。 */
+export function resolveSessionPosture(events: readonly SessionEvent[]): TavernPostureSnapshot | null {
+  return latestAssistantState(events).posture
 }
 
 /** 读取最新一轮行动候选项列表。 */
@@ -187,20 +251,13 @@ export function resolveSessionCandidates(events: readonly SessionEvent[]): {
   readonly candidates: readonly TavernCandidateItem[]
   readonly guidance?: string | undefined
 } {
-  for (let i = events.length - 1; i >= 0; i--) {
-    // A session log is dense; the optional chain guards a sparse array.
-    /* v8 ignore next -- a dense log has no hole */
-    const event = events[i]
-    /* v8 ignore next -- the loop bounds `i` below a dense array's length */
-    if (event?.type === 'tavern/candidates-ready') {
-      return {
-        targetSeq: event.data.targetSeq,
-        candidates: event.data.candidates,
-        ...(event.data.guidance !== undefined ? { guidance: event.data.guidance } : {}),
-      }
-    }
+  const data = latestAssistantState(events).candidates
+  if (!data) return { candidates: [] }
+  return {
+    targetSeq: data.targetSeq,
+    candidates: data.candidates,
+    ...(data.guidance !== undefined ? { guidance: data.guidance } : {}),
   }
-  return { candidates: [] }
 }
 
 /** 读取最新后台任务状态（候选项 / 变量结算）。 */
@@ -480,9 +537,10 @@ export function scanSessionAssemblyState(events: readonly SessionEvent[]): {
   let prevTimed: TavernWorldTimedState | undefined
   let completedAssistantTurns = 0
   let latestGuides: readonly { readonly id: string; readonly text: string; readonly enabled: boolean; readonly createdAt: number }[] = []
-  let posture: TavernPostureSnapshot | null = null
+  const assistant = new LatestAssistantState()
 
   for (const event of events) {
+    assistant.apply(event)
     switch (event.type) {
       case 'tavern/settings-updated':
         if (typeof event.data.autoCandidates === 'boolean') autoCandidates = event.data.autoCandidates
@@ -512,9 +570,6 @@ export function scanSessionAssemblyState(events: readonly SessionEvent[]): {
       case 'tavern/guide-updated':
         latestGuides = event.data.guides
         break
-      case 'tavern/posture-updated':
-        posture = event.data
-        break
       default:
         break
     }
@@ -535,7 +590,7 @@ export function scanSessionAssemblyState(events: readonly SessionEvent[]): {
     prevTimed,
     completedAssistantTurns,
     latestGuides,
-    posture,
+    posture: assistant.posture,
   }
 }
 interface AssistantFloor {
@@ -552,24 +607,7 @@ interface AssistantFloor {
 export function findLatestAssistantRevision(
   events: readonly SessionEvent[],
 ): (AssistantFloor & { readonly revisionSeq: SessionSeq }) | null {
-  const active = new Map<SessionSeq, number>()
-  let latest: { targetSeq: SessionSeq; swipeIndex: number; revisionSeq: SessionSeq; message: Message } | undefined
-  for (const event of events) {
-    if ((event.type === 'tavern/greeting' || event.type === 'assistant/message') && event.surfaceOp === 'append') {
-      const swipeIndex = event.type === 'tavern/greeting' ? event.data.greetingIndex : 0
-      active.set(event.seq, swipeIndex)
-      latest = { targetSeq: event.seq, swipeIndex, revisionSeq: event.seq, message: event.data.message }
-    } else if (event.type === 'tavern/swipe-selected' || (event.type === 'tavern/swipe-added' && event.data.activate)) {
-      const { targetSeq, swipeIndex, message } = event.data
-      active.set(targetSeq, swipeIndex)
-      latest = { targetSeq, swipeIndex, revisionSeq: event.seq, message }
-    } else if (event.type === 'tavern/message-edited' && event.data.message.role === 'assistant') {
-      const { targetSeq, message } = event.data
-      const swipeIndex = active.get(targetSeq) ?? 0
-      if (event.data.swipeIndex !== undefined && event.data.swipeIndex !== swipeIndex) continue
-      latest = { targetSeq, swipeIndex, revisionSeq: event.seq, message }
-    }
-  }
+  const latest = latestAssistantState(events).revision
   if (!latest) return null
   const { message, ...floor } = latest
   return { ...floor, text: extractMessageText(message) }
