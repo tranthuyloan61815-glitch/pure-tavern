@@ -1,0 +1,145 @@
+/* ---- Card Mode Dedicated Sidebar History ---- */
+.cardHistorySidebar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 6px 8px 16px;
+  min-width: 0;
+}
+
+.cardHistoryHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 4px;
+}
+
+.cardHistoryHeading {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--dsh-ui-text-secondary, var(--dsw-alias-label-secondary));
+}
+
+.cardHistoryManageBtn {
+  border: none;
+  background: transparent;
+  padding: 2px 6px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--dsh-ui-text-secondary, var(--dsw-alias-label-secondary));
+  cursor: pointer;
+}
+
+.cardHistoryManageBtn:hover {
+  color: var(--dsh-ui-text, var(--dsw-alias-label-primary));
+  background: var(--dsh-ui-hover, var(--dsw-alias-interactive-bg-hover));
+}
+
+.cardHistoryList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.cardHistoryItem {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: var(--dsh-ui-radius-md, 10px);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--dsh-ui-text, var(--dsw-alias-label-primary));
+  text-align: start;
+  cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease;
+}
+
+.cardHistoryItem:hover {
+  background: var(--dsh-ui-hover, var(--dsw-alias-interactive-bg-hover));
+}
+
+.cardHistoryItem[data-active='true'] {
+  background: var(--dsh-ui-surface-high, var(--dsw-alias-bg-layer-2));
+  border-color: var(--dsh-ui-border, var(--dsw-alias-border-l2));
+}
+
+.cardHistoryItemTop {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.cardHistoryTitle {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 18px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cardHistoryTime {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--dsh-ui-text-muted, var(--dsw-alias-label-secondary));
+  font-variant-numeric: tabular-nums;
+}
+
+.cardHistorySub {
+  font-size: 11.5px;
+  line-height: 16px;
+  color: var(--dsh-ui-text-secondary, var(--dsw-alias-label-secondary));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cardHistoryEmpty {
+  padding: 14px 10px;
+  border-radius: var(--dsh-ui-radius-md, 10px);
+  border: 1px dashed var(--dsh-ui-border, var(--dsw-alias-border-l2));
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--dsh-ui-text-secondary, var(--dsw-alias-label-secondary));
+  text-align: center;
+}
+
+.cardHistoryQuickLinks {
+  margin-top: 6px;
+  padding-top: 10px;
+  border-top: 1px solid var(--dsh-ui-border, var(--dsw-alias-border-l2));
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.cardHistoryQuickBtn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 6px 10px;
+  border-radius: var(--dsh-ui-radius-sm, 6px);
+  border: none;
+  background: transparent;
+  color: var(--dsh-ui-text-secondary, var(--dsw-alias-label-secondary));
+  font-size: 12.5px;
+  cursor: pointer;
+  text-align: start;
+}
+
+.cardHistoryQuickBtn:hover {
+  color: var(--dsh-ui-text, var(--dsw-alias-label-primary));
+  background: var(--dsh-ui-hover, var(--dsw-alias-interactive-bg-hover));
+}

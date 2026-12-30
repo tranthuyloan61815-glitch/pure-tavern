@@ -5,6 +5,7 @@ import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { tavernApi } from './api.ts'
 import type { TAVERN_UI_NS } from './locales.ts'
 import type { TavernStudioSubTab } from './TavernStudioPanel.tsx'
+import guideCss from './TavernRightGuide.module.css'
 import css from './tavern-ui.module.css'
 
 const TAVERN_MVU_KIND = 'tavern-mvu'
@@ -175,37 +176,37 @@ export function TavernRightGuide({
   }
 
   return (
-    <div className={css.rightGuideRoot} data-testid="tavern-right-guide">
-      <div className={css.rightGuideHeader}>
-        <div className={css.rightGuideTitle}>{t('rightGuide.title')}</div>
-        <div className={css.rightGuideSubtitle}>{t('rightGuide.subtitle')}</div>
+    <div className={guideCss.rightGuideRoot} data-testid="tavern-right-guide">
+      <div className={guideCss.rightGuideHeader}>
+        <div className={guideCss.rightGuideTitle}>{t('rightGuide.title')}</div>
+        <div className={guideCss.rightGuideSubtitle}>{t('rightGuide.subtitle')}</div>
       </div>
 
-      <div className={css.rightGuideGrid}>
+      <div className={guideCss.rightGuideGrid}>
         {TAVERN_TOOLS.map(spec => (
           <button
             key={spec.id}
             type="button"
-            className={css.rightGuideCard}
+            className={guideCss.rightGuideCard}
             data-right-guide-tool={spec.id}
             onClick={() => { openTool(spec) }}
           >
-            <span className={css.rightGuideIcon} aria-hidden="true">
+            <span className={guideCss.rightGuideIcon} aria-hidden="true">
               <svg width="18" height="18" viewBox="0 0 16 16" fill="none">
                 <path d={spec.iconPath} stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" />
               </svg>
             </span>
-            <span className={css.rightGuideCardBody}>
-              <span className={css.rightGuideCardTitle}>{t(spec.titleKey)}</span>
-              <span className={css.rightGuideCardDesc}>{t(spec.descKey)}</span>
+            <span className={guideCss.rightGuideCardBody}>
+              <span className={guideCss.rightGuideCardTitle}>{t(spec.titleKey)}</span>
+              <span className={guideCss.rightGuideCardDesc}>{t(spec.descKey)}</span>
             </span>
           </button>
         ))}
       </div>
 
-      <div className={css.rightGuideQuickSection}>
-        <div className={css.rightGuideSectionLabel}>{t('rightGuide.quickActionsTitle')}</div>
-        <div className={css.rightGuideQuickRow}>
+      <div className={guideCss.rightGuideQuickSection}>
+        <div className={guideCss.rightGuideSectionLabel}>{t('rightGuide.quickActionsTitle')}</div>
+        <div className={guideCss.rightGuideQuickRow}>
           <button
             type="button"
             className={css.btn}
@@ -237,9 +238,9 @@ export function TavernRightGuide({
         )}
       </div>
 
-      <details className={css.rightGuideDevDetails}>
-        <summary className={css.rightGuideDevSummary}>{t('rightGuide.devToolsToggle')}</summary>
-        <div className={css.rightGuideQuickRow}>
+      <details className={guideCss.rightGuideDevDetails}>
+        <summary className={guideCss.rightGuideDevSummary}>{t('rightGuide.devToolsToggle')}</summary>
+        <div className={guideCss.rightGuideQuickRow}>
           <button type="button" className={css.btn} onClick={() => { openDevTab('files') }}>
             {t('rightGuide.devFiles')}
           </button>

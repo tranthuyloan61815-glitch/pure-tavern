@@ -9,8 +9,32 @@
  * @module @deepseek-ai/dsh-tavern-asset-library/library-store
  */
 
-import { mkdir, readdir, rm, stat } from 'node:fs/promises'
+import { mkdir, readdir, stat } from 'node:fs/promises'
 import { join } from 'node:path'
+import {
+  createBuiltinDefaultPreset,
+  createBuiltinDefaultTheme,
+  deletePresetInDir,
+  deleteQuickReplyInDir,
+  deleteRegexRuleInDir,
+  deleteThemeInDir,
+  deleteWorldBookInDir,
+  getPresetInDir,
+  listEnabledGlobalWorldEntriesInDir,
+  listPresetsInDir,
+  listQuickRepliesInDir,
+  listRegexRulesInDir,
+  listThemesInDir,
+  listWorldBooksInDir,
+  listWorldEntriesByBookIdsInDir,
+  upsertPresetInDir,
+  upsertQuickReplyInDir,
+  upsertRegexRuleInDir,
+  upsertThemeInDir,
+  upsertWorldBookInDir,
+  type GlobalAssetsDirs,
+} from './global-assets-store.ts'
+
 import {
   deleteCardInDir,
   getCardAvatarInDir,
@@ -62,7 +86,7 @@ import {
   type BookmarkInput,
   type SessionConfigPatch,
 } from './session-assets-store.ts'
-import { assertStemFree, atomicWriteFile, readJsonListing, readJsonSafe, safeId, withFileLock } from './store-io.ts'
+import { atomicWriteFile, readJsonListing, withFileLock } from './store-io.ts'
 import {
   deleteWritingSkillInDir,
   listWritingSkillsFromDir,
@@ -91,135 +115,7 @@ import {
   type TavernWritingSkill,
 } from './types.ts'
 
-/** Build the built-in default SillyTavern preset used on clean workspaces. */
-export function createBuiltinDefaultPreset(now: number = Date.now()): TavernPreset {
-  return {
-    id: 'default-tavern-preset',
-    name: 'Pure Tavern Default',
-    isDefault: true,
-    sampling: {
-      temperature: 0.9,
-      topP: 0.95,
-      maxTokens: 16384,
-      presencePenalty: 0.0,
-      frequencyPenalty: 0.0,
-    },
-    mergeSystemMessages: true,
-    promptOrder: [
-      'main',
-      'worldInfoBefore',
-      'charDescription',
-      'charPersonality',
-      'scenario',
-      'personaDescription',
-      'worldInfoAfter',
-      'dialogueExamples',
-      'chatHistory',
-      'jailbreak',
-    ],
-    prompts: [
-      {
-        identifier: 'main',
-        name: 'Main System Roleplay',
-        role: 'system',
-        enabled: true,
-        content: '以小说叙述方式继续演绎{{char}}的下一段回应，保持人物性格、细节描写与叙事连贯，不要代替{{user}}发言或行动。',
-      },
-      {
-        identifier: 'worldInfoBefore',
-        name: 'World Info (Before)',
-        role: 'system',
-        enabled: true,
-        marker: true,
-        content: '',
-      },
-      {
-        identifier: 'charDescription',
-        name: 'Character Description',
-        role: 'system',
-        enabled: true,
-        marker: true,
-        content: '',
-      },
-      {
-        identifier: 'charPersonality',
-        name: 'Character Personality',
-        role: 'system',
-        enabled: true,
-        marker: true,
-        content: '',
-      },
-      {
-        identifier: 'scenario',
-        name: 'Scenario',
-        role: 'system',
-        enabled: true,
-        marker: true,
-        content: '',
-      },
-      {
-        identifier: 'personaDescription',
-        name: 'User Persona',
-        role: 'system',
-        enabled: true,
-        marker: true,
-        content: '',
-      },
-      {
-        identifier: 'worldInfoAfter',
-        name: 'World Info (After)',
-        role: 'system',
-        enabled: true,
-        marker: true,
-        content: '',
-      },
-      {
-        identifier: 'dialogueExamples',
-        name: 'Dialogue Examples',
-        role: 'system',
-        enabled: true,
-        marker: true,
-        content: '',
-      },
-      {
-        identifier: 'chatHistory',
-        name: 'Chat History',
-        role: 'system',
-        enabled: true,
-        marker: true,
-        content: '',
-      },
-      {
-        identifier: 'jailbreak',
-        name: 'Post-History Continuity',
-        role: 'system',
-        enabled: false,
-        content: '',
-      },
-    ],
-    wiDepth: 4,
-    wiScanDepth: 6,
-    wiRecursive: true,
-    createdAt: now,
-    updatedAt: now,
-  }
-}
-
-/** Build the built-in dark tavern theme preset. */
-export function createBuiltinDefaultTheme(now: number = Date.now()): TavernThemeRecord {
-  return {
-    id: 'midnight-tavern',
-    name: 'Midnight Tavern',
-    active: true,
-    mode: 'dark',
-    variables: {
-      '--tavern-accent': '#d9a45c',
-      '--tavern-surface': '#17151a',
-      '--tavern-card-border': 'rgba(217, 164, 92, 0.24)',
-    },
-    updatedAt: now,
-  }
-}
+export { createBuiltinDefaultPreset, createBuiltinDefaultTheme }
 
 const DIR_READ_CONCURRENCY = 16
 
@@ -457,20 +353,13 @@ export class TavernAssetStore {
     explicitCardId?: string,
   ): Promise<TavernCardRecord> {
     await this.ensureReady()
-    return importCardBufferInDir(
-      this.cardDirs,
-      this.fileLocks,
-      (dir: string) => { this.invalidateCache(dir) },
-      buf,
-      filename,
-      explicitCardId,
-    )
+    return importCardBufferInDir(this.cardDirs, this.fileLocks, this.invalidate, buf, filename, explicitCardId)
   }
 
   /** 将工作版角色卡恢复为首次导入时保存的不可变原版快照。 */
   async restoreCardOriginal(cardId: string): Promise<TavernCardRecord | null> {
     await this.ensureReady()
-    return restoreCardOriginalInDir(this.cardDirs, this.fileLocks, (dir: string) => { this.invalidateCache(dir) }, cardId)
+    return restoreCardOriginalInDir(this.cardDirs, this.fileLocks, this.invalidate, cardId)
   }
 
   /** List all saved character card summaries sorted by most recently updated. */
@@ -502,7 +391,7 @@ export class TavernAssetStore {
    */
   async setCardAvatar(cardId: string, bytes: Uint8Array): Promise<TavernCardRecord | null> {
     await this.ensureReady()
-    return setCardAvatarInDir(this.cardDirs, this.fileLocks, (dir: string) => { this.invalidateCache(dir) }, cardId, bytes)
+    return setCardAvatarInDir(this.cardDirs, this.fileLocks, this.invalidate, cardId, bytes)
   }
 
   /**
@@ -516,19 +405,13 @@ export class TavernAssetStore {
     rawEntries: readonly unknown[],
   ): Promise<TavernCardRecord | null> {
     await this.ensureReady()
-    return updateCardEmbeddedBookInDir(
-      this.cardDirs,
-      this.fileLocks,
-      (dir: string) => { this.invalidateCache(dir) },
-      cardId,
-      rawEntries,
-    )
+    return updateCardEmbeddedBookInDir(this.cardDirs, this.fileLocks, this.invalidate, cardId, rawEntries)
   }
 
   /** Delete a card record, its avatar image, and its immutable original backup. */
   async deleteCard(cardId: string): Promise<boolean> {
     await this.ensureReady()
-    return deleteCardInDir(this.cardDirs, this.fileLocks, (dir: string) => { this.invalidateCache(dir) }, cardId)
+    return deleteCardInDir(this.cardDirs, this.fileLocks, this.invalidate, cardId)
   }
 
   /**
@@ -546,285 +429,136 @@ export class TavernAssetStore {
    */
   async updateCard(cardId: string, patch: TavernCardPatch): Promise<TavernCardRecord | null> {
     await this.ensureReady()
-    return updateCardInDir(this.cardDirs, this.fileLocks, (dir: string) => { this.invalidateCache(dir) }, cardId, patch)
+    return updateCardInDir(this.cardDirs, this.fileLocks, this.invalidate, cardId, patch)
   }
 
-  // ---- Presets ----
+  // ---- Global Shared Assets ----
+
+  private get globalAssetsDirs(): GlobalAssetsDirs {
+    return {
+      presets: this.dirs.presets,
+      worldbooks: this.dirs.worldbooks,
+      regex: this.dirs.regex,
+      themes: this.dirs.themes,
+      quickReplies: this.dirs.quickReplies,
+    }
+  }
+
+  private readonly globalListJsonDir: JsonDirLister = <T>(dir: string) => this.listJsonDir<T>(dir)
+  private readonly invalidate: (dir: string) => void = (dir: string) => { this.invalidateCache(dir) }
+
+  // ---- Global Shared Assets (Presets, World Info, Regex, Themes, Quick Replies) ----
 
   /** List all presets ordered with default first, then updatedAt descending. */
   async listPresets(): Promise<TavernPreset[]> {
-    const items = await this.listJsonDir<TavernPreset>(this.dirs.presets)
-    return items.sort((a, b) => Number(Boolean(b.isDefault)) - Number(Boolean(a.isDefault)) || b.updatedAt - a.updatedAt)
+    return listPresetsInDir(this.globalAssetsDirs, this.globalListJsonDir)
   }
 
   /** Get one preset by id or resolve the active default preset. */
   async getPreset(presetId?: string): Promise<TavernPreset> {
-    const all = await this.listPresets()
-    if (presetId) {
-      const found = all.find(p => p.id === presetId)
-      if (found) return found
-    }
-    return all.find(p => p.isDefault) ?? all[0] ?? createBuiltinDefaultPreset()
+    return getPresetInDir(this.globalAssetsDirs, this.globalListJsonDir, presetId)
   }
 
   /** Save or update a preset, maintaining single `isDefault` invariant if set. */
   async upsertPreset(input: Partial<TavernPreset> & Pick<TavernPreset, 'name'>): Promise<TavernPreset> {
     await this.ensureReady()
-    return withFileLock(this.fileLocks, this.dirs.presets, async () => {
-      const now = Date.now()
-      const id = safeId(input.id ?? input.name.toLowerCase().replace(/\s+/g, '-'), 'preset')
-      await assertStemFree(this.dirs.presets, id, input.id ?? id, 'preset')
-      const existing = await readJsonSafe<TavernPreset>(join(this.dirs.presets, `${id}.json`))
-      if (input.isDefault) {
-        const others = await this.listPresets()
-        for (const other of others) {
-          if (other.id !== id && other.isDefault) {
-            await atomicWriteFile(join(this.dirs.presets, `${other.id}.json`), JSON.stringify({ ...other, isDefault: false }, null, 2))
-          }
-        }
-      }
-      const base = existing ?? createBuiltinDefaultPreset(now)
-      const next: TavernPreset = {
-        ...base,
-        ...input,
-        id,
-        sourceId: input.id ?? id,
-        sampling: { ...base.sampling, ...input.sampling },
-        promptOrder: input.promptOrder ?? base.promptOrder,
-        prompts: input.prompts ?? base.prompts,
-        createdAt: existing?.createdAt ?? input.createdAt ?? now,
-        updatedAt: now,
-      }
-      await atomicWriteFile(join(this.dirs.presets, `${id}.json`), JSON.stringify(next, null, 2))
-      this.invalidateCache(this.dirs.presets)
-      return next
-    })
+    return upsertPresetInDir(this.globalAssetsDirs, this.fileLocks, this.globalListJsonDir, this.invalidate, input)
   }
 
   /** Delete a non-default preset by id (or remove any named preset). */
   async deletePreset(presetId: string): Promise<boolean> {
     await this.ensureReady()
-    return withFileLock(this.fileLocks, this.dirs.presets, async () => {
-      const id = safeId(presetId)
-      const existed = (await readJsonSafe<TavernPreset>(join(this.dirs.presets, `${id}.json`))) !== null
-      await rm(join(this.dirs.presets, `${id}.json`), { force: true })
-      this.invalidateCache(this.dirs.presets)
-      return existed
-    })
+    return deletePresetInDir(this.globalAssetsDirs, this.fileLocks, this.invalidate, presetId)
   }
+
+  // ---- World Info Books ----
 
   // ---- World Info Books ----
 
   /** List all global World Info books. */
   async listWorldBooks(): Promise<TavernWorldInfoBook[]> {
-    const books = await this.listJsonDir<TavernWorldInfoBook>(this.dirs.worldbooks)
-    return books.sort((a, b) => b.updatedAt - a.updatedAt)
+    return listWorldBooksInDir(this.globalAssetsDirs, this.globalListJsonDir)
   }
 
   /** Gather all entries from all currently enabled global World Info books. */
   async listEnabledGlobalWorldEntries(): Promise<TavernWorldInfoEntry[]> {
-    const books = await this.listWorldBooks()
-    const result: TavernWorldInfoEntry[] = []
-    for (const book of books) {
-      if (!book.enabled) continue
-      result.push(...book.entries)
-    }
-    return result
+    return listEnabledGlobalWorldEntriesInDir(this.globalAssetsDirs, this.globalListJsonDir)
   }
 
   /** 按剧本指定世界书 ID 列表收集条目（即使该书未设为全局启用也会纳入）。 */
   async listWorldEntriesByBookIds(bookIds: readonly string[]): Promise<TavernWorldInfoEntry[]> {
-    if (bookIds.length === 0) return []
-    const wanted = new Set(bookIds)
-    const books = await this.listWorldBooks()
-    const result: TavernWorldInfoEntry[] = []
-    for (const book of books) {
-      if (wanted.has(book.id)) result.push(...book.entries)
-    }
-    return result
+    return listWorldEntriesByBookIdsInDir(this.globalAssetsDirs, this.globalListJsonDir, bookIds)
   }
 
   /** Create or update a World Info book. */
   async upsertWorldBook(input: Partial<TavernWorldInfoBook> & Pick<TavernWorldInfoBook, 'name'>): Promise<TavernWorldInfoBook> {
     await this.ensureReady()
-    return withFileLock(this.fileLocks, this.dirs.worldbooks, async () => {
-      const now = Date.now()
-      const id = safeId(input.id ?? input.name.toLowerCase().replace(/\s+/g, '-'), 'wi')
-      await assertStemFree(this.dirs.worldbooks, id, input.id ?? id, 'world book')
-      const existing = await readJsonSafe<TavernWorldInfoBook>(join(this.dirs.worldbooks, `${id}.json`))
-      const next: TavernWorldInfoBook = {
-        id,
-        sourceId: input.id ?? id,
-        name: input.name,
-        ...(input.description ?? existing?.description ? { description: input.description ?? existing?.description } : {}),
-        enabled: input.enabled ?? existing?.enabled ?? true,
-        entries: input.entries ?? existing?.entries ?? [],
-        createdAt: existing?.createdAt ?? now,
-        updatedAt: now,
-      }
-      await atomicWriteFile(join(this.dirs.worldbooks, `${id}.json`), JSON.stringify(next, null, 2))
-      this.invalidateCache(this.dirs.worldbooks)
-      return next
-    })
+    return upsertWorldBookInDir(this.globalAssetsDirs, this.fileLocks, this.invalidate, input)
   }
 
   /** Delete a World Info book. */
   async deleteWorldBook(bookId: string): Promise<boolean> {
     await this.ensureReady()
-    return withFileLock(this.fileLocks, this.dirs.worldbooks, async () => {
-      const id = safeId(bookId)
-      const existed = (await readJsonSafe<TavernWorldInfoBook>(join(this.dirs.worldbooks, `${id}.json`))) !== null
-      await rm(join(this.dirs.worldbooks, `${id}.json`), { force: true })
-      this.invalidateCache(this.dirs.worldbooks)
-      return existed
-    })
+    return deleteWorldBookInDir(this.globalAssetsDirs, this.fileLocks, this.invalidate, bookId)
   }
+
+  // ---- Regex Rules ----
 
   // ---- Regex Rules ----
 
   /** List all stored global (and optional card/scenario-scoped) regex scripts. */
   async listRegexRules(cardId?: string, scenarioRegexIds?: readonly string[]): Promise<TavernRegexRule[]> {
-    const all = await this.listJsonDir<TavernRegexRule>(this.dirs.regex)
-    const scenarioSet = scenarioRegexIds !== undefined && scenarioRegexIds.length > 0 ? new Set(scenarioRegexIds) : undefined
-    return all.filter(rule =>
-      rule.cardId === undefined
-      || (cardId !== undefined && rule.cardId === cardId)
-      || (scenarioSet !== undefined && scenarioSet.has(rule.id)),
-    )
+    return listRegexRulesInDir(this.globalAssetsDirs, this.globalListJsonDir, cardId, scenarioRegexIds)
   }
 
   /** Create or update a regex rule. */
   async upsertRegexRule(rule: Partial<TavernRegexRule> & Pick<TavernRegexRule, 'scriptName' | 'findRegex'>): Promise<TavernRegexRule> {
     await this.ensureReady()
-    return withFileLock(this.fileLocks, this.dirs.regex, async () => {
-      const id = safeId(rule.id ?? rule.scriptName, 'rx')
-      await assertStemFree(this.dirs.regex, id, rule.id ?? id, 'regex rule')
-      const existing = await readJsonSafe<TavernRegexRule>(join(this.dirs.regex, `${id}.json`))
-      const next: TavernRegexRule = {
-        id,
-        sourceId: rule.id ?? id,
-        scriptName: rule.scriptName,
-        findRegex: rule.findRegex,
-        replaceString: rule.replaceString ?? existing?.replaceString ?? '',
-        trimStrings: rule.trimStrings ?? existing?.trimStrings ?? [],
-        placement: rule.placement ?? existing?.placement ?? [2],
-        disabled: rule.disabled ?? existing?.disabled ?? false,
-        markdownOnly: rule.markdownOnly ?? existing?.markdownOnly ?? false,
-        promptOnly: rule.promptOnly ?? existing?.promptOnly ?? false,
-        runOnEdit: rule.runOnEdit ?? existing?.runOnEdit ?? true,
-        ...(rule.substituteRegex !== undefined ? { substituteRegex: rule.substituteRegex } : {}),
-        ...(rule.minDepth !== undefined ? { minDepth: rule.minDepth } : {}),
-        ...(rule.maxDepth !== undefined ? { maxDepth: rule.maxDepth } : {}),
-        ...(rule.cardId !== undefined ? { cardId: rule.cardId } : {}),
-      }
-      await atomicWriteFile(join(this.dirs.regex, `${id}.json`), JSON.stringify(next, null, 2))
-      this.invalidateCache(this.dirs.regex)
-      return next
-    })
+    return upsertRegexRuleInDir(this.globalAssetsDirs, this.fileLocks, this.invalidate, rule)
   }
 
   /** Delete a regex rule by id. */
   async deleteRegexRule(ruleId: string): Promise<boolean> {
     await this.ensureReady()
-    return withFileLock(this.fileLocks, this.dirs.regex, async () => {
-      const id = safeId(ruleId)
-      const existed = (await readJsonSafe<TavernRegexRule>(join(this.dirs.regex, `${id}.json`))) !== null
-      await rm(join(this.dirs.regex, `${id}.json`), { force: true })
-      this.invalidateCache(this.dirs.regex)
-      return existed
-    })
+    return deleteRegexRuleInDir(this.globalAssetsDirs, this.fileLocks, this.invalidate, ruleId)
   }
+
+  // ---- Themes & Quick Replies ----
 
   // ---- Themes & Quick Replies ----
 
   /** List all saved themes. */
   async listThemes(): Promise<TavernThemeRecord[]> {
-    const items = await this.listJsonDir<TavernThemeRecord>(this.dirs.themes)
-    return items.sort((a, b) => Number(Boolean(b.active)) - Number(Boolean(a.active)) || b.updatedAt - a.updatedAt)
+    return listThemesInDir(this.globalAssetsDirs, this.globalListJsonDir)
   }
 
   /** Upsert a visual theme record, optionally marking it active. */
   async upsertTheme(theme: Partial<TavernThemeRecord> & Pick<TavernThemeRecord, 'name'>): Promise<TavernThemeRecord> {
     await this.ensureReady()
-    return withFileLock(this.fileLocks, this.dirs.themes, async () => {
-      const now = Date.now()
-      const id = safeId(theme.id ?? theme.name.toLowerCase().replace(/\s+/g, '-'), 'theme')
-      await assertStemFree(this.dirs.themes, id, theme.id ?? id, 'theme')
-      const existing = await readJsonSafe<TavernThemeRecord>(join(this.dirs.themes, `${id}.json`))
-      if (theme.active) {
-        for (const other of await this.listThemes()) {
-          if (other.id !== id && other.active) {
-            await atomicWriteFile(join(this.dirs.themes, `${other.id}.json`), JSON.stringify({ ...other, active: false }, null, 2))
-          }
-        }
-      }
-      const next: TavernThemeRecord = {
-        id,
-        sourceId: theme.id ?? id,
-        name: theme.name,
-        active: theme.active ?? existing?.active ?? false,
-        mode: theme.mode ?? existing?.mode ?? 'dark',
-        variables: theme.variables ?? existing?.variables ?? {},
-        ...(theme.customCss !== undefined ? { customCss: theme.customCss }
-          : existing?.customCss ? { customCss: existing.customCss } : {}),
-        updatedAt: now,
-      }
-      await atomicWriteFile(join(this.dirs.themes, `${id}.json`), JSON.stringify(next, null, 2))
-      this.invalidateCache(this.dirs.themes)
-      return next
-    })
+    return upsertThemeInDir(this.globalAssetsDirs, this.fileLocks, this.globalListJsonDir, this.invalidate, theme)
   }
 
   /** Delete a visual theme by id, leaving every other theme untouched. */
   async deleteTheme(themeId: string): Promise<boolean> {
     await this.ensureReady()
-    return withFileLock(this.fileLocks, this.dirs.themes, async () => {
-      const id = safeId(themeId)
-      const existed = (await readJsonSafe<TavernThemeRecord>(join(this.dirs.themes, `${id}.json`))) !== null
-      await rm(join(this.dirs.themes, `${id}.json`), { force: true })
-      this.invalidateCache(this.dirs.themes)
-      return existed
-    })
+    return deleteThemeInDir(this.globalAssetsDirs, this.fileLocks, this.invalidate, themeId)
   }
 
   /** List ordered quick reply presets. */
   async listQuickReplies(): Promise<TavernQuickReply[]> {
-    const items = await this.listJsonDir<TavernQuickReply>(this.dirs.quickReplies)
-    return items.sort((a, b) => a.order - b.order)
+    return listQuickRepliesInDir(this.globalAssetsDirs, this.globalListJsonDir)
   }
 
   /** Create or update a quick reply shortcut. */
   async upsertQuickReply(qr: Partial<TavernQuickReply> & Pick<TavernQuickReply, 'label' | 'message'>): Promise<TavernQuickReply> {
     await this.ensureReady()
-    return withFileLock(this.fileLocks, this.dirs.quickReplies, async () => {
-      const id = safeId(qr.id ?? qr.label, 'qr')
-      await assertStemFree(this.dirs.quickReplies, id, qr.id ?? id, 'quick reply')
-      const existing = await readJsonSafe<TavernQuickReply>(join(this.dirs.quickReplies, `${id}.json`))
-      const next: TavernQuickReply = {
-        id,
-        sourceId: qr.id ?? id,
-        label: qr.label,
-        message: qr.message,
-        executeOnClick: qr.executeOnClick ?? existing?.executeOnClick ?? true,
-        ...(qr.icon ?? existing?.icon ? { icon: qr.icon ?? existing?.icon } : {}),
-        order: qr.order ?? existing?.order ?? 100,
-      }
-      await atomicWriteFile(join(this.dirs.quickReplies, `${id}.json`), JSON.stringify(next, null, 2))
-      this.invalidateCache(this.dirs.quickReplies)
-      return next
-    })
+    return upsertQuickReplyInDir(this.globalAssetsDirs, this.fileLocks, this.invalidate, qr)
   }
 
   /** Delete a quick reply shortcut. */
   async deleteQuickReply(qrId: string): Promise<boolean> {
     await this.ensureReady()
-    return withFileLock(this.fileLocks, this.dirs.quickReplies, async () => {
-      const id = safeId(qrId)
-      const existed = (await readJsonSafe<TavernQuickReply>(join(this.dirs.quickReplies, `${id}.json`))) !== null
-      await rm(join(this.dirs.quickReplies, `${id}.json`), { force: true })
-      this.invalidateCache(this.dirs.quickReplies)
-      return existed
-    })
+    return deleteQuickReplyInDir(this.globalAssetsDirs, this.fileLocks, this.invalidate, qrId)
   }
 
   // ---- Story Scripts / Novels ----
@@ -832,18 +566,12 @@ export class TavernAssetStore {
   /** Import and chunk a story script or novel outline, optionally binding it to a character card. */
   async importScript(input: ScriptImportInput): Promise<TavernScriptRecord> {
     await this.ensureReady()
-    return importScriptInDir(
-      this.dirs,
-      this.fileLocks,
-      input,
-      () => { this.invalidateCache(this.dirs.scripts) },
-    )
+    return importScriptInDir(this.dirs, this.fileLocks, input, () => { this.invalidateCache(this.dirs.scripts) })
   }
 
   /** List all saved story scripts. */
   async listScripts(): Promise<TavernScriptRecord[]> {
-    const listJsonDir: JsonDirLister = <T>(dir: string) => this.listJsonDir<T>(dir)
-    return listScriptsInDir(this.dirs, listJsonDir)
+    return listScriptsInDir(this.dirs, this.globalListJsonDir)
   }
 
   // ---- Per-Scene Writing Skills ----
@@ -882,37 +610,24 @@ export class TavernAssetStore {
 
   /** Resolve the active script bound to `cardId`, if any. */
   async getScriptForCard(cardId: string): Promise<TavernScriptRecord | null> {
-    const listJsonDir: JsonDirLister = <T>(dir: string) => this.listJsonDir<T>(dir)
-    return getScriptForCardInDir(this.dirs, listJsonDir, cardId)
+    return getScriptForCardInDir(this.dirs, this.globalListJsonDir, cardId)
   }
 
   /** Update a script's title, reading cursor, chunks or boundCardId. */
   async updateScript(scriptId: string, patch: ScriptPatch): Promise<TavernScriptRecord | null> {
     await this.ensureReady()
-    return updateScriptInDir(
-      this.dirs,
-      this.fileLocks,
-      scriptId,
-      patch,
-      () => { this.invalidateCache(this.dirs.scripts) },
-    )
+    return updateScriptInDir(this.dirs, this.fileLocks, scriptId, patch, () => { this.invalidateCache(this.dirs.scripts) })
   }
 
   /** Delete a story script by id. */
   async deleteScript(scriptId: string): Promise<boolean> {
     await this.ensureReady()
-    return deleteScriptInDir(
-      this.dirs,
-      this.fileLocks,
-      scriptId,
-      () => { this.invalidateCache(this.dirs.scripts) },
-    )
+    return deleteScriptInDir(this.dirs, this.fileLocks, scriptId, () => { this.invalidateCache(this.dirs.scripts) })
   }
 
   /** Build the prompt snippet around the current script cursor. */
   async buildScriptPromptBlock(cardId: string): Promise<string> {
-    const listJsonDir: JsonDirLister = <T>(dir: string) => this.listJsonDir<T>(dir)
-    return buildScriptPromptBlockInDir(this.dirs, listJsonDir, cardId)
+    return buildScriptPromptBlockInDir(this.dirs, this.globalListJsonDir, cardId)
   }
 
   /** 按剧本指定的正文 ID 生成当前游标上下文片段。 */
@@ -1028,31 +743,27 @@ export class TavernAssetStore {
 
   /** 列出所有已保存的剧本档案，按最近更新时间倒序返回。 */
   async listScenarios(): Promise<TavernScenarioProfile[]> {
-    const listJsonDir: JsonDirLister = <T>(dir: string) => this.listJsonDir<T>(dir)
-    return listScenariosInDir(this.dirs, listJsonDir)
+    return listScenariosInDir(this.dirs, this.globalListJsonDir)
   }
 
   /** 按所属 Workspace ID 读取剧本档案。 */
   async getScenario(workspaceId: string): Promise<TavernScenarioProfile | null> {
     await this.ensureReady()
-    const listJsonDir: JsonDirLister = <T>(dir: string) => this.listJsonDir<T>(dir)
-    return getScenarioInDir(this.dirs, listJsonDir, workspaceId)
+    return getScenarioInDir(this.dirs, this.globalListJsonDir, workspaceId)
   }
 
   /** 按工作目录路径反查剧本档案。 */
   async getScenarioByDirectory(directory: string): Promise<TavernScenarioProfile | null> {
-    const listJsonDir: JsonDirLister = <T>(dir: string) => this.listJsonDir<T>(dir)
-    return getScenarioByDirectoryInDir(this.dirs, listJsonDir, directory)
+    return getScenarioByDirectoryInDir(this.dirs, this.globalListJsonDir, directory)
   }
 
   /** 创建或更新剧本档案，传入 null 可显式清除可选资产绑定。 */
   async upsertScenario(input: ScenarioInput): Promise<TavernScenarioProfile> {
     await this.ensureReady()
-    const listJsonDir: JsonDirLister = <T>(dir: string) => this.listJsonDir<T>(dir)
     return upsertScenarioInDir(
       this.dirs,
       this.fileLocks,
-      listJsonDir,
+      this.globalListJsonDir,
       input,
       () => { this.invalidateCache(this.dirs.scenarios) },
     )
@@ -1061,11 +772,6 @@ export class TavernAssetStore {
   /** 移除剧本档案记录（不删除磁盘文件与会话日志）。 */
   async deleteScenario(workspaceId: string): Promise<boolean> {
     await this.ensureReady()
-    return deleteScenarioInDir(
-      this.dirs,
-      this.fileLocks,
-      workspaceId,
-      () => { this.invalidateCache(this.dirs.scenarios) },
-    )
+    return deleteScenarioInDir(this.dirs, this.fileLocks, workspaceId, () => { this.invalidateCache(this.dirs.scenarios) })
   }
 }

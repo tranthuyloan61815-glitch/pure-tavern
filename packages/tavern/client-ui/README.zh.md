@@ -29,14 +29,18 @@ kind: "package-reference"
 
 | Slot | 组件 |
 |---|---|
-| `main`（以 `SCENARIOS_PANEL_ID` 为键） | `TavernScenariosPage` |
+| `main`（以 `SCENARIOS_PANEL_ID` 为键） | `TavernScenariosPage`（一体化剧本大厅 / 角色卡大厅 / 制卡工坊） |
 | `sidebar.panellist` | `TavernScenariosNavIcon` |
+| `sidebar.workspaces`（卡片模式高优先级接管） | `TavernCardHistorySidebar` |
+| `sidebar.newSession` | `TavernNewGameButton`（游玩 / 卡片双模式切换与入口） |
+| `sidebar.right.tab.guide` | `TavernRightGuide`（纯酒馆右侧 6 工具箱 + 快捷操作） |
 | `sidebar.right.pane.tab`（以 studio 为键） | `TavernStudioPanel` |
-| `sidebar.right.pane.tab`（以 mvu 为键） | `TavernMvuPanel` |
+| `sidebar.right.pane.tab`（以 mvu 为键） | `TavernMvuPanel`（宽屏游玩会话首进自动展开的实时 MVU HUD） |
+| `conversation.session.header.actions` | `TavernSessionHeaderActions`（酒馆状态 + 纯净小说导出） |
 | `conversation.hero.options` | `TavernHeroOptions` |
-| `conversation.composer.dock` | `TavernComposerDock` |
+| `conversation.composer.dock` | `TavernComposerDock`（行动候选项、快捷回复与行内带意见重写） |
 | `conversation.hero.brand.mark`、`sidebar.brand.mark`、`sidebar.brand.name` | `TavernBrandMark`、`TavernSidebarBrandName` |
-| `shell.overlay`（两个 id） | `TavernScenarioEditOverlay`、`TavernQuickStartOverlay` |
+| `shell.overlay`（四个 id） | `TavernScenarioEditOverlay`、`TavernQuickStartOverlay`、`TavernNewGameOverlay`、`TavernCardWorkbenchOverlay` |
 | `sidebar.workspaces.group.hover` | `TavernScenarioHoverBadge` |
 | `sidebar.workspaces.directoryFlow`、`conversation.hero.workspace.directoryFlow`、`workspace.picker.directoryFlow` | `TavernScenarioCreateModal` |
 
@@ -60,25 +64,32 @@ kind: "package-reference"
 | 文件 | 职责 |
 |---|---|
 | [`src/index.ts`](src/index.ts) | Node 半部入口；一个空操作的 `apply` |
-| [`src/client/index.ts`](src/client/index.ts) | 浏览器入口：slot 注册、快照 store 与两个打开事件 |
-| [`src/client/api.ts`](src/client/api.ts) | `/api/tavern` 请求包装、经典聊天解析、主题应用 |
-| [`src/client/locales.ts`](src/client/locales.ts) | 中英文的 `tavernClientUi` 词典 |
-| [`src/client/tavern-ui.module.css`](src/client/tavern-ui.module.css) | 全部面板、对话框与 dock 样式 |
-| [`src/client/TavernScenariosPage.tsx`](src/client/TavernScenariosPage.tsx) | 剧本库：搜索、启动、编辑、删除 |
+| [`src/client/index.ts`](src/client/index.ts) | 浏览器入口：slot 注册、快照 store、宽屏 MVU HUD 自动展开与两个打开事件 |
+| [`src/client/api.ts`](src/client/api.ts) | `/api/tavern` 请求包装、经典聊天解析、自定义气泡与主题应用 |
+| [`src/client/locales.ts`](src/client/locales.ts) | 8 语种词典桶出口，聚合 `src/client/locales/{zh,en,ja,es,fr,de,ru,pt}.ts` |
+| [`src/client/tavern-tokens.css`](src/client/tavern-tokens.css) | 浅纸 / 深酒馆双色语义 Design Tokens |
+| [`src/client/tavern-ui.module.css`](src/client/tavern-ui.module.css) | 共享面板、弹窗与工作室基础样式（辅以 `TavernRightGuide.module.css`、`TavernMvuExtras.module.css`、`TavernCardHistorySidebar.module.css`、`TavernWorkbenchViews.module.css`） |
+| [`src/client/TavernScenariosPage.tsx`](src/client/TavernScenariosPage.tsx) | 一体化剧本工作台主页（配套 `TavernWorkbenchViews.tsx` 与 `TavernWorkbenchViews.module.css`） |
+| [`src/client/TavernCardHistorySidebar.tsx`](src/client/TavernCardHistorySidebar.tsx) | 卡片工作台模式隔离历史侧栏（配套 `TavernCardHistorySidebar.module.css`） |
+| [`src/client/TavernGroupChatSection.tsx`](src/client/TavernGroupChatSection.tsx) | 多人群聊剧场导演 UI：群聊模式、发言策略、成员管理与下一轮点名发言人 |
+| [`src/client/TavernCardWorkbenchModal.tsx`](src/client/TavernCardWorkbenchModal.tsx) | 制卡/改卡/抽卡工作台向导弹窗 |
+| [`src/client/TavernNewGameModal.tsx`](src/client/TavernNewGameModal.tsx) | 游玩/卡片双模式切换器与 3:4 角色卡开局弹窗 |
 | [`src/client/TavernScenarioModal.tsx`](src/client/TavernScenarioModal.tsx) | 剧本创建与编辑对话框 |
 | [`src/client/TavernQuickStartModal.tsx`](src/client/TavernQuickStartModal.tsx) | 角色卡、开场白与玩家称呼的快速开始 |
-| [`src/client/TavernMvuPanel.tsx`](src/client/TavernMvuPanel.tsx) | 会话状态、指引、MVU 变量、导出 |
-| [`src/client/TavernDockControls.tsx`](src/client/TavernDockControls.tsx) | Hero 选项与 composer dock |
-| [`src/client/TavernStudioPanel.tsx`](src/client/TavernStudioPanel.tsx) | 工作室页签宿主 |
-| [`src/client/studio/`](src/client/studio) | 五个工作室页签 |
+| [`src/client/TavernMvuPanel.tsx`](src/client/TavernMvuPanel.tsx) | 实时 MVU 状态 HUD（含 `MvuVariableTree.tsx`、`TavernSceneRadar.tsx`、`TavernScriptProgressCard.tsx`、`TavernMvuExtras.tsx`） |
+| [`src/client/TavernRightGuide.tsx`](src/client/TavernRightGuide.tsx) | 右侧栏「+」纯酒馆 6 项高频工具箱与快捷操作 |
+| [`src/client/TavernSessionHeaderActions.tsx`](src/client/TavernSessionHeaderActions.tsx) | 对话顶栏「酒馆状态」与「导出」快捷操作 |
+| [`src/client/TavernDockControls.tsx`](src/client/TavernDockControls.tsx) | Hero 选项、行动候选项胶囊、快捷回复与行内重写栏 |
+| [`src/client/TavernStudioPanel.tsx`](src/client/TavernStudioPanel.tsx) | 工作室页签宿主与 `TavernSandboxCard.tsx` 只读沙盒 |
+| [`src/client/studio/`](src/client/studio) | 五个工作室页签、Prompt 透视、分场景写作技巧、`CardEmbeddedBookSection.tsx`（角色卡内置世界书编辑与提升为全局书）及 `ThemeVisualWorkshop.tsx`（后端策展主题预设、小说阅读模式与本地化氛围预设） |
 
 ### 数据流
 
-六个 `createSnapshotStore` 句柄存活在 `apply` 中，并通过注入的 `hooks` 舱室到达组件。dock 每 1.5 秒轮询一次 `GET /api/tavern/sessions/:id/background`，最多二十次，并在轮次结束后再多轮询三次，因此交接给候选项生成的结算不会被漏掉。状态面板与工作室不轮询；它们在挂载、显式刷新以及 `apply` 观察到的三个事件时重新加载。
+多个 `createSnapshotStore` 句柄存活在 `apply` 中，并通过注入的 `hooks` 舱室到达组件。dock 在轮次前后轮询 `GET /api/tavern/sessions/:id/background` 以捕获候选项；右侧 `TavernMvuPanel` 在会话从运行转为空闲时自动刷新，并在后台结算处于 `running` 状态时以有界轮询跟进直至落定。MVU 时间轴/回滚、命名存档点与 Token 预算/自动回忆均在折叠区展开时按需懒加载，避免冷启动多发请求。
 
 ### 本地化
 
-`locales.ts` 持有一个按前缀分键的扁平命名空间。中文词典是键集合的真源，英文词典以它为类型基准，因此只存在于一种语言的键无法通过编译。其余六个随附 locale 别名到英文。
+`locales.ts` 汇总 `locales/{zh,en,ja,es,fr,de,ru,pt}.ts` 八份独立翻译词典。中文词典是键集合的真源，其余七种语言均以类型严格对齐并通过 `pnpm run check:i18n` 校验单花括号 ICU 占位符一致性。
 
 <a id="model-experience"></a>
 ## 模型体验

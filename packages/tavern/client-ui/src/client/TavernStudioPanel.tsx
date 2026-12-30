@@ -24,6 +24,7 @@ import { PromptInspectorSection } from './studio/PromptInspectorSection.tsx'
 import { StoryCastTab } from './studio/StoryCastTab.tsx'
 import { WorldRegexTab } from './studio/WorldRegexTab.tsx'
 import { WritingSkillsSection } from './studio/WritingSkillsSection.tsx'
+import { TavernSandboxCard } from './TavernSandboxCard.tsx'
 import css from './tavern-ui.module.css'
 
 /** Studio 子页签标识。 */
@@ -307,16 +308,19 @@ export function TavernStudioPanel({
           </>
         )}
         {subTab === 'world' && (
-          <WorldRegexTab
-            worldBooks={worldBooks}
-            regexRules={regexRules}
-            t={t}
-            focusWorldBookId={navParams.tab === 'world' ? navParams.focusId : undefined}
-            {...(quoteInSession !== undefined ? { onQuoteResource: quoteInSession } : {})}
-            onReload={() => reloadScope('world')}
-            onStatus={setStatusMsg}
-            onError={setErrorMsg}
-          />
+          <>
+            <WorldRegexTab
+              worldBooks={worldBooks}
+              regexRules={regexRules}
+              t={t}
+              focusWorldBookId={navParams.tab === 'world' ? navParams.focusId : undefined}
+              {...(quoteInSession !== undefined ? { onQuoteResource: quoteInSession } : {})}
+              onReload={() => reloadScope('world')}
+              onStatus={setStatusMsg}
+              onError={setErrorMsg}
+            />
+            <TavernSandboxCard sessionId={activeSessionId} t={t} />
+          </>
         )}
         {subTab === 'story' && (
           <>

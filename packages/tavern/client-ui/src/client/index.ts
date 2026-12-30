@@ -225,6 +225,15 @@ export function apply(ctx: ClientContext): void {
       if (active !== undefined) applyTavernThemeToDocument(active)
     })
     .catch(() => {})
+  if (typeof document !== 'undefined' && typeof localStorage !== 'undefined') {
+    try {
+      if (localStorage.getItem('dsh:tavern:reader-mode') === 'novel') {
+        document.documentElement.dataset.tavernReaderMode = 'novel'
+      }
+    } catch {
+      // Ignore storage restrictions in private browsing or sandboxed iframes.
+    }
+  }
 
   // 当 AI 创作工具在后端发布新剧本或更新工作区时，工作区列表推送会自动触发前端刷新剧本档案
   let lastWorkspaceSignature = ''

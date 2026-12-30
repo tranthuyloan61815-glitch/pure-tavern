@@ -72,9 +72,16 @@ Every import writes one immutable backup per card id under `cards-original/<card
 |---|---|
 | [`src/index.ts`](src/index.ts) | Plugin entry: `TavernAssetLibraryService`, `Config`, and the `ctx.tavernAssets` declaration |
 | [`src/types.ts`](src/types.ts) | Asset data model, `TAVERN_REGEX_PLACEMENT`, and `stripTavernPreviewMarkup` |
-| [`src/card-parser.ts`](src/card-parser.ts) | PNG/JSON/CHARX parsing, entry normalization, and `cardRevisionId` |
-| [`src/library-store.ts`](src/library-store.ts) | Directory layout, atomic writes, and every asset read/write |
-| [`src/jsonl.ts`](src/jsonl.ts) | SillyTavern JSONL chat transcript import and export |
+| [`src/card-parser.ts`](src/card-parser.ts) | PNG (UTF-8/base64 `tEXt`/`iTXt`/`zTXt`), JSON, and CHARX parsing with decompression bounds and `cardRevisionId` |
+| [`src/card-exporter.ts`](src/card-exporter.ts) | Lossless V2/V3 PNG (`chara`/`ccv3` CRC32 chunks + valid `IEND` synthesis) and JSON card export |
+| [`src/library-store.ts`](src/library-store.ts) | `TavernAssetStore` facade and directory-scoped write serialization |
+| [`src/global-assets-store.ts`](src/global-assets-store.ts) | Directory CRUD helpers for presets, World Info books, regex rules, themes, and quick replies (extracted from `library-store.ts`) |
+| [`src/store-io.ts`](src/store-io.ts) | Atomic writes, stem-collision guards, and promise-queue file locks |
+| [`src/cards-store.ts`](src/cards-store.ts) | Character card, avatar, and `cards-original` backup persistence |
+| [`src/scenarios-scripts-store.ts`](src/scenarios-scripts-store.ts) | Scenario profiles, 10-chunk story scripts, and cursor persistence |
+| [`src/session-assets-store.ts`](src/session-assets-store.ts) | Per-session memories, cast, bookmarks, Author's Note, context budget, and group config storage |
+| [`src/writing-skills-store.ts`](src/writing-skills-store.ts) | Per-scene writing skills CRUD storage |
+| [`src/jsonl.ts`](src/jsonl.ts) | Lossless SillyTavern JSONL chat transcript import and export (including header-only and multi-swipe files) |
 
 ### Storage layout
 
@@ -100,7 +107,7 @@ None; the store never assembles or sends provider requests.
 
 These limits describe current storage and parsing constraints, not a task backlog.
 
-- **No asset round-trips back to SillyTavern formats** — import accepts PNG, JSON, and CHARX cards plus JSONL transcripts, but the only export is the domain engine's Markdown story. There is no card, World Info book, or regex-rule export, so a card edited inside Pure Tavern cannot be written back to a SillyTavern PNG.
+- **Cards round-trip back to SillyTavern V2/V3 PNG and JSON** — `card-exporter.ts` rewrites `chara`/`ccv3` chunks while preserving avatar pixels and synthesizing a valid `IEND` chunk; World Info books and presets support JSON import/export; portable `.tavern-scenario.json` scenario bundles and full library backups live in `domain-engine/src/scenario-bundle.ts`.
 - **A derived stem refuses a colliding id rather than overwriting** — `safeId` is lossy, so `"a b"` and `"a-b"` share a file and on a case-insensitive filesystem `Foo` and `foo` share one too. Every upsert that derives its id rejects a write that would land on another record's stem; a record written before `sourceId` existed falls back to its stem, so an existing library keeps loading.
 - **Read-modify-write cycles are serialized per store instance** — memory, cast, and card writes queue per file on the store that owns them. Two store instances rooted at one directory are not a supported shape: a lock directory on disk was tried for it and lost writes under parallel load, so the queue covers the one store production builds.
 - **A corrupt JSON file reads as absent in a listing** — directory listings and the startup baseline scan skip an unparsable file so one truncated asset cannot stop the library from loading. An id lookup still reports it.

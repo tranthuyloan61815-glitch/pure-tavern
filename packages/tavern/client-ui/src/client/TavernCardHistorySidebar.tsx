@@ -4,6 +4,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { TavernCardSummary, TavernScenarioProfile } from '@deepseek-ai/dsh-tavern-asset-library/types'
 import type { TAVERN_UI_NS } from './locales.ts'
+import historyCss from './TavernCardHistorySidebar.module.css'
 import css from './tavern-ui.module.css'
 
 /** Host injection for the dedicated Card Workbench History sidebar (`sidebar.workspaces` in card mode). */
@@ -98,15 +99,15 @@ export function TavernCardHistorySidebar({
   if (!wide) return null
 
   return (
-    <div className={css.cardHistorySidebar} data-testid="tavern-card-history-sidebar">
-      <div className={css.cardHistoryHeader}>
-        <span className={css.cardHistoryHeading}>
+    <div className={historyCss.cardHistorySidebar} data-testid="tavern-card-history-sidebar">
+      <div className={historyCss.cardHistoryHeader}>
+        <span className={historyCss.cardHistoryHeading}>
           <span>{t('cardSidebar.historyTitle')}</span>
           <span>{creatorSessions.length}</span>
         </span>
         <button
           type="button"
-          className={css.cardHistoryManageBtn}
+          className={historyCss.cardHistoryManageBtn}
           onClick={onOpenLibrary}
         >
           {t('cardSidebar.manage')}
@@ -125,7 +126,7 @@ export function TavernCardHistorySidebar({
       )}
 
       {filtered.length === 0 ? (
-        <div className={css.cardHistoryEmpty}>
+        <div className={historyCss.cardHistoryEmpty}>
           <div>{t('cardSidebar.empty')}</div>
           <button
             type="button"
@@ -137,22 +138,22 @@ export function TavernCardHistorySidebar({
           </button>
         </div>
       ) : (
-        <ul className={css.cardHistoryList}>
+        <ul className={historyCss.cardHistoryList}>
           {filtered.map((item) => {
             const age = formatShortAge(item.updatedAt)
             return (
               <li key={item.id}>
                 <button
                   type="button"
-                  className={css.cardHistoryItem}
+                  className={historyCss.cardHistoryItem}
                   data-card-session-id={item.id}
                   onClick={() => { onOpenSession(item.id) }}
                 >
-                  <span className={css.cardHistoryItemTop}>
-                    <span className={css.cardHistoryTitle}>{item.title}</span>
-                    {age !== '' && <span className={css.cardHistoryTime}>{age}</span>}
+                  <span className={historyCss.cardHistoryItemTop}>
+                    <span className={historyCss.cardHistoryTitle}>{item.title}</span>
+                    {age !== '' && <span className={historyCss.cardHistoryTime}>{age}</span>}
                   </span>
-                  <span className={css.cardHistorySub}>
+                  <span className={historyCss.cardHistorySub}>
                     {item.createdLabel !== undefined
                       ? t('cardSidebar.createdBadge', { name: item.createdLabel })
                       : t('cardSidebar.workbenchTag')}
@@ -164,8 +165,8 @@ export function TavernCardHistorySidebar({
         </ul>
       )}
 
-      <div className={css.cardHistoryQuickLinks}>
-        <button type="button" className={css.cardHistoryQuickBtn} onClick={onOpenLibrary}>
+      <div className={historyCss.cardHistoryQuickLinks}>
+        <button type="button" className={historyCss.cardHistoryQuickBtn} onClick={onOpenLibrary}>
           <span>{t('cardSidebar.openLibraries')}</span>
           <span>{cards.length}</span>
         </button>

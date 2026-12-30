@@ -1,0 +1,125 @@
+/* Pure Tavern Right-Sidebar Tool Hub (`sidebar.right.tab.guide`) */
+.rightGuideRoot {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 20px 18px 24px;
+  height: 100%;
+  overflow-y: auto;
+  box-sizing: border-box;
+  color: var(--dsh-ui-text, var(--dsw-alias-label-primary));
+}
+
+.rightGuideHeader {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.rightGuideTitle {
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 22px;
+  letter-spacing: 0.01em;
+}
+
+.rightGuideSubtitle {
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--dsh-ui-text-secondary, var(--dsw-alias-label-secondary));
+}
+
+.rightGuideGrid {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.rightGuideCard {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  width: 100%;
+  padding: 11px 13px;
+  border-radius: var(--dsh-ui-radius-md, 10px);
+  border: 1px solid var(--dsh-ui-border, var(--dsw-alias-border-l2));
+  background: var(--dsh-ui-surface-low, var(--dsw-alias-bg-layer-2));
+  color: var(--dsh-ui-text, var(--dsw-alias-label-primary));
+  text-align: start;
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease, transform 140ms ease;
+}
+
+.rightGuideCard:hover {
+  border-color: color-mix(in srgb, var(--dsh-ui-accent, var(--dsw-alias-state-business-primary)) 55%, var(--dsh-ui-border, var(--dsw-alias-border-l2)));
+  background: var(--dsh-ui-surface, var(--dsw-alias-interactive-bg-hover));
+  transform: translateY(-1px);
+}
+
+.rightGuideIcon {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  background: var(--dsh-ui-accent-soft, color-mix(in srgb, var(--dsw-alias-state-business-primary) 16%, transparent));
+  color: var(--dsh-ui-accent, var(--dsw-alias-state-business-primary));
+}
+
+.rightGuideCardBody {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.rightGuideCardTitle {
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 19px;
+}
+
+.rightGuideCardDesc {
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--dsh-ui-text-secondary, var(--dsw-alias-label-secondary));
+}
+
+.rightGuideQuickSection {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--dsh-ui-border, var(--dsw-alias-border-l2));
+}
+
+.rightGuideSectionLabel {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--dsh-ui-text-muted, var(--dsw-alias-label-secondary));
+  letter-spacing: 0.04em;
+}
+
+.rightGuideQuickRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.rightGuideDevDetails {
+  margin-top: auto;
+  padding-top: 10px;
+  border-top: 1px dashed var(--dsh-ui-border, var(--dsw-alias-border-l2));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.rightGuideDevSummary {
+  font-size: 11.5px;
+  color: var(--dsh-ui-text-muted, var(--dsw-alias-label-secondary));
+  cursor: pointer;
+  user-select: none;
+}

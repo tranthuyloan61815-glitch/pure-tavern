@@ -52,19 +52,32 @@ Roleplay sessions run under the `standard` preset or no preset and receive only 
 | File | Role |
 |---|---|
 | [`src/index.ts`](src/index.ts) | Plugin entry: `TavernDomainService`, the four lifecycle hooks, and HTTP mounting |
-| [`src/prompt-assembler.ts`](src/prompt-assembler.ts) | Session asset resolution, transcript slicing, prompt assembly, MVU projection |
-| [`src/mvu-engine.ts`](src/mvu-engine.ts) | MVU command parsing, safe path traversal, application, and diffing |
+| [`src/prompt-assembler.ts`](src/prompt-assembler.ts) | Outbound prompt assembly, token-budget trimming, auto-recall, prompt inspection, and single-leading-system normalization |
+| [`src/session-state.ts`](src/session-state.ts) | Single-pass session event resolvers, asset loaders, MVU projection/commit builders, and floor message helpers |
+| [`src/prompt-budget.ts`](src/prompt-budget.ts) | Author's Note interval evaluation and token-budget trimming for history, World Info, and memories |
+| [`src/mvu-engine.ts`](src/mvu-engine.ts) | MVU command parsing (including `[initvar]`/`[mvu_update]` and `$.` paths), safe path traversal, application, and diffing |
+| [`src/mvu-rules.ts`](src/mvu-rules.ts) | MVU constraints, threshold milestones, floor-aligned timeline extraction, and immutable snapshot revert |
 | [`src/world-info.ts`](src/world-info.ts) | Recursive World Info evaluation with sticky, cooldown, and delay timing |
 | [`src/preset-engine.ts`](src/preset-engine.ts) | Preset slot compilation, sampling overrides, World Info merge, narrative damper |
-| [`src/regex-engine.ts`](src/regex-engine.ts) | SillyTavern regex script execution by placement |
-| [`src/macro-slash.ts`](src/macro-slash.ts) | Template scanning, scoped `{{if}}` resolution, expansion order, and STscript commands |
+| [`src/regex-engine.ts`](src/regex-engine.ts) | SillyTavern regex script execution by placement with ReDoS catastrophic-backtracking guard |
+| [`src/macro-slash.ts`](src/macro-slash.ts) | Template scanning, scoped `{{if}}` resolution, expansion order, and STscript commands (including `/an` and group commands) |
 | [`src/macro-registry.ts`](src/macro-registry.ts) | One handler per macro, variable-shorthand expressions, dice, and comparison |
-| [`src/sanitizer.ts`](src/sanitizer.ts) | HTML/CSS sanitization and CSS scoping for rich card panels |
-| [`src/background-runner.ts`](src/background-runner.ts) | Candidate generation, MVU/posture settlement, World Info prescreening |
-| [`src/http-routes.ts`](src/http-routes.ts) | Owner-authenticated `/api/tavern/*` routes |
-| [`src/creator-tools.ts`](src/creator-tools.ts) | Scenario-authoring tool set |
-| [`src/history-recall-tools.ts`](src/history-recall-tools.ts) | History recall tool set |
-| [`src/preset-ids.ts`](src/preset-ids.ts) | Shared scenario-creator Agent Preset id |
+| [`src/st-template.ts`](src/st-template.ts) | Sandboxed display-layer ST template engine (`{{#when}}`, `{{#each}}`, deterministic dice, prototype-pollution guards) |
+| [`src/sandbox-eval.ts`](src/sandbox-eval.ts) | Read-only macro / ST template / regex / HTML sanitization sandbox evaluator |
+| [`src/sanitizer.ts`](src/sanitizer.ts) | HTML/CSS sanitization, CSS scoping, and dark/light contrast fallback for rich card panels |
+| [`src/history-bm25.ts`](src/history-bm25.ts) | Zero-dependency CJK+Latin BM25 history search with per-session cache slots |
+| [`src/group-chat.ts`](src/group-chat.ts) | Multi-character group room speaker director (round-robin, natural weighted, manual, random) |
+| [`src/swipe-diff.ts`](src/swipe-diff.ts) | Browser-safe sentence/line swipe diff engine |
+| [`src/cast-profile.ts`](src/cast-profile.ts) | Incremental NPC cast profiles, relationship stages, and in-scene selection |
+| [`src/writing-skills.ts`](src/writing-skills.ts) | Per-scene writing skills (6 built-ins + custom) dynamic matching |
+| [`src/scenario-bundle.ts`](src/scenario-bundle.ts) | Portable `.tavern-scenario.json` scenario bundle and full library backup/restore |
+| [`src/story-exporter.ts`](src/story-exporter.ts) | Clean Markdown / TXT story exporter |
+| [`src/theme-presets.ts`](src/theme-presets.ts) | Curated visual theme presets and custom CSS sanitizer |
+| [`src/background-runner.ts`](src/background-runner.ts) | Candidate generation, MVU/posture/cast settlement, rolling chapter summaries, and World Info prescreening |
+| [`src/http-routes.ts`](src/http-routes.ts) | Owner-authenticated `/api/tavern/*` router delegating to `src/routes/{shared,assets,scenarios,sessions,session-config,actions}.ts` |
+| [`src/creator-tools.ts`](src/creator-tools.ts) | Scenario & card authoring tool set (with `src/creator-tools-helpers.ts`) |
+| [`src/history-recall-tools.ts`](src/history-recall-tools.ts) | Read-only history floor and state recall tool set |
+| [`src/preset-ids.ts`](src/preset-ids.ts) | Shared `scenario-creator` Agent Preset id |
 
 ### Prompt structure
 

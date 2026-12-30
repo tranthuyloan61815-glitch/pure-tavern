@@ -12,6 +12,12 @@ import type {
 import { tavernApi } from './api.ts'
 import type { TAVERN_UI_NS, TavernUiKey } from './locales.ts'
 import { MvuVariableTree } from './MvuVariableTree.tsx'
+import {
+  TavernBookmarksSection,
+  TavernBudgetRecallSection,
+  TavernMvuTimelineSection,
+} from './TavernMvuExtras.tsx'
+import { TavernGroupChatSection } from './TavernGroupChatSection.tsx'
 import { TavernScriptProgressCard } from './TavernScriptProgressCard.tsx'
 import { TavernAuthorsNoteCard, TavernSceneRadar } from './TavernSceneRadar.tsx'
 import css from './tavern-ui.module.css'
@@ -81,6 +87,7 @@ function buildPromptPreviewLines(preview: TavernPromptPreview, detailed: boolean
 /** 面向玩家的「酒馆状态」主面板：活跃人物卡、称呼与行为开关、Guide、姿势、MVU 状态/回执、剧本进度及折叠调试区。 */
 export function TavernMvuPanel({
   useTabInfo,
+  useSessions,
   sessionId,
   onDebugSession,
   onOpenStudio,
@@ -89,6 +96,7 @@ export function TavernMvuPanel({
 }: TavernMvuProps): ReactNode {
   const { tab } = useTabInfo()
   const activeSessionId = readSessionNavParam(tab.navigation.params) ?? sessionId
+  const sessionRunning = useSessions(state => state.byId[activeSessionId]?.running ?? false)
 
   const [projection, setProjection] = useState<TavernSessionMvuProjection | null>(null)
   const [background, setBackground] = useState<TavernBackgroundView | null>(null)
@@ -125,6 +133,8 @@ export function TavernMvuPanel({
   const reloadSeq = useRef(0)
   const activeSessionRef = useRef(activeSessionId)
   activeSessionRef.current = activeSessionId
+  const prevRunningRef = useRef(sessionRunning)
+  const settlementPollCountRef = useRef(0)
 
   const reload = useCallback(async () => {
     setLoading(true)
@@ -182,9 +192,35 @@ export function TavernMvuPanel({
     setPromptModalOpen(false)
     setSlashOutput(null)
     setSelectedDebugFloor('')
+    prevRunningRef.current = sessionRunning
+    settlementPollCountRef.current = 0
     void reload()
     return () => { reloadSeq.current += 1 }
   }, [reload])
+
+  // Auto-refresh live HUD whenever an active turn finishes so MVU/posture/radar update without manual clicks.
+  useEffect(() => {
+    const wasRunning = prevRunningRef.current
+    prevRunningRef.current = sessionRunning
+    if (wasRunning && !sessionRunning) {
+      settlementPollCountRef.current = 0
+      void reload()
+    }
+  }, [reload, sessionRunning])
+
+  const settlementPhase = background?.statuses.settlement?.status
+  useEffect(() => {
+    if (settlementPhase !== 'running') {
+      settlementPollCountRef.current = 0
+      return
+    }
+    if (settlementPollCountRef.current >= 15) return
+    const timer = setTimeout(() => {
+      settlementPollCountRef.current += 1
+      void reload()
+    }, 1500)
+    return () => { clearTimeout(timer) }
+  }, [reload, settlementPhase, background?.statuses.settlement?.updatedAt])
 
   useEffect(() => {
     if (!promptModalOpen) return
@@ -510,6 +546,13 @@ export function TavernMvuPanel({
           <MvuVariableTree variables={projection?.variables} t={t} />
         </div>
 
+        <TavernMvuTimelineSection
+          sessionId={activeSessionId}
+          disabled={loading}
+          onReverted={reload}
+          t={t}
+        />
+
         {/* 3. 人物姿势与场景 */}
         <div className={css.section}>
           <div className={css.sectionTitle}>{t('status.postureTitle')}</div>
@@ -674,6 +717,7 @@ export function TavernMvuPanel({
                     </div>
                   </details>
                 )}
+                <TavernBudgetRecallSection sessionId={activeSessionId} disabled={loading} t={t} />
               </>
             )}
           </div>
@@ -717,7 +761,24 @@ export function TavernMvuPanel({
           </div>
         </details>
 
-        {/* 8. 剧情楼层全文检索（默认折叠） */}
+        {/* 8. 剧情命名存档点（默认折叠） */}
+        <TavernBookmarksSection
+          sessionId={activeSessionId}
+          latestFloorNo={recentFloors?.at(-1)?.floor ?? radar?.totalFloors ?? 1}
+          latestTargetSeq={recentFloors?.at(-1)?.seq ?? projection?.targetSeq ?? 0}
+          mvuSummary={projection?.summary}
+          disabled={loading}
+          t={t}
+        />
+
+        {/* 8.2 多人群聊剧场导演（默认折叠） */}
+        <TavernGroupChatSection
+          sessionId={activeSessionId}
+          disabled={loading}
+          t={t}
+        />
+
+        {/* 8.5 剧情楼层全文检索（默认折叠） */}
         <details className={css.detailsDisclosure} data-testid="mvu-history-search-fold">
           <summary className={css.detailsSummary}>{t('status.historySearchFold')}</summary>
           <div className={css.subSection}>

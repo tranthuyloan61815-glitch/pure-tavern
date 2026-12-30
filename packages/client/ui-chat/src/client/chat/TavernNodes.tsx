@@ -1,4 +1,4 @@
-import { memo, useCallback, useMemo, useState, useSyncExternalStore, type KeyboardEvent } from 'react'
+import { memo, useCallback, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react'
 import type { TavernClientActions } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import type { PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots'
@@ -101,6 +101,15 @@ export const TavernFloorToolbar = memo(function TavernFloorToolbar({
   const [rewriting, setRewriting] = useState(false)
   const [guidanceDraft, setGuidanceDraft] = useState('')
   const [confirmRollback, setConfirmRollback] = useState(false)
+  const [diffOpen, setDiffOpen] = useState(false)
+  const [diffA, setDiffA] = useState(0)
+  const [diffB, setDiffB] = useState(1)
+  const [diffLoading, setDiffLoading] = useState(false)
+  const [diffData, setDiffData] = useState<{
+    readonly stats: string
+    readonly segments: readonly { readonly kind: 'equal' | 'added' | 'removed'; readonly text: string }[]
+  } | null>(null)
+  const diffSeqRef = useRef(0)
   const [errorText, setErrorText] = useState<string | null>(null)
 
   const actions = host.actions
@@ -257,6 +266,46 @@ export const TavernFloorToolbar = memo(function TavernFloorToolbar({
     })
   }, [actions, busy, floor.activeSwipe, floor.targetSeq, host, sessionRunning, runAction])
 
+  const loadSwipeDiff = useCallback(async (a: number, b: number) => {
+    const seq = ++diffSeqRef.current
+    setDiffLoading(true)
+    setErrorText(null)
+    try {
+      const url = `./api/tavern/sessions/${encodeURIComponent(host.sessionId)}/swipes/${String(floor.targetSeq)}/diff?a=${String(a)}&b=${String(b)}`
+      const res = await fetch(url)
+      if (!res.ok) throw new Error(`HTTP ${String(res.status)}`)
+      const json = await res.json() as {
+        readonly stats?: string
+        readonly diff?: { readonly segments?: readonly { readonly kind: 'equal' | 'added' | 'removed'; readonly text: string }[] }
+      }
+      if (seq !== diffSeqRef.current) return
+      setDiffData({
+        stats: json.stats ?? '',
+        segments: json.diff?.segments ?? [],
+      })
+    } catch (error: unknown) {
+      if (seq !== diffSeqRef.current) return
+      setErrorText(error instanceof Error ? error.message : String(error))
+    } finally {
+      if (seq === diffSeqRef.current) setDiffLoading(false)
+    }
+  }, [floor.targetSeq, host.sessionId])
+
+  const handleToggleDiff = useCallback(() => {
+    if (diffOpen) {
+      diffSeqRef.current += 1
+      setDiffOpen(false)
+      setErrorText(null)
+      return
+    }
+    const nextB = floor.activeSwipe > 0 ? floor.activeSwipe : Math.min(1, floor.totalSwipes - 1)
+    const nextA = nextB > 0 ? nextB - 1 : 0
+    setDiffA(nextA)
+    setDiffB(nextB)
+    setDiffOpen(true)
+    void loadSwipeDiff(nextA, nextB)
+  }, [diffOpen, floor.activeSwipe, floor.totalSwipes, loadSwipeDiff])
+
   if (actions === undefined) return null
 
   const showSwipeCluster = role !== 'user' && (floor.totalSwipes > 1 || allowGenerate)
@@ -333,14 +382,26 @@ export const TavernFloorToolbar = memo(function TavernFloorToolbar({
         </button>
 
         {role !== 'user' && floor.totalSwipes > 1 && (
-          <button
-            type="button"
-            className={css.btn}
-            disabled={disabled}
-            onClick={handleForkAtSwipe}
-          >
-            {t('tavern.forkSwipe')}
-          </button>
+          <>
+            <button
+              type="button"
+              className={css.btn}
+              disabled={disabled}
+              onClick={handleForkAtSwipe}
+            >
+              {t('tavern.forkSwipe')}
+            </button>
+            <button
+              type="button"
+              className={css.btn}
+              disabled={busy}
+              aria-expanded={diffOpen}
+              aria-controls={`tavern-swipe-diff-${String(floor.targetSeq)}`}
+              onClick={handleToggleDiff}
+            >
+              {t('tavern.diffSwipes')}
+            </button>
+          </>
         )}
 
         {confirmRollback
@@ -441,6 +502,66 @@ export const TavernFloorToolbar = memo(function TavernFloorToolbar({
               {t('tavern.submitRewrite')}
             </button>
           </div>
+        </div>
+      )}
+
+      {diffOpen && floor.totalSwipes > 1 && (
+        <div
+          id={`tavern-swipe-diff-${String(floor.targetSeq)}`}
+          role="region"
+          aria-label={t('tavern.diffSwipes')}
+          className={css.diffBox}
+          data-tavern-swipe-diff=""
+        >
+          <div className={css.diffControls}>
+            <select
+              className={css.diffSelect}
+              aria-label={t('tavern.diffBranchLabel', { index: 'A' })}
+              value={diffA}
+              onChange={(e) => {
+                const nextA = Number(e.target.value)
+                setDiffA(nextA)
+                void loadSwipeDiff(nextA, diffB)
+              }}
+            >
+              {Array.from({ length: floor.totalSwipes }, (_, idx) => (
+                <option key={idx} value={idx}>{t('tavern.diffBranchLabel', { index: String(idx + 1) })}</option>
+              ))}
+            </select>
+            <span>→</span>
+            <select
+              className={css.diffSelect}
+              aria-label={t('tavern.diffBranchLabel', { index: 'B' })}
+              value={diffB}
+              onChange={(e) => {
+                const nextB = Number(e.target.value)
+                setDiffB(nextB)
+                void loadSwipeDiff(diffA, nextB)
+              }}
+            >
+              {Array.from({ length: floor.totalSwipes }, (_, idx) => (
+                <option key={idx} value={idx}>{t('tavern.diffBranchLabel', { index: String(idx + 1) })}</option>
+              ))}
+            </select>
+            {diffData !== null && diffData.stats !== '' && (
+              <span className={css.diffStats}>{diffData.stats}</span>
+            )}
+          </div>
+          {diffLoading
+            ? <div className={css.diffStats}>{t('tavern.diffLoading')}</div>
+            : diffData !== null && (
+              <div className={css.diffBody}>
+                {diffData.segments.every(s => s.kind === 'equal')
+                  ? <span className={css.diffStats}>{t('tavern.diffIdentical')}</span>
+                  : diffData.segments.map((seg, idx) => (
+                    seg.kind === 'added'
+                      ? <ins key={idx} className={css.diffAdded}>{seg.text}</ins>
+                      : seg.kind === 'removed'
+                        ? <del key={idx} className={css.diffRemoved}>{seg.text}</del>
+                        : <span key={idx}>{seg.text}</span>
+                  ))}
+              </div>
+            )}
         </div>
       )}
 

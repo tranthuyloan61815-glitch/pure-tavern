@@ -73,9 +73,16 @@ const merged = mergeWorldInfoEntries(globalEntries, cardEntries)
 |---|---|
 | [`src/index.ts`](src/index.ts) | 插件入口：`TavernAssetLibraryService`、`Config` 与 `ctx.tavernAssets` 声明 |
 | [`src/types.ts`](src/types.ts) | 资产数据模型、`TAVERN_REGEX_PLACEMENT` 与 `stripTavernPreviewMarkup` |
-| [`src/card-parser.ts`](src/card-parser.ts) | PNG/JSON/CHARX 解析、词条规范化与 `cardRevisionId` |
-| [`src/library-store.ts`](src/library-store.ts) | 目录布局、原子写入与每项资产读写 |
-| [`src/jsonl.ts`](src/jsonl.ts) | SillyTavern JSONL 聊天 transcript（文本记录）的导入与导出 |
+| [`src/card-parser.ts`](src/card-parser.ts) | PNG（UTF-8/base64 `tEXt`/`iTXt`/`zTXt`）/JSON/CHARX 解析、解压上限保护与 `cardRevisionId` |
+| [`src/card-exporter.ts`](src/card-exporter.ts) | 无损 V2/V3 PNG（CRC32 `chara`/`ccv3` 块与合法 `IEND` 合成）及 JSON 角色卡导出 |
+| [`src/library-store.ts`](src/library-store.ts) | `TavernAssetStore` 门面与目录级并发写锁 |
+| [`src/global-assets-store.ts`](src/global-assets-store.ts) | 预设、世界书、正则规则、主题与快捷回复的目录 CRUD 辅助函数（自 `library-store.ts` 拆出） |
+| [`src/store-io.ts`](src/store-io.ts) | 原子写盘、stem 冲突检测与串行队列锁 |
+| [`src/cards-store.ts`](src/cards-store.ts) | 角色卡工作版、头像与 `cards-original` 备份读写 |
+| [`src/scenarios-scripts-store.ts`](src/scenarios-scripts-store.ts) | 剧本档案、10 块分幕正文与游标持久化 |
+| [`src/session-assets-store.ts`](src/session-assets-store.ts) | 会话级记忆、NPC 演员表、书签、Author's Note、上下文预算与群聊配置存储 |
+| [`src/writing-skills-store.ts`](src/writing-skills-store.ts) | 分场景写作技巧 CRUD 存储 |
+| [`src/jsonl.ts`](src/jsonl.ts) | SillyTavern JSONL 聊天 transcript（含纯头行与多 Swipe）的无损导入与导出 |
 
 ### 存储布局
 
@@ -102,7 +109,7 @@ const merged = mergeWorldInfoEntries(globalEntries, cardEntries)
 
 这些限制描述当前的存储与解析约束，不是任务积压。
 
-- **资产无法回写到 SillyTavern 格式**——导入接受 PNG、JSON 与 CHARX 角色卡以及 JSONL transcript，但唯一的导出是领域引擎的 Markdown 故事。没有角色卡、世界书或正则规则导出，因此在 Pure Tavern 内编辑过的角色卡无法写回 SillyTavern PNG。
+- **角色卡已支持回写 SillyTavern V2/V3 PNG 与 JSON**——`card-exporter.ts` 可在保留头像像素的同时重写 `chara`/`ccv3` 块并合成合法 `IEND`；世界书与预设支持 JSON 导入导出；整包 `.tavern-scenario.json` 与全局资产库备份由领域引擎的 `scenario-bundle.ts` 负责。
 - **派生 stem 会拒绝冲突的 id，而不是覆盖**——`safeId` 是有损映射，因此 `"a b"` 与 `"a-b"` 共用一个文件，在大小写不敏感的文件系统上 `Foo` 与 `foo` 也是。每个派生 id 的 upsert 都会拒绝会落到他人 stem 上的写入；在 `sourceId` 字段存在之前写下的记录回落到其 stem，因此存量库照常加载。
 - **读-改-写周期按 store 实例串行化**——记忆、演员表与角色卡写入在拥有它们的 store 上按文件排队。指向同一目录的两个 store 实例不是受支持的形态：曾为它试过磁盘锁目录，在并行负载下会丢写，因此队列覆盖的是生产实际构建的那一个 store。
 - **损坏的 JSON 文件在列举中读作不存在**——目录列举与启动基线扫描会跳过无法解析的文件，使单个截断资产不会阻止整个库加载。按 id 读取仍会报告它。

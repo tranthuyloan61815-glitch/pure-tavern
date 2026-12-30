@@ -654,6 +654,55 @@ describe('MVU status marker in display', () => {
     expect(view.container.querySelectorAll('[data-mvu-group]').length).toBe(2)
   })
 
+  it('fetches and renders inline swipe diff segments when clicking 对比分支 on multi-swipe floors', async () => {
+    const t = makeTranslate(zh)
+    const { host } = makeHost()
+    const fetchMock = vi.fn(() => Promise.resolve(new Response(JSON.stringify({
+      targetSeq: 2,
+      swipeCount: 2,
+      indexA: 0,
+      indexB: 1,
+      stats: '+4 / -2 (80% similar)',
+      diff: {
+        segments: [
+          { kind: 'equal', text: '欢迎来到' },
+          { kind: 'removed', text: '酒馆' },
+          { kind: 'added', text: '纯酒馆！' },
+        ],
+        addedChars: 4,
+        removedChars: 2,
+        unchangedChars: 4,
+        similarity: 0.8,
+      },
+    }), { status: 200 })))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const view = render(
+      <TavernGreetingNodeView
+        {...STANDARD_NODE_RUNTIME}
+        node={makeGreetingNode()}
+        t={t}
+        openFile={() => {}}
+        inspectCall={undefined}
+        forkAt={() => {}}
+        loadImage={dummyLoadImage}
+        renderFactorySlot={() => null}
+        useTurnData={DUMMY_USE_TURN_DATA}
+        useDisclosure={DUMMY_USE_DISCLOSURE}
+        useGroupAction={DUMMY_USE_GROUP_ACTION}
+        tavernHost={host}
+      />,
+    )
+
+    await act(async () => { fireEvent.click(view.getByText('对比分支')) })
+    expect(fetchMock).toHaveBeenCalledWith('./api/tavern/sessions/sess-1/swipes/2/diff?a=0&b=1')
+    expect(view.container.querySelector('[data-tavern-swipe-diff]')).not.toBeNull()
+    expect(view.container.querySelector('del')?.textContent).toBe('酒馆')
+    expect(view.container.querySelector('ins')?.textContent).toBe('纯酒馆！')
+    expect(view.getByText('+4 / -2 (80% similar)')).toBeDefined()
+    vi.unstubAllGlobals()
+  })
+
   it('shows the fallback action failure text when editMessage returns ok:false without an error', async () => {
     const t = makeTranslate(zh)
     const { host } = makeHost({

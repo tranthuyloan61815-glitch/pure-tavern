@@ -53,19 +53,32 @@ kind: "package-reference"
 | 文件 | 职责 |
 |---|---|
 | [`src/index.ts`](src/index.ts) | 插件入口：`TavernDomainService`、四个生命周期钩子与 HTTP 挂载 |
-| [`src/prompt-assembler.ts`](src/prompt-assembler.ts) | 会话资产解析、transcript 切片、提示词组装、MVU 投影 |
-| [`src/mvu-engine.ts`](src/mvu-engine.ts) | MVU 命令解析、安全路径遍历、应用与 diff |
+| [`src/prompt-assembler.ts`](src/prompt-assembler.ts) | 提示词组装主流程、动态预算裁剪、自动回忆、出站结构透视与单前缀 System 归一化 |
+| [`src/session-state.ts`](src/session-state.ts) | 会话事件流单趟扫描、资产加载、MVU 投影/提交构建与楼层消息解析 |
+| [`src/prompt-budget.ts`](src/prompt-budget.ts) | Author's Note 间隔规则与基于 Token 预算的历史/世界书/记忆裁剪 |
+| [`src/mvu-engine.ts`](src/mvu-engine.ts) | MVU 命令解析（含 `[initvar]`/`[mvu_update]` 与 `$.` 路径）、安全遍历、应用与 diff |
+| [`src/mvu-rules.ts`](src/mvu-rules.ts) | MVU 约束钳制、阈值里程碑、楼层变量时间轴提取与不可变快照回滚 |
 | [`src/world-info.ts`](src/world-info.ts) | 带 sticky、cooldown 与 delay 计时的递归世界书评估 |
 | [`src/preset-engine.ts`](src/preset-engine.ts) | 预设 slot 编译、采样覆盖、世界书合并、叙事阻尼 |
-| [`src/regex-engine.ts`](src/regex-engine.ts) | 按 placement 执行 SillyTavern 正则脚本 |
-| [`src/macro-slash.ts`](src/macro-slash.ts) | 模板扫描、作用域 `{{if}}` 解析、展开顺序与 STscript 命令 |
+| [`src/regex-engine.ts`](src/regex-engine.ts) | 按 placement 执行 SillyTavern 正则脚本与 ReDoS 灾难回溯防护 |
+| [`src/macro-slash.ts`](src/macro-slash.ts) | 模板扫描、作用域 `{{if}}` 解析、展开顺序与 STscript 命令（含 `/an`、群聊指令） |
 | [`src/macro-registry.ts`](src/macro-registry.ts) | 每个宏一个 handler、变量简写表达式、骰子与比较 |
-| [`src/sanitizer.ts`](src/sanitizer.ts) | 面向富文本角色卡面板的 HTML/CSS 清理与 CSS 作用域限定 |
-| [`src/background-runner.ts`](src/background-runner.ts) | 候选项生成、MVU/姿势结算、世界书预筛 |
-| [`src/http-routes.ts`](src/http-routes.ts) | owner 鉴权的 `/api/tavern/*` 路由 |
-| [`src/creator-tools.ts`](src/creator-tools.ts) | 剧本创作工具集 |
-| [`src/history-recall-tools.ts`](src/history-recall-tools.ts) | 历史回忆工具集 |
-| [`src/preset-ids.ts`](src/preset-ids.ts) | 共享的 scenario-creator Agent Preset id |
+| [`src/st-template.ts`](src/st-template.ts) | 展示层只读 ST 模板沙盒引擎（`{{#when}}`、`{{#each}}`、确定性骰子与防污染边界） |
+| [`src/sandbox-eval.ts`](src/sandbox-eval.ts) | 宏 / ST 模板 / 正则 / HTML 净化只读调试沙盒求值器 |
+| [`src/sanitizer.ts`](src/sanitizer.ts) | 面向富文本角色卡面板的 HTML/CSS 清理、CSS 作用域限定与明暗对比度自适配 |
+| [`src/history-bm25.ts`](src/history-bm25.ts) | 零依赖 CJK+拉丁 BM25 历史全文检索与按会话槽位缓存的索引 |
+| [`src/group-chat.ts`](src/group-chat.ts) | 多角色群聊发言导演（轮询/自然权重/点名/随机） |
+| [`src/swipe-diff.ts`](src/swipe-diff.ts) | 浏览器安全的多分支 Swipe 逐句差异对比引擎 |
+| [`src/cast-profile.ts`](src/cast-profile.ts) | 增量 NPC 人物档案、关系阶段与在场筛选 |
+| [`src/writing-skills.ts`](src/writing-skills.ts) | 分场景写作技巧（6 套内置 + 自定义）动态匹配注入 |
+| [`src/scenario-bundle.ts`](src/scenario-bundle.ts) | 可移植 `.tavern-scenario.json` 剧本整包与全局资产库备份恢复 |
+| [`src/story-exporter.ts`](src/story-exporter.ts) | 纯净 Markdown / TXT 小说导出 |
+| [`src/theme-presets.ts`](src/theme-presets.ts) | 策展视觉主题预设与自定义 CSS 净化器 |
+| [`src/background-runner.ts`](src/background-runner.ts) | 候选项生成、MVU/姿势/NPC 后台结算、章节滚动摘要与世界书预筛 |
+| [`src/http-routes.ts`](src/http-routes.ts) | `/api/tavern/*` 路由总入口，委派至 `src/routes/{shared,assets,scenarios,sessions,session-config,actions}.ts` |
+| [`src/creator-tools.ts`](src/creator-tools.ts) | 剧本与角色卡创作工具集（辅以 `src/creator-tools-helpers.ts`） |
+| [`src/history-recall-tools.ts`](src/history-recall-tools.ts) | 历史楼层与变量状态只读回忆工具集 |
+| [`src/preset-ids.ts`](src/preset-ids.ts) | 共享的 `scenario-creator` Agent Preset id |
 
 ### 提示词结构
 

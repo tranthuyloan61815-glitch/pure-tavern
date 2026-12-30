@@ -27,6 +27,7 @@ import {
 import { renderTavernDisplayTemplate } from '@deepseek-ai/dsh-tavern-domain-engine/st-template'
 import { tavernApi, tavernCardAvatarUrl } from './api.ts'
 import type { TAVERN_UI_NS } from './locales.ts'
+import wbCss from './TavernWorkbenchViews.module.css'
 import css from './tavern-ui.module.css'
 
 /** 工作台「继续游玩 / 工坊会话」快捷条目的只读摘要。 */
@@ -143,15 +144,15 @@ export function TavernScenarioPreviewPane({
 
   return (
     <aside
-      className={css.workbenchPreviewPane}
+      className={wbCss.workbenchPreviewPane}
       aria-label={t('workbench.previewTitle')}
       data-testid="workbench-scenario-preview"
     >
-      <div className={css.workbenchPreviewHead}>
-        <span className={css.workbenchPreviewKicker}>{t('workbench.previewTitle')}</span>
+      <div className={wbCss.workbenchPreviewHead}>
+        <span className={wbCss.workbenchPreviewKicker}>{t('workbench.previewTitle')}</span>
         <button
           type="button"
-          className={css.workbenchCloseBtn}
+          className={wbCss.workbenchCloseBtn}
           aria-label={t('common.close')}
           onClick={onClose}
         >
@@ -159,39 +160,39 @@ export function TavernScenarioPreviewPane({
         </button>
       </div>
 
-      <div className={css.workbenchPreviewHero}>
+      <div className={wbCss.workbenchPreviewHero}>
         {previewCard !== undefined ? (
           <img
             src={tavernCardAvatarUrl(previewCard.cardId)}
             alt={previewCard.name}
-            className={css.workbenchPreviewAvatar}
+            className={wbCss.workbenchPreviewAvatar}
             onError={() => { setAvatarFailed(true) }}
           />
         ) : (
-          <div className={css.workbenchPreviewAvatarFallback} aria-hidden="true">
+          <div className={wbCss.workbenchPreviewAvatarFallback} aria-hidden="true">
             {initial}
           </div>
         )}
-        <div className={css.workbenchPreviewHeroMeta}>
+        <div className={wbCss.workbenchPreviewHeroMeta}>
           <h3>{entry.displayTitle}</h3>
-          <div className={css.workbenchPreviewSub}>
+          <div className={wbCss.workbenchPreviewSub}>
             {entry.card !== undefined ? entry.card.name : t('scenariosPage.freeformCard')}
           </div>
         </div>
       </div>
 
-      <p className={css.workbenchPreviewSynopsis}>
+      <p className={wbCss.workbenchPreviewSynopsis}>
         {entry.synopsis !== '' ? entry.synopsis : t('scenariosPage.noSynopsis')}
       </p>
 
       {entry.card !== undefined && (
-        <div className={css.workbenchOpeningBox}>
-          <div className={css.workbenchOpeningHead}>
+        <div className={wbCss.workbenchOpeningBox}>
+          <div className={wbCss.workbenchOpeningHead}>
             <span>{t('workbench.openingPreview')}</span>
             {greetings.length > 1 && (
               <select
                 aria-label={t('workbench.openingSelect')}
-                className={css.workbenchMiniSelect}
+                className={wbCss.workbenchMiniSelect}
                 value={greetingIndex}
                 onChange={(e) => { setGreetingIndex(Number(e.target.value)) }}
               >
@@ -203,7 +204,7 @@ export function TavernScenarioPreviewPane({
               </select>
             )}
           </div>
-          <div className={css.workbenchOpeningBody}>
+          <div className={wbCss.workbenchOpeningBody}>
             {loading
               ? t('workbench.loading')
               : (previewText !== '' ? previewText : t('workbench.noOpening'))}
@@ -211,7 +212,7 @@ export function TavernScenarioPreviewPane({
         </div>
       )}
 
-      <div className={css.workbenchPreviewActions}>
+      <div className={wbCss.workbenchPreviewActions}>
         <Button
           variant="primary"
           size="sm"
@@ -265,33 +266,33 @@ export function TavernRecentSessionsStrip({
   if (sessions.length === 0 || onOpenSession === undefined) return null
   return (
     <section
-      className={css.workbenchRecentSection}
+      className={wbCss.workbenchRecentSection}
       aria-label={t('workbench.recentSessions')}
       data-testid="workbench-recent-sessions"
     >
-      <div className={css.workbenchSectionHead}>
+      <div className={wbCss.workbenchSectionHead}>
         <h2>{t('workbench.recentSessions')}</h2>
-        <span className={css.workbenchSectionHint}>{t('workbench.recentSessionsHint')}</span>
+        <span className={wbCss.workbenchSectionHint}>{t('workbench.recentSessionsHint')}</span>
       </div>
-      <div className={css.workbenchRecentList}>
+      <div className={wbCss.workbenchRecentList}>
         {sessions.slice(0, 8).map((item) => {
           const rel = formatRelativeTime(item.updatedAt)
           return (
             <button
               key={item.sessionId}
               type="button"
-              className={css.workbenchRecentItem}
+              className={wbCss.workbenchRecentItem}
               data-recent-session-id={item.sessionId}
               onClick={() => { onOpenSession(item.sessionId) }}
             >
-              <span className={item.mode === 'studio' ? css.workbenchBadgeStudio : css.workbenchBadgePlay}>
+              <span className={item.mode === 'studio' ? wbCss.workbenchBadgeStudio : wbCss.workbenchBadgePlay}>
                 {t(item.mode === 'studio' ? 'workbench.badgeStudio' : 'workbench.badgePlay')}
               </span>
-              <span className={css.workbenchRecentMain}>
+              <span className={wbCss.workbenchRecentMain}>
                 <strong>{item.title}</strong>
                 {item.workspaceTitle !== '' && <small>{item.workspaceTitle}</small>}
               </span>
-              {rel !== '' && <span className={css.workbenchRecentTime}>{rel}</span>}
+              {rel !== '' && <span className={wbCss.workbenchRecentTime}>{rel}</span>}
             </button>
           )
         })}
@@ -447,15 +448,15 @@ export function TavernCardLobbyView({
   )
 
   return (
-    <div className={css.workbenchLobbyGrid} data-testid="workbench-card-lobby">
-      <section className={css.workbenchLobbyCol} aria-label={t('workbench.cardLibrary')}>
-        <div className={css.workbenchSectionHead}>
+    <div className={wbCss.workbenchLobbyGrid} data-testid="workbench-card-lobby">
+      <section className={wbCss.workbenchLobbyCol} aria-label={t('workbench.cardLibrary')}>
+        <div className={wbCss.workbenchSectionHead}>
           <h2>{t('workbench.cardLibrary')}</h2>
-          <span className={css.workbenchSectionCount}>{cards.length}</span>
+          <span className={wbCss.workbenchSectionCount}>{cards.length}</span>
         </div>
 
         <div
-          className={`${css.workbenchDropZone} ${dragOver ? css.workbenchDropZoneActive : ''}`}
+          className={`${wbCss.workbenchDropZone} ${dragOver ? wbCss.workbenchDropZoneActive : ''}`}
           onDragOver={(e) => { e.preventDefault(); setDragOver(true) }}
           onDragLeave={() => { setDragOver(false) }}
           onDrop={handleDrop}
@@ -479,7 +480,7 @@ export function TavernCardLobbyView({
           <small>{t('workbench.dropCardHint')}</small>
         </div>
 
-        <div className={css.workbenchCardSearch}>
+        <div className={wbCss.workbenchCardSearch}>
           <Input
             type="search"
             icon={<IconSearchOutlineRegular />}
@@ -493,9 +494,9 @@ export function TavernCardLobbyView({
         {statusMsg !== null && <div className={css.statusLine} role="status">{statusMsg}</div>}
 
         {filteredCards.length === 0 ? (
-          <p className={css.workbenchMuted}>{t('workbench.noCards')}</p>
+          <p className={wbCss.workbenchMuted}>{t('workbench.noCards')}</p>
         ) : (
-          <ul className={css.workbenchCardList}>
+          <ul className={wbCss.workbenchCardList}>
             {filteredCards.map((item) => {
               const showImg = item.hasAvatar && !brokenAvatars.has(item.cardId)
               const active = selectedId === item.cardId
@@ -512,11 +513,11 @@ export function TavernCardLobbyView({
                       <img
                         src={tavernCardAvatarUrl(item.cardId)}
                         alt=""
-                        className={css.workbenchMiniPortrait}
+                        className={wbCss.workbenchMiniPortrait}
                         onError={() => { markBroken(item.cardId) }}
                       />
                     ) : (
-                      <span className={css.workbenchMiniPortraitFallback} aria-hidden="true">
+                      <span className={wbCss.workbenchMiniPortraitFallback} aria-hidden="true">
                         {item.name.slice(0, 1).toUpperCase() || '?'}
                       </span>
                     )}
@@ -536,36 +537,36 @@ export function TavernCardLobbyView({
         )}
       </section>
 
-      <section className={css.workbenchLobbyPreviewCol} aria-label={t('workbench.openingPreview')}>
-        <div className={css.workbenchSectionHead}>
+      <section className={wbCss.workbenchLobbyPreviewCol} aria-label={t('workbench.openingPreview')}>
+        <div className={wbCss.workbenchSectionHead}>
           <h2>{t('workbench.openingPreview')}</h2>
         </div>
 
         {cardError !== null && <div className={css.scenariosError} role="alert">{cardError}</div>}
 
         {selectedId === '' ? (
-          <p className={css.workbenchMuted}>{t('workbench.chooseCard')}</p>
+          <p className={wbCss.workbenchMuted}>{t('workbench.chooseCard')}</p>
         ) : loadingCard ? (
-          <p className={css.workbenchMuted} role="status">{t('workbench.loading')}</p>
+          <p className={wbCss.workbenchMuted} role="status">{t('workbench.loading')}</p>
         ) : detail !== null ? (
-          <form className={css.workbenchLobbyForm} onSubmit={(e) => { void handleStartSubmit(e) }}>
-            <div className={css.workbenchPreviewHero}>
+          <form className={wbCss.workbenchLobbyForm} onSubmit={(e) => { void handleStartSubmit(e) }}>
+            <div className={wbCss.workbenchPreviewHero}>
               {detail.hasAvatar && !brokenAvatars.has(detail.cardId) ? (
                 <img
                   src={tavernCardAvatarUrl(detail.cardId)}
                   alt={detail.name}
-                  className={css.workbenchPreviewAvatar}
+                  className={wbCss.workbenchPreviewAvatar}
                   onError={() => { markBroken(detail.cardId) }}
                 />
               ) : (
-                <div className={css.workbenchPreviewAvatarFallback} aria-hidden="true">
+                <div className={wbCss.workbenchPreviewAvatarFallback} aria-hidden="true">
                   {detail.name.slice(0, 1).toUpperCase() || '?'}
                 </div>
               )}
-              <div className={css.workbenchPreviewHeroMeta}>
+              <div className={wbCss.workbenchPreviewHeroMeta}>
                 <h3>{detail.name}</h3>
                 {detail.creator !== '' && (
-                  <div className={css.workbenchPreviewSub}>{detail.creator}</div>
+                  <div className={wbCss.workbenchPreviewSub}>{detail.creator}</div>
                 )}
                 {detail.tags.length > 0 && (
                   <div className={css.scenarioMetaTags}>
@@ -598,7 +599,7 @@ export function TavernCardLobbyView({
               </label>
             )}
 
-            <div className={css.workbenchOpeningBody}>
+            <div className={wbCss.workbenchOpeningBody}>
               {previewText !== '' ? previewText : t('workbench.noOpening')}
             </div>
 
@@ -614,7 +615,7 @@ export function TavernCardLobbyView({
               />
             </label>
 
-            <div className={css.workbenchPreviewActions}>
+            <div className={wbCss.workbenchPreviewActions}>
               <Button
                 type="submit"
                 variant="primary"
@@ -754,9 +755,9 @@ export function TavernCreatorStudioView({
   }
 
   return (
-    <div className={css.workbenchStudioWrap} data-testid="workbench-studio-view">
-      <div className={css.workbenchStudioContext}>
-        <div className={css.workbenchStudioSelectors}>
+    <div className={wbCss.workbenchStudioWrap} data-testid="workbench-studio-view">
+      <div className={wbCss.workbenchStudioContext}>
+        <div className={wbCss.workbenchStudioSelectors}>
           <label className={css.workbenchField}>
             <span>{t('workbench.studioTargetCard')}</span>
             <select
@@ -808,8 +809,8 @@ export function TavernCreatorStudioView({
             data-studio-skill={skill.id}
             onClick={() => { launchSkill(skill.id) }}
           >
-            <div className={css.workbenchSkillHead}>
-              <span className={css.workbenchSkillIcon} aria-hidden="true">{skill.icon}</span>
+            <div className={wbCss.workbenchSkillHead}>
+              <span className={wbCss.workbenchSkillIcon} aria-hidden="true">{skill.icon}</span>
               <strong>{t(skill.titleKey)}</strong>
             </div>
             <p>{t(skill.descKey)}</p>
@@ -818,20 +819,20 @@ export function TavernCreatorStudioView({
       </div>
 
       {studioSessions.length > 0 && onOpenSession !== undefined && (
-        <section className={css.workbenchRecentSection} aria-label={t('workbench.studioSessions')}>
-          <div className={css.workbenchSectionHead}>
+        <section className={wbCss.workbenchRecentSection} aria-label={t('workbench.studioSessions')}>
+          <div className={wbCss.workbenchSectionHead}>
             <h2>{t('workbench.studioSessions')}</h2>
           </div>
-          <div className={css.workbenchRecentList}>
+          <div className={wbCss.workbenchRecentList}>
             {studioSessions.slice(0, 6).map(item => (
               <button
                 key={item.sessionId}
                 type="button"
-                className={css.workbenchRecentItem}
+                className={wbCss.workbenchRecentItem}
                 onClick={() => { onOpenSession(item.sessionId) }}
               >
-                <span className={css.workbenchBadgeStudio}>{t('workbench.badgeStudio')}</span>
-                <span className={css.workbenchRecentMain}>
+                <span className={wbCss.workbenchBadgeStudio}>{t('workbench.badgeStudio')}</span>
+                <span className={wbCss.workbenchRecentMain}>
                   <strong>{item.title}</strong>
                   {item.workspaceTitle !== '' && <small>{item.workspaceTitle}</small>}
                 </span>

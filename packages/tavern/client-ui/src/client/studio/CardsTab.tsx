@@ -6,6 +6,7 @@ import { stripTavernPreviewMarkup, type TavernCardRecord, type TavernCardSummary
 import { parseClassicChatClientText, tavernApi, tavernCardAvatarUrl } from '../api.ts'
 import type { TAVERN_UI_NS } from '../locales.ts'
 import css from '../tavern-ui.module.css'
+import { CardEmbeddedBookSection } from './CardEmbeddedBookSection.tsx'
 
 export interface CardsTabProps {
   readonly sessionId: SessionId
@@ -560,6 +561,21 @@ export function CardsTab({
             </button>
           </div>
           {renderCardEditorFields(cardForm, false)}
+          {editingCard !== null && (
+            <CardEmbeddedBookSection
+              cardId={editingCard.cardId}
+              initialEntries={editingCard.worldInfoEntries}
+              busy={busy}
+              onSaved={(updated) => {
+                setEditingCard(updated)
+                formDirtyRef.current = false
+              }}
+              onReload={onReload}
+              onStatus={onStatus}
+              onError={onError}
+              t={t}
+            />
+          )}
           <div className={css.row}>
             <button
               type="button" className={`${css.btn} ${css.btnPrimary}`} disabled={busy}

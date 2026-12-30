@@ -29,14 +29,18 @@ Mount `dsh-tavern-client-ui` from the web-app bundle; the profile row names the 
 
 | Slot | Component |
 |---|---|
-| `main` (keyed `SCENARIOS_PANEL_ID`) | `TavernScenariosPage` |
+| `main` (keyed `SCENARIOS_PANEL_ID`) | `TavernScenariosPage` (unified Scenarios / Cards / Creator Workbench lobby) |
 | `sidebar.panellist` | `TavernScenariosNavIcon` |
+| `sidebar.workspaces` (Card-mode takeover) | `TavernCardHistorySidebar` |
+| `sidebar.newSession` | `TavernNewGameButton` (Play / Card dual-mode toggle & launcher) |
+| `sidebar.right.tab.guide` | `TavernRightGuide` (Pure Tavern 6-tool right-sidebar hub + quick actions) |
 | `sidebar.right.pane.tab` (keyed studio) | `TavernStudioPanel` |
-| `sidebar.right.pane.tab` (keyed mvu) | `TavernMvuPanel` |
+| `sidebar.right.pane.tab` (keyed mvu) | `TavernMvuPanel` (Live MVU Status HUD, auto-opened once on wide Play sessions) |
+| `conversation.session.header.actions` | `TavernSessionHeaderActions` (Tavern Status + clean story export) |
 | `conversation.hero.options` | `TavernHeroOptions` |
-| `conversation.composer.dock` | `TavernComposerDock` |
+| `conversation.composer.dock` | `TavernComposerDock` (action candidates, quick replies, inline rewrite) |
 | `conversation.hero.brand.mark`, `sidebar.brand.mark`, `sidebar.brand.name` | `TavernBrandMark`, `TavernSidebarBrandName` |
-| `shell.overlay` (two ids) | `TavernScenarioEditOverlay`, `TavernQuickStartOverlay` |
+| `shell.overlay` (four ids) | `TavernScenarioEditOverlay`, `TavernQuickStartOverlay`, `TavernNewGameOverlay`, `TavernCardWorkbenchOverlay` |
 | `sidebar.workspaces.group.hover` | `TavernScenarioHoverBadge` |
 | `sidebar.workspaces.directoryFlow`, `conversation.hero.workspace.directoryFlow`, `workspace.picker.directoryFlow` | `TavernScenarioCreateModal` |
 
@@ -59,25 +63,32 @@ Additional studio and status tools: cards can be created from scratch (`POST /ap
 | File | Role |
 |---|---|
 | [`src/index.ts`](src/index.ts) | Node-half entry; a no-op `apply` |
-| [`src/client/index.ts`](src/client/index.ts) | Browser entry: slot registrations, snapshot stores, and the two open events |
-| [`src/client/api.ts`](src/client/api.ts) | `/api/tavern` request wrapper, classic-chat parsing, theme application |
-| [`src/client/locales.ts`](src/client/locales.ts) | The `tavernClientUi` dictionary in Chinese and English |
-| [`src/client/tavern-ui.module.css`](src/client/tavern-ui.module.css) | All panel, dialog, and dock styling |
-| [`src/client/TavernScenariosPage.tsx`](src/client/TavernScenariosPage.tsx) | Scenario library: search, launch, edit, delete |
+| [`src/client/index.ts`](src/client/index.ts) | Browser entry: slot registrations, snapshot stores, wide-viewport MVU HUD auto-open, and open events |
+| [`src/client/api.ts`](src/client/api.ts) | `/api/tavern` request wrapper, classic-chat parsing, bubble & theme application |
+| [`src/client/locales.ts`](src/client/locales.ts) | Barrel exporting 8 independent locale dictionaries (`locales/{zh,en,ja,es,fr,de,ru,pt}.ts`) |
+| [`src/client/tavern-tokens.css`](src/client/tavern-tokens.css) | Paper / Dark semantic design tokens |
+| [`src/client/tavern-ui.module.css`](src/client/tavern-ui.module.css) | Shared panel/dialog styles (plus `TavernRightGuide.module.css`, `TavernMvuExtras.module.css`, `TavernCardHistorySidebar.module.css`, `TavernWorkbenchViews.module.css`) |
+| [`src/client/TavernScenariosPage.tsx`](src/client/TavernScenariosPage.tsx) | Unified Scenario / Card / Creator Workbench page (with `TavernWorkbenchViews.tsx`) |
+| [`src/client/TavernCardHistorySidebar.tsx`](src/client/TavernCardHistorySidebar.tsx) | Isolated Card-mode sidebar history (`TavernCardHistorySidebar.module.css`) |
+| [`src/client/TavernGroupChatSection.tsx`](src/client/TavernGroupChatSection.tsx) | Group Cast Director UI: multi-character group mode, speaker strategy, members, and next-speaker override |
+| [`src/client/TavernCardWorkbenchModal.tsx`](src/client/TavernCardWorkbenchModal.tsx) | Card / Script / Resource workbench launcher dialog |
+| [`src/client/TavernNewGameModal.tsx`](src/client/TavernNewGameModal.tsx) | Play / Card mode switcher and 3:4 card launcher modal |
 | [`src/client/TavernScenarioModal.tsx`](src/client/TavernScenarioModal.tsx) | Scenario create and edit dialogs |
 | [`src/client/TavernQuickStartModal.tsx`](src/client/TavernQuickStartModal.tsx) | Card, greeting, and player-name quick start |
-| [`src/client/TavernMvuPanel.tsx`](src/client/TavernMvuPanel.tsx) | Session state, guides, MVU variables, export |
-| [`src/client/TavernDockControls.tsx`](src/client/TavernDockControls.tsx) | Hero options and the composer dock |
-| [`src/client/TavernStudioPanel.tsx`](src/client/TavernStudioPanel.tsx) | Studio tab host |
-| [`src/client/studio/`](src/client/studio) | The five studio tabs |
+| [`src/client/TavernMvuPanel.tsx`](src/client/TavernMvuPanel.tsx) | Live MVU Status HUD (`MvuVariableTree`, `TavernSceneRadar`, `TavernScriptProgressCard`, `TavernMvuExtras`) |
+| [`src/client/TavernRightGuide.tsx`](src/client/TavernRightGuide.tsx) | Pure Tavern right-sidebar 6-tool hub and quick actions |
+| [`src/client/TavernSessionHeaderActions.tsx`](src/client/TavernSessionHeaderActions.tsx) | Conversation header status & export buttons |
+| [`src/client/TavernDockControls.tsx`](src/client/TavernDockControls.tsx) | Hero options, action candidates, quick replies, and inline rewrite |
+| [`src/client/TavernStudioPanel.tsx`](src/client/TavernStudioPanel.tsx) | Studio tab host and `TavernSandboxCard` read-only evaluator |
+| [`src/client/studio/`](src/client/studio) | Five studio tabs, Prompt Inspector, Writing Skills, `CardEmbeddedBookSection.tsx` (embedded character book editor & promote-to-global), and `ThemeVisualWorkshop.tsx` (curated backend theme presets, Novel Reader Mode, localized atmosphere presets) |
 
 ### Data flow
 
-Six `createSnapshotStore` handles live in `apply` and reach components through the inject `hooks` compartment. The dock polls `GET /api/tavern/sessions/:id/background` every 1.5 s for at most twenty attempts, and continues three further polls after a turn ends so a settlement that hands off to candidate generation is not missed. The status panel and studio do not poll; they reload on mount, on an explicit refresh, and on the three events `apply` observes.
+`createSnapshotStore` handles live in `apply` and reach components through the inject `hooks` compartment. The dock polls `GET /api/tavern/sessions/:id/background` around turn boundaries to pick up candidates. `TavernMvuPanel` automatically refreshes whenever a session transitions from running to idle and runs a bounded refresh while background MVU settlement is `running`. MVU timeline/revert, named bookmarks, and context budget/auto-recall load lazily when their collapsible sections are opened.
 
 ### Localization
 
-`locales.ts` holds one flat namespace keyed by prefix. The Chinese dictionary is the key source and the English dictionary is typed against it, so a key present in only one language fails to compile. The other six shipped locales alias English.
+`locales.ts` re-exports eight dedicated locale dictionaries under `locales/{zh,en,ja,es,fr,de,ru,pt}.ts`. Chinese (`zh.ts`) is the key source of truth; the other seven locales are strictly typed against it and verified by `pnpm run check:i18n` for single-brace ICU placeholder parity.
 
 ## Model Experience
 

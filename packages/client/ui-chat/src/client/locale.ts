@@ -240,6 +240,10 @@ export const zh = {
   'tavern.rewriteWithGuidance': '带意见重写',
   'tavern.guidancePlaceholder': '输入修改意见（如：保留事件，减少旁白；留空则重新抽卡）',
   'tavern.submitRewrite': '按意见重写',
+  'tavern.diffSwipes': '对比分支',
+  'tavern.diffLoading': '正在比对分支差异…',
+  'tavern.diffBranchLabel': '分支 #{index}',
+  'tavern.diffIdentical': '两个分支内容完全一致',
 } satisfies Record<string, string>
 
 /** Chat dictionary key union. */
@@ -482,6 +486,10 @@ export const en = {
   'tavern.rewriteWithGuidance': 'Rewrite with Guidance',
   'tavern.guidancePlaceholder': 'Optional guidance (e.g. keep events, reduce narration; blank for fresh roll)',
   'tavern.submitRewrite': 'Rewrite',
+  'tavern.diffSwipes': 'Diff Swipes',
+  'tavern.diffLoading': 'Comparing swipes…',
+  'tavern.diffBranchLabel': 'Swipe #{index}',
+  'tavern.diffIdentical': 'Both swipes are identical',
 } satisfies Record<ChatKey, string>
 
 /** Japanese copy, checked against the English keys. */
@@ -721,6 +729,10 @@ export const ja = {
   'tavern.rewriteWithGuidance': 'Rewrite with Guidance',
   'tavern.guidancePlaceholder': 'Optional guidance (e.g. keep events, reduce narration; blank for fresh roll)',
   'tavern.submitRewrite': 'Rewrite',
+  'tavern.diffSwipes': '分岐を比較',
+  'tavern.diffLoading': '分岐の差分を比較中…',
+  'tavern.diffBranchLabel': '分岐 #{index}',
+  'tavern.diffIdentical': '2つの分岐は同一です',
 } satisfies Record<keyof typeof en, string>
 
 /** Spanish dictionary, checked against the English keys. */
@@ -960,6 +972,10 @@ export const es = {
   'tavern.rewriteWithGuidance': 'Rewrite with Guidance',
   'tavern.guidancePlaceholder': 'Optional guidance (e.g. keep events, reduce narration; blank for fresh roll)',
   'tavern.submitRewrite': 'Rewrite',
+  'tavern.diffSwipes': 'Comparar ramas',
+  'tavern.diffLoading': 'Comparando ramas…',
+  'tavern.diffBranchLabel': 'Rama #{index}',
+  'tavern.diffIdentical': 'Ambas ramas son idénticas',
 } satisfies Record<keyof typeof en, string>
 
 /** French dictionary, checked against the English keys. */
@@ -1199,6 +1215,10 @@ export const fr = {
   'tavern.rewriteWithGuidance': 'Rewrite with Guidance',
   'tavern.guidancePlaceholder': 'Optional guidance (e.g. keep events, reduce narration; blank for fresh roll)',
   'tavern.submitRewrite': 'Rewrite',
+  'tavern.diffSwipes': 'Comparer variantes',
+  'tavern.diffLoading': 'Comparaison des variantes…',
+  'tavern.diffBranchLabel': 'Variante #{index}',
+  'tavern.diffIdentical': 'Les deux variantes sont identiques',
 } satisfies Record<keyof typeof en, string>
 
 /** German dictionary, checked against the English keys. */
@@ -1438,6 +1458,10 @@ export const de = {
   'tavern.rewriteWithGuidance': 'Rewrite with Guidance',
   'tavern.guidancePlaceholder': 'Optional guidance (e.g. keep events, reduce narration; blank for fresh roll)',
   'tavern.submitRewrite': 'Rewrite',
+  'tavern.diffSwipes': 'Varianten vergleichen',
+  'tavern.diffLoading': 'Varianten werden verglichen…',
+  'tavern.diffBranchLabel': 'Variante #{index}',
+  'tavern.diffIdentical': 'Beide Varianten sind identisch',
 } satisfies Record<keyof typeof en, string>
 
 /** Russian dictionary, checked against the English keys. */
@@ -1677,6 +1701,10 @@ export const ru = {
   'tavern.rewriteWithGuidance': 'Rewrite with Guidance',
   'tavern.guidancePlaceholder': 'Optional guidance (e.g. keep events, reduce narration; blank for fresh roll)',
   'tavern.submitRewrite': 'Rewrite',
+  'tavern.diffSwipes': 'Сравнить ветки',
+  'tavern.diffLoading': 'Сравнение веток…',
+  'tavern.diffBranchLabel': 'Ветка #{index}',
+  'tavern.diffIdentical': 'Обе ветки полностью совпадают',
 } satisfies Record<keyof typeof en, string>
 
 /** Portuguese dictionary, checked against the English keys. */
@@ -1916,4 +1944,8 @@ export const pt = {
   'tavern.rewriteWithGuidance': 'Rewrite with Guidance',
   'tavern.guidancePlaceholder': 'Optional guidance (e.g. keep events, reduce narration; blank for fresh roll)',
   'tavern.submitRewrite': 'Rewrite',
+  'tavern.diffSwipes': 'Comparar versões',
+  'tavern.diffLoading': 'Comparando versões…',
+  'tavern.diffBranchLabel': 'Versão #{index}',
+  'tavern.diffIdentical': 'As duas versões são idênticas',
 } satisfies Record<keyof typeof en, string>

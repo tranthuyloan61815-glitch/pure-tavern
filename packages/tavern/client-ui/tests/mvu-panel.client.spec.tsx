@@ -1701,4 +1701,37 @@ describe('scene radar', () => {
     expect(guidesFold.open).toBe(false)
     expect(historyFold.open).toBe(false)
   })
+
+  it('auto-refreshes MVU projection when the session transitions from running to idle', async () => {
+    let callCount = 0
+    stubFetch((url) => {
+      if (url.endsWith('/mvu')) {
+        callCount += 1
+        return Promise.resolve(new Response(JSON.stringify({
+          variables: { hp: callCount === 1 ? 80 : 95 },
+          summary: callCount === 1 ? '' : 'hp=95',
+        }), { status: 200 }))
+      }
+      if (url.includes('/background')) return Promise.resolve(new Response(JSON.stringify(DEFAULTS.background), { status: 200 }))
+      if (url.includes('/guide')) return Promise.resolve(new Response(JSON.stringify({ guides: [] }), { status: 200 }))
+      if (url.includes('/player-name')) return Promise.resolve(new Response(JSON.stringify({ userName: '旅行者' }), { status: 200 }))
+      return Promise.resolve(new Response('{}', { status: 200 }))
+    })
+    const makeProps = (running: boolean) => ({
+      ...standardSession,
+      sessionId,
+      useTabInfo: () => tabInfo({ sessionId }),
+      useSessions: ((selector: (s: { ids: readonly SessionId[]; byId: Record<string, { running: boolean }>; phase: string }) => unknown) =>
+        selector({ ids: [sessionId], byId: { [sessionId]: { running } }, phase: 'ready' })) as never,
+      t,
+    })
+
+    const view = render(<TavernMvuPanel {...makeProps(true)} />)
+    await settled(view.container)
+    expect(view.container.textContent).toContain('80')
+
+    view.rerender(<TavernMvuPanel {...makeProps(false)} />)
+    await waitFor(() => { expect(view.container.textContent).toContain('95') })
+    expect(callCount).toBeGreaterThanOrEqual(2)
+  })
 })

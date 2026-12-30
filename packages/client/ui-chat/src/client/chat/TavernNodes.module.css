@@ -507,6 +507,60 @@
   color: var(--dsw-alias-state-error-primary);
 }
 
+.diffBox {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-secondary);
+}
+
+.diffControls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.diffSelect {
+  font-size: 12px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-primary);
+  color: var(--dsw-alias-label-primary);
+}
+
+.diffStats {
+  font-size: 11px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.diffBody {
+  font-size: 13px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--dsw-alias-label-primary);
+  max-height: 260px;
+  overflow: auto;
+}
+
+.diffAdded {
+  text-decoration: none;
+  background: rgba(34, 197, 94, 0.2);
+  border-radius: 3px;
+  padding: 0 2px;
+}
+
+.diffRemoved {
+  background: rgba(239, 68, 68, 0.2);
+  border-radius: 3px;
+  padding: 0 2px;
+}
+
 /* Novel Reader Mode: book typography for greeting prose and the assistant
    markdown rendered inside the greeting card (`.greetingBody` no longer exists). */
 :global(html[data-tavern-reader-mode='novel']) .greetingRoot {
