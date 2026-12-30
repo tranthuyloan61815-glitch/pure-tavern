@@ -31,6 +31,10 @@ afterEach(() => {
   vi.restoreAllMocks()
   // A stubbed fetch would otherwise answer the next test's routes.
   vi.unstubAllGlobals()
+  document.documentElement.removeAttribute('style')
+  delete document.documentElement.dataset.tavernReaderMode
+  delete document.documentElement.dataset.dshTavernAppliedThemeVariables
+  localStorage.removeItem('dsh:tavern:reader-mode')
 })
 
 /** Every entry the client ledger holds under a slot name. */
@@ -253,6 +257,54 @@ it('leaves no theme applied when none is active', async ({ start }) => {
   await start()
   await client2Flush()
   expect(document.documentElement.style.getPropertyValue('--tavern-probe')).toBe('')
+}, COLD_BOOT_TIMEOUT_MS)
+
+it('lets explicit off override an active theme reader-mode default at boot', async ({ start }) => {
+  localStorage.setItem('dsh:tavern:reader-mode', 'off')
+  stubTavernFetch({
+    themes: [{
+      id: 't-novel',
+      name: 'Novel',
+      mode: 'dark',
+      variables: { '--tavern-probe': 'green', '--tavern-reader-mode': 'novel' },
+      active: true,
+      updatedAt: 0,
+    }],
+  })
+  await start()
+  await vi.waitFor(() => {
+    expect(document.documentElement.style.getPropertyValue('--tavern-probe')).toBe('green')
+  })
+  expect(document.documentElement.dataset.tavernReaderMode).toBeUndefined()
+}, COLD_BOOT_TIMEOUT_MS)
+
+it('preserves an active theme reader-mode default when preference is unset at boot', async ({ start }) => {
+  localStorage.removeItem('dsh:tavern:reader-mode')
+  stubTavernFetch({
+    themes: [{
+      id: 't-novel',
+      name: 'Novel',
+      mode: 'dark',
+      variables: { '--tavern-probe': 'blue', '--tavern-reader-mode': 'novel' },
+      active: true,
+      updatedAt: 0,
+    }],
+  })
+  await start()
+  await vi.waitFor(() => {
+    expect(document.documentElement.style.getPropertyValue('--tavern-probe')).toBe('blue')
+  })
+  expect(document.documentElement.dataset.tavernReaderMode).toBe('novel')
+}, COLD_BOOT_TIMEOUT_MS)
+
+it('exposes the session retainInfo source through the MVU face', async ({ start }) => {
+  stubTavernFetch()
+  const client = await start()
+  const mvu = injected(client, 'sidebar.right.pane.tab', { key: '@deepseek-ai/dsh-tavern-client-ui/mvu' }) as TavernMvuInjected
+  expect(mvu.getSessionRetainSource).toBeTypeOf('function')
+  const retainSource = mvu.getSessionRetainSource?.(sessionId)
+  expect(retainSource).toBe(client.ctx.sessions.retainInfo(sessionId))
+  expect(retainSource?.getSnapshot().referenceCount).toBe(0)
 }, COLD_BOOT_TIMEOUT_MS)
 
 /** Let the boot-time promises settle before a synchronous assertion. */

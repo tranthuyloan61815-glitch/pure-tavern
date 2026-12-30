@@ -166,7 +166,10 @@ describe('酒馆楼层回溯原子替换日志后缀', () => {
       throw new SessionRewriteUncertainError(story.session.id, result.generation, new Error('模拟目录同步失败'))
     })
     const rollback = commands.truncateToFloor(story.request)
-    await expect(rollback).rejects.toMatchObject({ code: 'gateway/internal' })
+    await expect(rollback).rejects.toMatchObject({
+      code: 'session/rewrite-uncertain',
+      details: { sessionId: story.session.id, targetGeneration: 1 },
+    })
     await expect(rollback).rejects.toThrow(/reopen and verify/i)
     expectOneWrite()
     await checkCommittedLog()

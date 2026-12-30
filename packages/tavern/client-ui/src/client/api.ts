@@ -244,7 +244,7 @@ export const tavernApi = {
     const bodyCopy = new Uint8Array(bytes.byteLength)
     bodyCopy.set(bytes)
     const blob = new Blob([bodyCopy.buffer], { type: 'application/octet-stream' })
-    const { card } = await apiRequest<{ card: TavernCardRecord }>(
+    const { card } = await apiRequest<{ card?: Partial<TavernCardRecord> }>(
       `api/tavern/cards/import?filename=${encodeURIComponent(filename)}`,
       {
         method: 'POST',
@@ -252,8 +252,8 @@ export const tavernApi = {
         body: blob,
       },
     )
-    if (card.cardId.trim() !== '') notifyCardAvatarChange(card.cardId)
-    return card
+    if (typeof card?.cardId === 'string' && card.cardId.trim() !== '') notifyCardAvatarChange(card.cardId)
+    return card as TavernCardRecord
   },
   createCard: async (input: {
     readonly name: string
@@ -804,17 +804,22 @@ export const tavernApi = {
     readonly workspace: { readonly workspaceId: string; readonly path: string; readonly title: string }
     readonly imported?: { readonly defaultCardId?: string }
   }> => {
-    const result = await apiRequest<{
+    type ImportScenarioResult = {
       readonly scenario: TavernScenarioProfile
       readonly workspace: { readonly workspaceId: string; readonly path: string; readonly title: string }
       readonly imported?: { readonly defaultCardId?: string }
+    }
+    const result = await apiRequest<{
+      readonly scenario?: Partial<TavernScenarioProfile>
+      readonly workspace: ImportScenarioResult['workspace']
+      readonly imported?: ImportScenarioResult['imported']
     }>('api/tavern/scenarios/import', {
       method: 'POST',
       body: JSON.stringify(bundle),
     })
-    const cardId = result.scenario.defaultCardId ?? result.imported?.defaultCardId
+    const cardId = result.scenario?.defaultCardId ?? result.imported?.defaultCardId
     if (typeof cardId === 'string' && cardId.trim() !== '') notifyCardAvatarChange(cardId)
-    return result
+    return result as ImportScenarioResult
   },
   exportLibraryBackup: async (options?: TavernApiRequestOptions): Promise<{
     readonly filename: string

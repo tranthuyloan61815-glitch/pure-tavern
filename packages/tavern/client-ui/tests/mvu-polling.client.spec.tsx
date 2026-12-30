@@ -1,8 +1,18 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, render } from '@testing-library/react'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { TavernBackgroundView } from '@deepseek-ai/dsh-tavern-domain-engine/types'
-import { MAX_POLLS, POLL_DELAY_MS, useSettlementPolling } from '../src/client/mvu-polling.ts'
+import { restorePersistedReaderMode, togglePersistedReaderMode } from '../src/client/boot-helpers.ts'
+import {
+  MAX_POLLS,
+  POLL_DELAY_MS,
+  useSessionActivating,
+  useSessionBinding,
+  useSettlementPolling,
+  type SessionBindingSource,
+  type SessionOpenStateSource,
+} from '../src/client/mvu-polling.ts'
 
 type Statuses = TavernBackgroundView['statuses'] | undefined
 
@@ -194,5 +204,221 @@ describe('useSettlementPolling visibility-aware controller', () => {
       vi.unstubAllGlobals()
       unmount()
     }
+  })
+})
+
+function createOpenStateSource(initial: 'cold' | 'loading' | 'open' | 'error') {
+  let state = initial
+  const listeners = new Set<() => void>()
+  return {
+    getSnapshot: () => ({ openState: state }),
+    subscribe: (listener: () => void) => {
+      listeners.add(listener)
+      return () => { listeners.delete(listener) }
+    },
+    set(next: 'cold' | 'loading' | 'open' | 'error'): void {
+      state = next
+      for (const listener of listeners) listener()
+    },
+  }
+}
+
+function createBindingManager(sessionId: SessionId) {
+  let current: SessionOpenStateSource | undefined
+  let referenceCount = 0
+  const retainListeners = new Set<() => void>()
+  const emit = () => {
+    for (const listener of retainListeners) listener()
+  }
+  const source = {
+    getSnapshot() {
+      return { referenceCount }
+    },
+    subscribe(listener: () => void) {
+      retainListeners.add(listener)
+      return () => { retainListeners.delete(listener) }
+    },
+  }
+  const sessions: SessionBindingSource = {
+    binding(id) {
+      if (id !== sessionId || current === undefined) return undefined
+      return { session: current }
+    },
+    retainInfo(id) {
+      if (id !== sessionId) throw new Error(`unexpected session id ${id}`)
+      return source
+    },
+  }
+  return {
+    sessions,
+    listenerCount: () => retainListeners.size,
+    bind(next: SessionOpenStateSource, count = 1): void {
+      current = next
+      referenceCount = count
+      emit()
+    },
+    retire(): void {
+      current = undefined
+      referenceCount = 0
+      emit()
+    },
+  }
+}
+
+describe('useSessionBinding and useSessionActivating', () => {
+  afterEach(() => {
+    cleanup()
+  })
+
+  it('reacts when binding(id) transitions undefined -> cold -> loading -> open -> retired', () => {
+    const sid = 'sess-bind-lifecycle' as SessionId
+    const manager = createBindingManager(sid)
+    const snapshots: boolean[] = []
+
+    function Harness() {
+      const activating = useSessionActivating(useSessionBinding(manager.sessions, sid))
+      snapshots.push(activating)
+      return <span data-testid="state">{String(activating)}</span>
+    }
+
+    const view = render(<Harness />)
+    expect(view.getByTestId('state').textContent).toBe('false')
+    expect(manager.listenerCount()).toBe(1)
+
+    const session = createOpenStateSource('cold')
+    act(() => { manager.bind(session) })
+    expect(view.getByTestId('state').textContent).toBe('true')
+
+    act(() => { session.set('loading') })
+    expect(view.getByTestId('state').textContent).toBe('true')
+
+    act(() => { session.set('open') })
+    expect(view.getByTestId('state').textContent).toBe('false')
+
+    act(() => { manager.retire() })
+    expect(view.getByTestId('state').textContent).toBe('false')
+
+    view.unmount()
+    expect(manager.listenerCount()).toBe(0)
+    expect(snapshots).toContain(true)
+  })
+
+  it('observes binding replacement even when referenceCount stays unchanged', () => {
+    const sid = 'sess-bind-replace' as SessionId
+    const manager = createBindingManager(sid)
+    const first = createOpenStateSource('open')
+    const second = createOpenStateSource('loading')
+    manager.bind(first, 1)
+
+    function Harness() {
+      const activating = useSessionActivating(useSessionBinding(manager.sessions, sid))
+      return <span data-testid="state">{String(activating)}</span>
+    }
+
+    const view = render(<Harness />)
+    expect(view.getByTestId('state').textContent).toBe('false')
+
+    act(() => { manager.bind(second, 1) })
+    expect(view.getByTestId('state').textContent).toBe('true')
+
+    act(() => { second.set('open') })
+    expect(view.getByTestId('state').textContent).toBe('false')
+  })
+
+  it('preserves method receiver (`this`) when calling retainInfo', () => {
+    const sid = 'sess-bind-this' as SessionId
+    const session = createOpenStateSource('loading')
+    const listeners = new Set<() => void>()
+    const retainSource = {
+      tag: 'retain-ok',
+      getSnapshot() { return { referenceCount: this.tag === 'retain-ok' ? 1 : 0 } },
+      subscribe(listener: () => void) {
+        if (this.tag !== 'retain-ok') throw new Error('lost retainSource receiver')
+        listeners.add(listener)
+        return () => { listeners.delete(listener) }
+      },
+    }
+    const manager = {
+      tag: 'sessions-ok',
+      binding(id: SessionId) {
+        return id === sid ? { session } : undefined
+      },
+      retainInfo(id: SessionId) {
+        if (this.tag !== 'sessions-ok' || id !== sid) throw new Error('lost sessions receiver')
+        return retainSource
+      },
+    }
+
+    function Harness() {
+      const activating = useSessionActivating(useSessionBinding(manager, sid))
+      return <span data-testid="state">{String(activating)}</span>
+    }
+
+    const view = render(<Harness />)
+    expect(view.getByTestId('state').textContent).toBe('true')
+    act(() => { session.set('open') })
+    expect(view.getByTestId('state').textContent).toBe('false')
+  })
+
+  it('falls back safely when retainInfo is absent on a minimal mock', () => {
+    const sid = 'sess-bind-minimal' as SessionId
+    const session = createOpenStateSource('cold')
+    const minimal: SessionBindingSource = {
+      binding: id => (id === sid ? { session } : undefined),
+    }
+
+    function Harness() {
+      const activating = useSessionActivating(useSessionBinding(minimal, sid))
+      return <span data-testid="state">{String(activating)}</span>
+    }
+
+    const view = render(<Harness />)
+    expect(view.getByTestId('state').textContent).toBe('true')
+    act(() => { session.set('open') })
+    expect(view.getByTestId('state').textContent).toBe('false')
+  })
+})
+
+describe('reader-mode persistence precedence', () => {
+  afterEach(() => {
+    delete document.documentElement.dataset.tavernReaderMode
+    localStorage.clear()
+  })
+
+  it('explicit off overrides a theme default of novel', () => {
+    localStorage.setItem('dsh:tavern:reader-mode', 'off')
+    document.documentElement.dataset.tavernReaderMode = 'novel'
+    restorePersistedReaderMode()
+    expect(document.documentElement.dataset.tavernReaderMode).toBeUndefined()
+  })
+
+  it('novel restores reader mode when the active theme does not enable it', () => {
+    localStorage.setItem('dsh:tavern:reader-mode', 'novel')
+    delete document.documentElement.dataset.tavernReaderMode
+    restorePersistedReaderMode()
+    expect(document.documentElement.dataset.tavernReaderMode).toBe('novel')
+  })
+
+  it('unset preference leaves the active theme default untouched', () => {
+    localStorage.removeItem('dsh:tavern:reader-mode')
+    document.documentElement.dataset.tavernReaderMode = 'novel'
+    restorePersistedReaderMode()
+    expect(document.documentElement.dataset.tavernReaderMode).toBe('novel')
+
+    delete document.documentElement.dataset.tavernReaderMode
+    restorePersistedReaderMode()
+    expect(document.documentElement.dataset.tavernReaderMode).toBeUndefined()
+  })
+
+  it('toggling off persists explicit off so a theme default cannot re-enable it', () => {
+    document.documentElement.dataset.tavernReaderMode = 'novel'
+    expect(togglePersistedReaderMode()).toBe(false)
+    expect(localStorage.getItem('dsh:tavern:reader-mode')).toBe('off')
+    expect(document.documentElement.dataset.tavernReaderMode).toBeUndefined()
+
+    // Simulate reload applying a theme with --tavern-reader-mode: novel.
+    document.documentElement.dataset.tavernReaderMode = 'novel'
+    restorePersistedReaderMode()
+    expect(document.documentElement.dataset.tavernReaderMode).toBeUndefined()
   })
 })

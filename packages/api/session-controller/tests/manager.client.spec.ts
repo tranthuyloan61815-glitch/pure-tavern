@@ -1670,4 +1670,47 @@ describe('Session summary projection replacement', () => {
     await manager.refreshList()
     expect(session.getSnapshot().removed).toBe(false)
   })
+
+  it('clears stale projection watermark when truncateToFloor reports session/rewrite-uncertain', async ({ mock, remote }) => {
+    const manager = makeManager(mock, remote)
+    onTestFinished(() => manager.dispose())
+    remote.session.list.mockResolvedValue(ok({ items: [summary(S1)] }))
+    await manager.refreshList()
+
+    const session = manager.get(S1)
+    manager.handleControlFrame({
+      type: 'projection',
+      sessionId: S1,
+      seq: 12,
+      changes: [{ key: 'title', val: 'Before Uncertain Rewrite' }],
+    })
+    expect(session.projections.get('title')).toBe('Before Uncertain Rewrite')
+    expect(session.projections.seqOf('title')).toBe(12)
+
+    const refreshSpy = vi.spyOn(manager, 'refreshSessionHistory')
+    const uncertain = new RemoteError('session/rewrite-uncertain', 'rewrite uncertain; reopen and verify', {
+      sessionId: S1,
+      targetGeneration: 1,
+    })
+    remote.session.truncateToFloor.mockResolvedValueOnce(err(uncertain))
+
+    const truncRes = await manager.truncateToFloor({ sessionId: S1, retainedCount: 4 })
+    expect(truncRes).toMatchObject({
+      ok: false,
+      error: { code: 'session/rewrite-uncertain', details: { sessionId: S1, targetGeneration: 1 } },
+    })
+    expect(session.projections.get('title')).toBeUndefined()
+    expect(session.projections.seqOf('title')).toBeUndefined()
+    expect(manager.projectionValues(S1)).toEqual({})
+    expect(refreshSpy).not.toHaveBeenCalled()
+
+    manager.handleControlFrame({
+      type: 'projection',
+      sessionId: S1,
+      seq: 4,
+      changes: [{ key: 'title', val: 'After Reopen' }],
+    })
+    expect(session.projections.get('title')).toBe('After Reopen')
+    expect(session.projections.seqOf('title')).toBe(4)
+  })
 })

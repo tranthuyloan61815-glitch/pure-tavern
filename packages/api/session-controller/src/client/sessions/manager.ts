@@ -637,6 +637,10 @@ export class SessionManager {
       resident?.handleRestored()
       await this.refreshSessionHistory(request.sessionId)
       void this.refreshList()
+    } else if (result.error.code === 'session/rewrite-uncertain') {
+      // 替换可能已落盘但持久化未确认，先清除旧高水位，避免重开后被旧序号基线压制。
+      this.projectionStores.get(request.sessionId)?.clear()
+      this.sessions.get(request.sessionId)?.projections.clear()
     }
     return result
   }

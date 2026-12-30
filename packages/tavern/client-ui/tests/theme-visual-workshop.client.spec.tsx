@@ -90,7 +90,7 @@ describe('novel reader mode', () => {
     fireEvent.click(toggle)
     expect(toggle.checked).toBe(false)
     expect(document.documentElement.dataset['tavernReaderMode']).toBeUndefined()
-    expect(localStorage.getItem('dsh:tavern:reader-mode')).toBe('')
+    expect(localStorage.getItem('dsh:tavern:reader-mode')).toBe('off')
   })
 
   it('restores a persisted novel preference on mount', () => {

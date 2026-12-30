@@ -208,6 +208,112 @@ describe('Windows 日志替换', () => {
     expect(waits).toEqual([10])
     expect(readFileSync(path, 'utf8')).toBe('别的日志')
   })
+
+  it('stat 遇到临时 EBUSY 和 EACCES 时与 MoveFileExW 共享同一重试预算', async () => {
+    const { path, tmp, waits } = await stage()
+    let statCalls = 0
+    let moveCalls = 0
+    vi.doMock('node:fs/promises', async (importOriginal) => {
+      const actual = await importOriginal<typeof import('node:fs/promises')>()
+      return {
+        ...actual,
+        stat: async (target: string, options?: { bigint?: true }) => {
+          statCalls += 1
+          if (statCalls === 1) throw Object.assign(new Error('扫描占用'), { code: 'EBUSY' })
+          if (statCalls === 3) throw Object.assign(new Error('索引暂时拒绝'), { code: 'EACCES' })
+          return actual.stat(target, options)
+        },
+      }
+    })
+    const { replaceFileWin32 } = await importWithMove((from, to, _flags, setLastError) => {
+      moveCalls += 1
+      if (moveCalls === 1) {
+        setLastError(ERROR_SHARING_VIOLATION)
+        return 0
+      }
+      renameSync(stripNamespace(from), stripNamespace(to))
+      return 1
+    })
+    await replaceFileWin32(tmp, path, sessionId)
+    expect(statCalls).toBe(4)
+    expect(moveCalls).toBe(2)
+    expect(waits).toEqual([10, 30, 90])
+    expect(readFileSync(path, 'utf8')).toBe('完整新日志')
+  })
+
+  it.each(['EBUSY', 'EACCES'] as const)('stat 持续返回 %s 时在耗尽重试预算后失败', async (code) => {
+    const { path, tmp, waits } = await stage()
+    const error = Object.assign(new Error(`stat ${code}`), { code })
+    let statCalls = 0
+    vi.doMock('node:fs/promises', async (importOriginal) => {
+      const actual = await importOriginal<typeof import('node:fs/promises')>()
+      return {
+        ...actual,
+        stat: async () => {
+          statCalls += 1
+          throw error
+        },
+      }
+    })
+    const move = vi.fn<MoveFileExW>(() => 1)
+    const { replaceFileWin32 } = await importWithMove(move)
+    await expect(replaceFileWin32(tmp, path, sessionId)).rejects.toBe(error)
+    expect(statCalls).toBe(4)
+    expect(move).not.toHaveBeenCalled()
+    expect(waits).toEqual([10, 30, 90])
+    expect(readFileSync(path, 'utf8')).toBe('原始日志')
+  })
+
+  it('stat 遇到不可重试错误 ENOENT 时立即失败且不等待', async () => {
+    const { path, tmp, waits } = await stage()
+    const missing = Object.assign(new Error('目标已消失'), { code: 'ENOENT' })
+    let statCalls = 0
+    vi.doMock('node:fs/promises', async (importOriginal) => {
+      const actual = await importOriginal<typeof import('node:fs/promises')>()
+      return {
+        ...actual,
+        stat: async () => {
+          statCalls += 1
+          throw missing
+        },
+      }
+    })
+    const move = vi.fn<MoveFileExW>(() => 1)
+    const { replaceFileWin32 } = await importWithMove(move)
+    await expect(replaceFileWin32(tmp, path, sessionId)).rejects.toBe(missing)
+    expect(statCalls).toBe(1)
+    expect(move).not.toHaveBeenCalled()
+    expect(waits).toEqual([])
+  })
+
+  it('stat 临时失败后恢复时仍校验物理标识变化并立即停止', async () => {
+    const { path, tmp, waits } = await stage()
+    let statCalls = 0
+    vi.doMock('node:fs/promises', async (importOriginal) => {
+      const actual = await importOriginal<typeof import('node:fs/promises')>()
+      return {
+        ...actual,
+        stat: async (target: string, options?: { bigint?: true }) => {
+          statCalls += 1
+          if (statCalls === 1) {
+            writeFileSync(path + '.other', '别的日志')
+            renameSync(path + '.other', path)
+            throw Object.assign(new Error('暂时占用'), { code: 'EBUSY' })
+          }
+          return actual.stat(target, options)
+        },
+      }
+    })
+    const move = vi.fn<MoveFileExW>(() => 1)
+    const { replaceFileWin32 } = await importWithMove(move)
+    const { SessionOwnershipLostError } = await import('@deepseek-ai/dsh-session-persistence')
+    const result = replaceFileWin32(tmp, path, sessionId, { dev: 1n, ino: 2n, size: 0n, mtimeNs: 0n, ctimeNs: 0n })
+    await expect(result).rejects.toBeInstanceOf(SessionOwnershipLostError)
+    expect(statCalls).toBe(2)
+    expect(move).not.toHaveBeenCalled()
+    expect(waits).toEqual([10])
+    expect(readFileSync(path, 'utf8')).toBe('别的日志')
+  })
 })
 
 describe('Windows durable namespace helpers', () => {

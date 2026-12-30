@@ -38,12 +38,20 @@ export async function listBackgroundModelRoutes(ctx: ClientContext, sessionId: S
 
 const READER_MODE_STORAGE_KEY = 'dsh:tavern:reader-mode'
 
-/** Restore the persisted Novel Reader Mode attribute before the first chat paint. */
+/**
+ * Restore the persisted Novel Reader Mode override on the document root.
+ * - `'novel'` enables Novel Reader Mode.
+ * - `'off'` explicitly clears it, overriding a theme's default `readerMode`.
+ * - Any other or unset value leaves whatever the active theme applied untouched.
+ */
 export function restorePersistedReaderMode(): void {
   if (typeof document === 'undefined' || typeof localStorage === 'undefined') return
   try {
-    if (localStorage.getItem(READER_MODE_STORAGE_KEY) === 'novel') {
+    const stored = localStorage.getItem(READER_MODE_STORAGE_KEY)
+    if (stored === 'novel') {
       document.documentElement.dataset.tavernReaderMode = 'novel'
+    } else if (stored === 'off') {
+      delete document.documentElement.dataset.tavernReaderMode
     }
   } catch {
     // Ignore storage restrictions in private browsing or sandboxed iframes.
@@ -52,6 +60,7 @@ export function restorePersistedReaderMode(): void {
 
 /**
  * Toggle Novel Reader Mode on the document root and persist the preference.
+ * Persists explicit `'off'` when disabling so a theme default cannot re-enable it on reload.
  * @returns `true` when Novel Reader Mode is active after toggling, `false` otherwise.
  */
 export function togglePersistedReaderMode(): boolean {
@@ -64,8 +73,7 @@ export function togglePersistedReaderMode(): boolean {
   }
   if (typeof localStorage !== 'undefined') {
     try {
-      if (nextEnabled) localStorage.setItem(READER_MODE_STORAGE_KEY, 'novel')
-      else localStorage.removeItem(READER_MODE_STORAGE_KEY)
+      localStorage.setItem(READER_MODE_STORAGE_KEY, nextEnabled ? 'novel' : 'off')
     } catch {
       // Ignore storage restrictions in private browsing or sandboxed iframes.
     }

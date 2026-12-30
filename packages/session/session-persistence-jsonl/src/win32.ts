@@ -12,6 +12,7 @@
  */
 
 import { createHash } from 'node:crypto'
+import type { BigIntStats } from 'node:fs'
 import { mkdtemp, rm, stat } from 'node:fs/promises'
 import { join, parse, resolve, toNamespacedPath } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -149,6 +150,21 @@ function retryableReplaceError(error: unknown): boolean {
     || (failure?.code === 'EACCES' && failure.win32Code === ERROR_ACCESS_DENIED)
 }
 
+function retryableStatError(error: unknown): boolean {
+  const failure = error as Partial<NodeJS.ErrnoException> | null
+  return failure?.code === 'EBUSY' || failure?.code === 'EPERM' || failure?.code === 'EACCES'
+}
+
+async function waitForReplaceRetry(wait: number, signal?: AbortSignal): Promise<void> {
+  try {
+    await delay(wait, undefined, { signal })
+  } catch (delayError) {
+    // 定时器用 AbortError 包住取消原因，调用方需要收到原来的取消原因。
+    signal?.throwIfAborted()
+    throw delayError
+  }
+}
+
 /**
  * 在调用方的写锁内原子替换已存在的日志。仅重试临时共享冲突，目标改变即停止。
  * @param existing - 已同步并关闭的同目录临时文件。
@@ -170,7 +186,16 @@ export async function replaceFileWin32(
   const to = toNamespacedPath(replacement)
   for (let attempt = 0; ; attempt += 1) {
     signal?.throwIfAborted()
-    const current = await stat(to, { bigint: true })
+    let current: BigIntStats
+    try {
+      current = await stat(to, { bigint: true })
+    } catch (error) {
+      signal?.throwIfAborted()
+      const wait = REPLACE_RETRY_MS[attempt]
+      if (wait === undefined || !retryableStatError(error)) throw error
+      await waitForReplaceRetry(wait, signal)
+      continue
+    }
     signal?.throwIfAborted()
     expected ??= current
     if (physicalIdentity(current) !== physicalIdentity(expected)) throw new SessionOwnershipLostError(id)
@@ -181,13 +206,7 @@ export async function replaceFileWin32(
     } catch (error) {
       const wait = REPLACE_RETRY_MS[attempt]
       if (wait === undefined || !retryableReplaceError(error)) throw error
-      try {
-        await delay(wait, undefined, { signal })
-      } catch (delayError) {
-        // 定时器用 AbortError 包住取消原因，调用方需要收到原来的取消原因。
-        signal?.throwIfAborted()
-        throw delayError
-      }
+      await waitForReplaceRetry(wait, signal)
     }
   }
 }

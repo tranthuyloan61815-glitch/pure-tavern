@@ -188,7 +188,7 @@ function readStoredReaderMode(): boolean {
 /** Apply and persist the Novel Reader Mode preference on the document root. */
 function applyReaderMode(enabled: boolean): void {
   try {
-    localStorage.setItem(READER_MODE_STORAGE_KEY, enabled ? 'novel' : '')
+    localStorage.setItem(READER_MODE_STORAGE_KEY, enabled ? 'novel' : 'off')
   } catch {
     // Storage may be unavailable; the in-document attribute still reflects the toggle.
   }

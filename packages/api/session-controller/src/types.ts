@@ -214,6 +214,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
       readonly expectedGeneration: number
       readonly actualGeneration: number
     }
+    'session/rewrite-uncertain': { readonly sessionId: SessionId; readonly targetGeneration: number }
     'session/tavern-target-not-found': {
       readonly sessionId: SessionId
       readonly targetSeq: number

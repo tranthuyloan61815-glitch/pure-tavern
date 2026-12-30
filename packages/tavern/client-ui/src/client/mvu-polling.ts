@@ -1,10 +1,53 @@
-import { useCallback, useEffect, useRef, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { TavernBackgroundView } from '@deepseek-ai/dsh-tavern-domain-engine/types'
 
 /** Minimal observable lifecycle source exposed by a live client session binding. */
 export interface SessionOpenStateSource {
   readonly getSnapshot: () => { readonly openState: 'cold' | 'loading' | 'open' | 'error' }
   readonly subscribe: (listener: () => void) => () => void
+}
+
+/** Minimal observable retention source returned by `ctx.sessions.retainInfo(id)`. */
+export interface SessionRetainInfoSource {
+  readonly getSnapshot: () => { readonly referenceCount: number }
+  readonly subscribe: (listener: () => void) => () => void
+}
+
+/** Minimal session-binding lookup with optional retention notifications (`ctx.sessions`). */
+export interface SessionBindingSource {
+  readonly binding: (id: SessionId) => { readonly session: Partial<SessionOpenStateSource> } | undefined
+  readonly retainInfo?: ((id: SessionId) => SessionRetainInfoSource | undefined) | undefined
+}
+
+const readNoopSnapshot = (): undefined => undefined
+
+/**
+ * Subscribe to a session's local binding lifecycle via `sessions.retainInfo(sessionId)` so callers
+ * re-read `sessions.binding(sessionId)?.session` when a binding transitions `undefined` ↔ bound.
+ * Safely falls back to a one-shot `binding(sessionId)` read when `sessions` or `retainInfo` is absent.
+ */
+export function useSessionBinding(
+  sessions: SessionBindingSource | undefined,
+  sessionId: SessionId,
+): Partial<SessionOpenStateSource> | undefined {
+  const retainInfo = sessions?.retainInfo
+  const retainSource = useMemo(
+    () => (sessions !== undefined && typeof retainInfo === 'function' ? retainInfo.call(sessions, sessionId) : undefined),
+    [sessions, retainInfo, sessionId],
+  )
+  const subscribeFn = retainSource?.subscribe
+  const canSubscribe = retainSource !== undefined && typeof subscribeFn === 'function'
+  const subscribe = useCallback(
+    (onStoreChange: () => void) => (canSubscribe ? subscribeFn.call(retainSource, onStoreChange) : () => {}),
+    [canSubscribe, retainSource, subscribeFn],
+  )
+  const readBoundSession = useCallback(
+    () => (canSubscribe ? sessions?.binding(sessionId)?.session : undefined),
+    [canSubscribe, sessions, sessionId],
+  )
+  const subscribedSession = useSyncExternalStore(subscribe, readBoundSession, readNoopSnapshot)
+  return canSubscribe ? subscribedSession : sessions?.binding(sessionId)?.session
 }
 
 /**

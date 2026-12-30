@@ -265,7 +265,7 @@ describe('tavern-shortcuts', () => {
 
     if (readerOnRes.status === 'handled') readerOnRes.run()
     expect(document.documentElement.dataset.tavernReaderMode).toBeUndefined()
-    expect(localStorage.getItem('dsh:tavern:reader-mode')).toBeNull()
+    expect(localStorage.getItem('dsh:tavern:reader-mode')).toBe('off')
   })
 
   it('persists and restores Novel Reader Mode via togglePersistedReaderMode', () => {
@@ -279,6 +279,6 @@ describe('tavern-shortcuts', () => {
 
     expect(togglePersistedReaderMode()).toBe(false)
     expect(document.documentElement.dataset.tavernReaderMode).toBeUndefined()
-    expect(localStorage.getItem('dsh:tavern:reader-mode')).toBeNull()
+    expect(localStorage.getItem('dsh:tavern:reader-mode')).toBe('off')
   })
 })

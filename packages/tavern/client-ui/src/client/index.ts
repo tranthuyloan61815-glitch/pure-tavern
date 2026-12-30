@@ -324,6 +324,7 @@ export function apply(ctx: ClientContext): void {
       onOpenStudio: (targetSid, tab, resourceId) => { openStudio(targetSid, tab, resourceId) },
       listBackgroundModels: () => listBackgroundModelRoutes(ctx, sessionId),
       getSessionOpenSource: targetSid => ctx.sessions.binding(targetSid)?.session,
+      getSessionRetainSource: targetSid => ctx.sessions.retainInfo(targetSid),
       onForkAtSeq: async (targetSid, atSeq) => {
         const tavern = ctx.sessions.tavern
         if (tavern === undefined) throw new Error('Tavern session controller unavailable')

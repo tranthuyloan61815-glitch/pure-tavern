@@ -408,4 +408,21 @@ describe('TavernCardAvatar avatar availability lookup', () => {
     })
     expect(fetchMock).toHaveBeenCalledTimes(3)
   })
+
+  it('replaces the previous global avatar change listener across module reloads (HMR safety)', async () => {
+    const addSpy = vi.spyOn(window, 'addEventListener')
+    const removeSpy = vi.spyOn(window, 'removeEventListener')
+    const key = Symbol.for('dsh.tavern.cardAvatarChangedListener')
+    const prevListener = (globalThis as Record<symbol, EventListener | undefined>)[key]
+    expect(typeof prevListener).toBe('function')
+
+    vi.resetModules()
+    await import('../src/client/chat/TavernNodes.tsx')
+
+    const nextListener = (globalThis as Record<symbol, EventListener | undefined>)[key]
+    expect(typeof nextListener).toBe('function')
+    expect(nextListener).not.toBe(prevListener)
+    expect(removeSpy).toHaveBeenCalledWith('tavern:card-avatar-changed', prevListener)
+    expect(addSpy).toHaveBeenCalledWith('tavern:card-avatar-changed', nextListener)
+  })
 })

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type {
@@ -8,7 +8,14 @@ import type {
 } from '@deepseek-ai/dsh-tavern-domain-engine/types'
 import { tavernApi } from './api.ts'
 import type { TAVERN_UI_NS, TavernUiKey } from './locales.ts'
-import { useSettlementPolling, useSessionActivating, type SessionOpenStateSource } from './mvu-polling.ts'
+import {
+  useSettlementPolling,
+  useSessionActivating,
+  useSessionBinding,
+  type SessionBindingSource,
+  type SessionOpenStateSource,
+  type SessionRetainInfoSource,
+} from './mvu-polling.ts'
 import { MvuVariableTree } from './MvuVariableTree.tsx'
 import {
   TavernBookmarksSection,
@@ -47,6 +54,7 @@ export interface TavernMvuInjected {
   readonly listBackgroundModels?: (() => Promise<readonly TavernBackgroundModelOption[]>) | undefined
   readonly onForkAtSeq?: ((sessionId: SessionId, atSeq: number) => Promise<void>) | undefined
   readonly getSessionOpenSource?: ((sessionId: SessionId) => SessionOpenStateSource | undefined) | undefined
+  readonly getSessionRetainSource?: ((sessionId: SessionId) => SessionRetainInfoSource | undefined) | undefined
 }
 
 type TavernMvuProps = PropsRuntime<'sidebar.right.pane.tab'>
@@ -69,12 +77,25 @@ export function TavernMvuPanel({
   listBackgroundModels,
   onForkAtSeq,
   getSessionOpenSource,
+  getSessionRetainSource,
   t,
 }: TavernMvuProps): ReactNode {
   const { tab } = useTabInfo()
   const activeSessionId = readSessionNavParam(tab.navigation.params) ?? sessionId
   const sessionRunning = useSessions(state => state.byId[activeSessionId]?.running ?? false)
-  const sessionActivating = useSessionActivating(getSessionOpenSource?.(activeSessionId))
+  const bindingSource = useMemo<SessionBindingSource | undefined>(
+    () => (getSessionOpenSource === undefined
+      ? undefined
+      : {
+        binding: (id) => {
+          const session = getSessionOpenSource(id)
+          return session === undefined ? undefined : { session }
+        },
+        ...(getSessionRetainSource === undefined ? {} : { retainInfo: getSessionRetainSource }),
+      }),
+    [getSessionOpenSource, getSessionRetainSource],
+  )
+  const sessionActivating = useSessionActivating(useSessionBinding(bindingSource, activeSessionId))
 
   const [snapshot, setSnapshot] = useState<{ sessionId: SessionId; mvu: Awaited<ReturnType<typeof tavernApi.getMvu>> } | null>(null)
   const projection = snapshot?.sessionId === activeSessionId ? snapshot.mvu : null

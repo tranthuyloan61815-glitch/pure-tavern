@@ -124,7 +124,7 @@ it('宽屏 MVU 自动展开与两步回滚、小说阅读模式持久化及 390�
   expect(await readerToggle.isChecked()).toBe(true)
   await readerToggle.uncheck()
   expect(await page.evaluate(() => document.documentElement.dataset.tavernReaderMode)).toBeUndefined()
-  expect(await page.evaluate(key => localStorage.getItem(key), readerModeKey)).toBe('')
+  expect(await page.evaluate(key => localStorage.getItem(key), readerModeKey)).toBe('off')
 
   // (c) 390×844 移动端：活跃对话、MVU 面板和工作台角色卡页签均不得横向溢出。
   await page.setViewportSize({ width: 390, height: 844 })

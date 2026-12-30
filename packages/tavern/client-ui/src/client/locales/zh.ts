@@ -204,7 +204,7 @@ export const zh = {
   'quickReplies.add': '添加快捷按钮',
   'mvu.varsTitle': '当前变量状态树',
   'mvu.empty': '暂无活跃 MVU 变量',
-  'mvu.scriptLabel': "批量更新指令 (例如 _.set('$.hp', 85)、_.add('$.affection', 5) 或 JSON 块)",
+  'mvu.scriptLabel': "批量更新指令 (例如 _.set('$.hp', 85)、_.add('$.affection', 5) 或 <UpdateVariable>/[mvu_update] JSON 块)",
   'mvu.applyScript': '执行更新提交',
   'mvu.slashPlaceholder': '输入 STscript 命令 (如 /roll 1d20 或 /getvar $.hp)',
   'mvu.runSlash': '运行命令',

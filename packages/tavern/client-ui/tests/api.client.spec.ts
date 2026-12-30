@@ -251,6 +251,14 @@ describe('avatar URL', () => {
       respondWith(500, 'import failed')
       await expect(tavernApi.importCardBinary(new Uint8Array([1]), 'bad.png')).rejects.toThrow('import failed')
 
+      // Malformed 200 empty objects must not throw when reading cardId / defaultCardId.
+      respondWith(200, '{}')
+      await expect(tavernApi.importCardBinary(new Uint8Array([1]), 'empty.png')).resolves.toBeUndefined()
+      respondWith(200, '{"card":{}}')
+      await expect(tavernApi.importCardBinary(new Uint8Array([1]), 'no-id.png')).resolves.toEqual({})
+      respondWith(200, '{}')
+      await expect(tavernApi.importScenarioBundle({ format: 'test' })).resolves.toEqual({})
+
       expect(changes).toEqual(['imported-card', 'sc-card', 'imp-card'])
     } finally {
       window.removeEventListener('tavern:card-avatar-changed', changed)

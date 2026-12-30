@@ -210,7 +210,7 @@ export const fr: Record<TavernUiKey, string> = {
   'quickReplies.add': 'Add Quick Reply',
   'mvu.varsTitle': 'Active MVU Variables',
   'mvu.empty': 'No active MVU variables yet',
-  'mvu.scriptLabel': "Inline update script (e.g. _.set('$.hp', 85), _.add('$.affection', 5), or JSON block)",
+  'mvu.scriptLabel': "Inline update script (e.g. _.set('$.hp', 85), _.add('$.affection', 5), or <UpdateVariable>/[mvu_update] JSON)",
   'mvu.applyScript': 'Commit Update',
   'mvu.slashPlaceholder': 'Enter STscript (e.g. /roll 1d20 or /getvar $.hp)',
   'mvu.runSlash': 'Run Slash',

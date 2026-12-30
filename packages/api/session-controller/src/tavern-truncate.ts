@@ -19,6 +19,13 @@ function generationConflict(error: SessionTruncationConflictError) {
   }, { cause: error })
 }
 
+function rewriteUncertain(error: SessionRewriteUncertainError) {
+  return new RemoteError('session/rewrite-uncertain', error.message, {
+    sessionId: error.sessionId,
+    targetGeneration: error.targetGeneration,
+  }, { cause: error })
+}
+
 function isAbortError(error: unknown, signal: AbortSignal): boolean {
   const seen = new Set<unknown>()
   let current: unknown = error
@@ -121,7 +128,7 @@ async function truncateLocked(
     }
   } catch (error: unknown) {
     // 清理失败不能把已经发生的替换误报为未提交，尤其不能掩盖需要核对日志的情形。
-    if (result instanceof SessionRewriteUncertainError) throw new RemoteError('gateway/internal', result.message, {})
+    if (result instanceof SessionRewriteUncertainError) throw rewriteUncertain(result)
     if (result !== undefined) {
       throw new RemoteError('gateway/internal', `回溯已提交至第 ${result.generation} 代，但清理失败，请重新打开会话并核对内容。`, {})
     }

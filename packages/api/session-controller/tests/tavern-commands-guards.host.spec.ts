@@ -164,7 +164,12 @@ describe('truncateToFloor failure mapping', () => {
     const resolveAgent = vi.spyOn(agents, 'resolveAgent')
     await expect(executeTruncateToFloor(truncateCtx({ persistence, cache }), agents, {
       ...request, reactivate: true,
-    })).rejects.toMatchObject({ code: 'gateway/internal', message: failure.message })
+    })).rejects.toMatchObject({
+      code: 'session/rewrite-uncertain',
+      message: failure.message,
+      details: { sessionId, targetGeneration: 3 },
+      cause: failure,
+    })
     expect(rewriteFrom).toHaveBeenCalledOnce()
     expect(persistence.writer.close).toHaveBeenCalledOnce()
     expect(cache.invalidate).toHaveBeenCalledExactlyOnceWith(sessionId)
@@ -179,7 +184,12 @@ describe('truncateToFloor failure mapping', () => {
     const cleanup = stage === '清除缓存' ? cache.invalidate : persistence.writer.close
     cleanup.mockRejectedValueOnce(new Error('清理失败'))
     await expect(executeTruncateToFloor(truncateCtx({ persistence, cache }), agentsStub({}), request))
-      .rejects.toMatchObject({ code: 'gateway/internal', message: uncertain.message })
+      .rejects.toMatchObject({
+        code: 'session/rewrite-uncertain',
+        message: uncertain.message,
+        details: { sessionId, targetGeneration: 4 },
+        cause: uncertain,
+      })
     expect(rewriteFrom).toHaveBeenCalledOnce()
     expect(cache.invalidate).toHaveBeenCalledExactlyOnceWith(sessionId)
     expect(cache.invalidate).toHaveBeenCalledBefore(persistence.writer.close)

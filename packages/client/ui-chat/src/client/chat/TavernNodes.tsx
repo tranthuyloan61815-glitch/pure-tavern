@@ -583,14 +583,13 @@ const UNMOCKED_JSDOM_FETCH = typeof navigator !== 'undefined' && /\bjsdom\b/iu.t
   && typeof globalThis.fetch === 'function' && !('mock' in globalThis.fetch) ? globalThis.fetch : undefined
 type AvatarEntry = { rev: number; hasAvatar?: boolean; fetchedAt?: number }
 const avatarStore = {
-  entries: new Map<string, AvatarEntry>(),
-  listeners: new Set<() => void>(),
-  pending: new Set<string>(),
-  controller: null as AbortController | null,
-  fetchFn: globalThis.fetch,
+  entries: new Map<string, AvatarEntry>(), listeners: new Set<() => void>(), pending: new Set<string>(),
+  controller: null as AbortController | null, fetchFn: globalThis.fetch,
   retryAt: 0, epoch: 0, version: 0, globalRev: 0, nextRev: 0,
 }
-
+const AVATAR_EVENT = 'tavern:card-avatar-changed'
+const AVATAR_LISTENER_KEY = Symbol.for('dsh.tavern.cardAvatarChangedListener')
+type AvatarGlobal = typeof globalThis & { [AVATAR_LISTENER_KEY]?: (event: Event) => void }
 function cacheAvatar(id: string, entry: AvatarEntry): void {
   const entries = avatarStore.entries
   entries.delete(id)
@@ -598,19 +597,16 @@ function cacheAvatar(id: string, entry: AvatarEntry): void {
   const oldest = entries.keys().next().value
   if (entries.size > CARD_AVATAR_CACHE_LIMIT && oldest !== undefined) entries.delete(oldest)
 }
-
 function notifyAvatarListeners(): void {
   avatarStore.version++
   for (const listener of avatarStore.listeners) listener()
 }
-
 function stopAvatarRequest(): void {
   avatarStore.epoch++
   avatarStore.controller?.abort()
   avatarStore.controller = null
   avatarStore.retryAt = 0
 }
-
 /** 重置测试环境，保留单调递增的请求代次。 */
 export function resetCardAvatarCache(): void {
   stopAvatarRequest()
@@ -620,11 +616,7 @@ export function resetCardAvatarCache(): void {
   avatarStore.globalRev = avatarStore.nextRev = 0
   notifyAvatarListeners()
 }
-
-/**
- * 在头像变更后重新查询元数据，并让浏览器重新加载图片。
- * @param cardId - 仅刷新指定卡片；省略时刷新全部卡片。
- */
+/** 在头像变更后重新查询元数据并刷新图片；省略 cardId 时刷新全部卡片。 */
 export function invalidateCardAvatarCache(cardId?: string): void {
   const trimmedId = cardId?.trim()
   if (trimmedId === '') return
@@ -637,18 +629,23 @@ export function invalidateCardAvatarCache(cardId?: string): void {
   notifyAvatarListeners()
   scheduleAvatarRequest()
 }
-
 function onAvatarChange(event: Event): void {
   if (event instanceof CustomEvent && typeof event.detail === 'string') invalidateCardAvatarCache(event.detail)
 }
-
+function attachAvatarListener(): void {
+  if (typeof window === 'undefined') return
+  const host = globalThis as AvatarGlobal
+  const prev = host[AVATAR_LISTENER_KEY]
+  if (prev && prev !== onAvatarChange) window.removeEventListener(AVATAR_EVENT, prev)
+  host[AVATAR_LISTENER_KEY] = onAvatarChange
+  window.addEventListener(AVATAR_EVENT, onAvatarChange)
+}
 function subscribeAvatarCache(listener: () => void): () => void {
-  // 保持全局监听常驻，确保聊天头像全部卸载期间触发的变更也能失效缓存。
-  window.addEventListener('tavern:card-avatar-changed', onAvatarChange)
+  attachAvatarListener() // 保持全局监听常驻，确保聊天头像全部卸载期间触发的变更也能失效缓存。
   avatarStore.listeners.add(listener)
   return () => { avatarStore.listeners.delete(listener) }
 }
-if (typeof window !== 'undefined') window.addEventListener('tavern:card-avatar-changed', onAvatarChange)
+attachAvatarListener()
 
 function scheduleAvatarRequest(): void {
   const { pending, entries, epoch, fetchFn } = avatarStore
